@@ -225,6 +225,18 @@ for id, fix in pairs(FIXES) do
     if q and fix.preSingle then q[QK.preQuestSingle] = fix.preSingle end
 end
 
+-- quests the game itself marks as gone (their whole objective text says
+-- so: the Hinterlands and Feralas Missions, 2026-12-01): no pin, no entry
+local UNAVAILABLE = "This quest is no longer available within the game."
+local nUnavailable = 0
+for id, q in pairs(quests) do
+    local t = q[QK.objectivesText]
+    if type(t) == "table" and #t == 1 and type(t[1]) == "string" and t[1]:match("^%s*(.-)%s*$") == UNAVAILABLE then
+        quests[id] = nil
+        nUnavailable = nUnavailable + 1
+    end
+end
+
 -- quests of events: the map shows them only while their event is on.
 -- Holidays by their quest sorts (the calendar says when they're on); the
 -- one-off server events Forever isn't running now (the Ahn'Qiraj War
@@ -973,7 +985,7 @@ f:write(table.concat(o, "\n"))
 f:close()
 local nq = 0
 for _ in pairs(used) do nq = nq + 1 end
-print(string.format("gen_quest_starts: %d quests (%d with objectives, %d tags corrected, %d for a group), %d pins on %d maps, %d entrances, %d drop pins, %d routes of %d givers -> %s", nq, nObjectives, nTags, nGroup, total, #maps, nEntrances, nDrops, nRoutes, nRouteGivers, out))
+print(string.format("gen_quest_starts: %d quests (%d with objectives, %d tags corrected, %d for a group; %d no longer available left out), %d pins on %d maps, %d entrances, %d drop pins, %d routes of %d givers -> %s", nq, nObjectives, nTags, nGroup, nUnavailable, total, #maps, nEntrances, nDrops, nRoutes, nRouteGivers, out))
 print(string.format("gen_quest_starts: %d service spawns, %d rare spawns, %d mailboxes, %d chest spawns, %d holiday NPCs, %d walking rares and service NPCs -> %s", nServices, nRares, nMail, nChests, nEventNpcs, nRareRoutes, placesOut))
 -- both tables built on first use, in steps (tools/lazy_data.py)
 assert(os.execute(string.format("python3 -I tools/lazy_data.py %q %q", out, placesOut)))
