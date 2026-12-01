@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- World map: Questie's latest Forever data: about 200 more quests show where they start (Blackmaw Hold's and Krol'dok's quests, the riding quests and more), the entrances of The Drowned City, Alcaz Prison, Blackmaw Hold, The Shaper's Terrace and Krol'dok Stronghold, more rares and mailboxes, and fewer doubled pins for town services.
+- Professions and collections: game data from WoW Forever 1.60.1.71139: the new Pattern: Centaur Hoofwarmers, the cloth bags' new reagents, the camping recipes' new skill colours, and more places recipes and appearances come from.
+
 ## 0.24.0 (2026-11-21)
 
 ### Changed
