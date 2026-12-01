@@ -4,8 +4,8 @@
 # repo: QuestieDB's Forever quests, NPCs, objects and items with their corrections
 # (the trace layer too: what players' QuestieTrace recordings show), the enums
 # the corrections use, Forever's area-to-map table and dungeon entrances
-# (github.com/Questie/QuestieDB, no license stated), the Questie addon's quest tag corrections (github.com/Questie/Questie, no license stated: where
-# the game's elite, dungeon or raid tag is wrong), and SOURCES (the
+# (github.com/Questie/QuestieDB, no license stated), the Questie addon's quest tag corrections and quest blacklist (github.com/Questie/Questie, no license
+# stated: where the game's elite, dungeon or raid tag is wrong; the Season of Discovery quests), and SOURCES (the
 # commits) for the data file's header. Pull requests named
 # after the folder (not merged yet) go on top as their diffs, only to the
 # files fetched here (tools/apply_questiedb_pull.py); SOURCES records each
@@ -44,6 +44,8 @@ QUESTIE=$(curl -sfL https://api.github.com/repos/Questie/Questie/commits/HEAD | 
 mkdir -p "$DIR/questie"
 curl -sfL -o "$DIR/questie/questTagInfoCorrections.lua" \
     "https://raw.githubusercontent.com/Questie/Questie/$QUESTIE/Database/Corrections/questTagInfoCorrections.lua"
+curl -sfL -o "$DIR/questie/QuestieQuestBlacklist.lua" \
+    "https://raw.githubusercontent.com/Questie/Questie/$QUESTIE/Database/Corrections/QuestieQuestBlacklist.lua"
 PRS=""
 for pr in "$@"; do
     HEAD=$(curl -sfL "https://api.github.com/repos/Questie/QuestieDB/pulls/$pr" | sed -n 's/^    "sha": "\([0-9a-f]*\)".*/\1/p' | head -1)

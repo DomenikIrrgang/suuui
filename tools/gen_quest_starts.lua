@@ -237,6 +237,26 @@ for id, q in pairs(quests) do
     end
 end
 
+-- Season of Discovery's quests, which Forever doesn't have (2026-12-01:
+-- the Nightmare Incursions, the Duskwood Missions, Ashenvale's Repelling
+-- Invaders, the warrior's Dragonslayer quests, and the profession quests'
+-- SoD copies, doubling the original at the same trainer): every quest the
+-- Questie addon's blacklist hides when the season isn't SoD
+-- (`[id] = not Questie.IsSoD`). Kept: those players' recordings show on
+-- Forever (QuestieDB's trace layer).
+local SOD_KEEP = {
+    [80001] = true, -- Rekindle: turned in at its Firepit in Stonetalon (QuestieTrace)
+}
+local nSoD = 0
+for line in read("questie/QuestieQuestBlacklist.lua"):gmatch("[^\n]+") do
+    local id = not line:match("^%s*%-%-") and line:match("^%s*%[(%d+)%]%s*=%s*not%s+Questie%.IsSoD%s*,")
+    id = id and tonumber(id)
+    if id and quests[id] and not SOD_KEEP[id] then
+        quests[id] = nil
+        nSoD = nSoD + 1
+    end
+end
+
 -- quests of events: the map shows them only while their event is on.
 -- Holidays by their quest sorts (the calendar says when they're on); the
 -- one-off server events Forever isn't running now (the Ahn'Qiraj War
@@ -786,6 +806,8 @@ w("--                  event (shown only while it's on: \"darkmoonFaire\", \"lun
 w("--                  \"invasion\" one-off server events; \"seasonal\" some holiday) }")
 w("--   tags[id] = the quest's tag where the game's is wrong (1 elite, 41 PvP, 62 raid, 81 dungeon, …; the Questie addon's")
 w("--              corrections for the original game, github.com/Questie/Questie " .. (sources.questie or "?") .. ", no license stated)")
+w("--   left out: quests the game marks as no longer available, and Season of Discovery's (the Questie addon's")
+w("--              blacklist outside the season, same commit)")
 w("--   group[id] = \"elite\", \"dungeon\" or \"raid\": a quest that needs a group, until the game has told (set in a dungeon")
 w("--               or raid, or Classic's type: cMaNGOS classic-db " .. typesSource .. ", GPL-3.0); Forever's new quests only by their zone")
 w("--   objectives[id] = what the quest asks (its objectives text; $N, $C, $R and $Gmale:female; as the game writes them)")
@@ -985,7 +1007,7 @@ f:write(table.concat(o, "\n"))
 f:close()
 local nq = 0
 for _ in pairs(used) do nq = nq + 1 end
-print(string.format("gen_quest_starts: %d quests (%d with objectives, %d tags corrected, %d for a group; %d no longer available left out), %d pins on %d maps, %d entrances, %d drop pins, %d routes of %d givers -> %s", nq, nObjectives, nTags, nGroup, nUnavailable, total, #maps, nEntrances, nDrops, nRoutes, nRouteGivers, out))
+print(string.format("gen_quest_starts: %d quests (%d with objectives, %d tags corrected, %d for a group; left out: %d no longer available, %d of Season of Discovery), %d pins on %d maps, %d entrances, %d drop pins, %d routes of %d givers -> %s", nq, nObjectives, nTags, nGroup, nUnavailable, nSoD, total, #maps, nEntrances, nDrops, nRoutes, nRouteGivers, out))
 print(string.format("gen_quest_starts: %d service spawns, %d rare spawns, %d mailboxes, %d chest spawns, %d holiday NPCs, %d walking rares and service NPCs -> %s", nServices, nRares, nMail, nChests, nEventNpcs, nRareRoutes, placesOut))
 -- both tables built on first use, in steps (tools/lazy_data.py)
 assert(os.execute(string.format("python3 -I tools/lazy_data.py %q %q", out, placesOut)))
