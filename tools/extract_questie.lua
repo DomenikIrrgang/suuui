@@ -51,6 +51,9 @@ QuestieDB.itemClasses, QuestieDB.waypointPresets = named, named
 -- (flags are added together, `npcFlags.QUEST_GIVER + npcFlags.VENDOR`: numbers,
 -- whatever they are, as nothing here reads an NPC's flags)
 QuestieDB.npcFlags = setmetatable({}, { __index = function() return 0 end })
+-- (the generated Forever base names NPC ranks: cmangos's, as QuestieDB's
+-- src/corrections/enum/npcs.lua has them)
+QuestieDB.npcRanks = { NORMAL = 0, ELITE = 1, RARE_ELITE = 2, BOSS = 3, RARE = 4 }
 
 local function apply(db, kind, corrections, stats)
   local idx = fieldIndex[kind]
