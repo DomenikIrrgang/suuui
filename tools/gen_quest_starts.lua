@@ -71,7 +71,7 @@ end
 -- the enums (constants.lua first: raceMaskById)
 -- (constants.lua puts its own table in lib.Enum; the others fill it)
 local lib = {}
-for _, f in ipairs({ "constants", "zones", "expansions", "factions", "professions", "quests", "items" }) do
+for _, f in ipairs({ "constants", "zones", "expansions", "factions", "professions", "quests", "items", "npcs" }) do
     run("src/corrections/enum/" .. f .. ".lua", "QuestieDB", lib)
 end
 local constants = lib.Enum
@@ -93,6 +93,7 @@ QuestieDB.specialFlags = constants.specialFlags or {}
 QuestieDB.questFlags = constants.questFlags or {}
 QuestieDB.factionIDs = constants.factionIDs or {}
 QuestieDB.itemClasses = constants.itemClasses or {}
+QuestieDB.npcRanks = constants.npcRanks or {}
 local ZoneDB = module("ZoneDB")
 ZoneDB.zoneIDs = constants.zoneIDs or {}
 local Professions = module("QuestieProfessions")

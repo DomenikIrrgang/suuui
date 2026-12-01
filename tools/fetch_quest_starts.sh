@@ -24,7 +24,7 @@ FILES="
     data/Forever/foreverItemDB.lua \
     src/corrections/enum/constants.lua src/corrections/enum/expansions.lua src/corrections/enum/zones.lua \
     src/corrections/enum/factions.lua src/corrections/enum/professions.lua src/corrections/enum/quests.lua \
-    src/corrections/enum/items.lua \
+    src/corrections/enum/items.lua src/corrections/enum/npcs.lua \
     src/corrections/Forever/legacy/classicQuestFixes.lua src/corrections/Forever/legacy/classicNPCFixes.lua \
     src/corrections/Forever/legacy/classicObjectFixes.lua src/corrections/Forever/legacy/classicItemFixes.lua \
     src/corrections/Forever/generated/foreverBaseQuest.lua src/corrections/Forever/generated/foreverBaseNpc.lua \

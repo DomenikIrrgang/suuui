@@ -12,7 +12,11 @@ cd "$(dirname "$0")/.."
 # QuestieDB pull requests taken before they're merged (drop each once it is;
 # none now: #135, #136 and #137's fixes are in QuestieDB's main, 2026-11-08;
 # 2026-11-13: #72 no longer fits main, the other open ones change no Forever
-# quest data)
+# quest data; 2026-12-01: still none: the open Forever quest fixes (#225,
+# #226, #268, #273, #278, #279) are small prerequisite, breadcrumb and
+# reputation fixes still in review, they come with QuestieDB's main;
+# #245-#248 change the NPC and object layout (services, events): check the
+# generator once they're merged)
 PULLS=""
 CACHE=${TMPDIR:-/tmp}/suuui-questiedb-$(date +%Y%m%d%H%M%S)
 sh tools/fetch_quest_starts.sh "$CACHE" $PULLS
