@@ -1,10 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.25.0 (2026-12-02)
+
+### New
+
+- Professions: Enchanting's recipe list leaves out the "Enchant" every recipe starts with ("2H Weapon - Greater Impact"), so the enchant's own name fits. Search works with either name, and the recipe's page and tooltip show the full one. Turn it off with Professions › Short enchant names.
 
 ### Changed
 
-- World map: Questie's latest Forever data: about 200 more quests show where they start (Blackmaw Hold's and Krol'dok's quests, the riding quests and more), the entrances of The Drowned City, Alcaz Prison, Blackmaw Hold, The Shaper's Terrace and Krol'dok Stronghold, more rares and mailboxes, and fewer doubled pins for town services.
+- World map: QuestieDB's latest Forever data: about 200 more quests show where they start (Blackmaw Hold's and Krol'dok's quests, the riding quests and more), the entrances of The Drowned City, Alcaz Prison, Blackmaw Hold, The Shaper's Terrace and Krol'dok Stronghold, more rares and mailboxes, and fewer doubled pins for town services.
+- World map: quests that aren't in WoW Forever no longer show: the ones the game says are no longer available (the Hinterlands, Feralas and Duskwood Missions) and Season of Discovery's (Fight the Nightmare Incursions, the Dragonslayer quests, Repelling Invaders and doubled profession quests).
 - Professions and collections: game data from WoW Forever 1.60.1.71139: the new Pattern: Centaur Hoofwarmers, the cloth bags' new reagents, the camping recipes' new skill colours, and more places recipes and appearances come from.
 
 ## 0.24.0 (2026-11-21)
