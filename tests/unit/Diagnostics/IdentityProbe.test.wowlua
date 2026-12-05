@@ -1,0 +1,170 @@
+-- Diagnostics/IdentityProbe: "/suu probe identity" records what a unit
+-- frame can read about who target, targettarget, focus and party1-4 are:
+-- on command, on target and target-of-target changes, and every second in
+-- a fight; secret answers kept as "secret", never their values.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import field from "wowlua:table"
+import * as DB from "/Core/DB"
+import * as probe from "/Diagnostics/IdentityProbe"
+import type Store, Sample, Answers from "/Diagnostics/IdentityProbe"
+import expectNoErrors from "../../helpers"
+
+local function store(): Store
+    return (field(DB.probe, "identity") or { recent = {}, summary = {}, samples = 0, combatSamples = 0 }) :: Store
+end
+
+local function last(): Sample
+    local recent = store().recent
+    return recent[#recent]
+end
+
+local function samplesOf(key: string): number
+    local sum = store().summary[key]
+    return sum and sum.samples or 0
+end
+
+local function answers(smp: Sample, u: string): Answers
+    local us = smp.units[u]
+    return us and us.answers or {}
+end
+
+@afterEach
+local function cleanup()
+    probe.disarm()
+    probe.command("reset")
+    mock.player:target(nil)
+    if InCombatLockdown() then
+        mock.player:leaveCombat()
+    end
+    expectNoErrors()
+end
+
+@test("on command: the target's answers and its kind; a mob reads as an NPC; names never kept")
+local function onCommand()
+    local mob = mock.spawnUnit({ name = "Boar", reaction = "hostile" })
+    mock.player:target(mob)
+    probe.command("")
+    expect(probe.isArmed()).toBe(true)
+    local smp = last()
+    expect(smp.trigger).toBe("on command")
+    expect(smp.combat).toBe(false)
+    local us = assert(smp.units.target)
+    expect(us.kind).toBe("NPC")
+    local a = us.answers
+    expect(a.isPlayer).toBe("readable: false")
+    expect(a.isYou).toBe("readable: false")
+    expect(a.name).toBe("readable")
+    expect(a.className).toBe("readable")
+    expect((a.reaction or ""):match("^readable: %d")).never.toBeNil()
+    -- the GUID's kind only
+    expect((a.guid or "-"):find("-", 1, true)).toBeNil()
+    -- no target of the target, no focus, no party: no entries
+    expect(smp.units.targettarget).toBeNil()
+    expect(smp.units.party1).toBeNil()
+    expect(samplesOf("target · NPC · out of combat")).toBe(1)
+end
+
+@test("a fight: sampled at its start, every second in it (repeats counted, not kept), at its end and a second after")
+local function fight()
+    local mob = mock.spawnUnit({ name = "Wolf", reaction = "hostile" })
+    mock.player:target(mob)
+    probe.command("")
+    local kept = #store().recent
+    mock.player:enterCombat()
+    expect(last().trigger).toBe("the fight started")
+    expect(last().combat).toBe(true)
+    mock.advanceTime(3.5)
+    expect(last().combat).toBe(true)
+    local s = store()
+    expect(s.combatSamples >= 4).toBe(true)
+    -- the same answers every second: one sample kept for the start only
+    expect(#s.recent).toBe(kept + 1)
+    expect(samplesOf("target · NPC · in combat") >= 4).toBe(true)
+    mock.player:leaveCombat()
+    expect(last().trigger).toBe("the fight ended")
+    local before = s.combatSamples
+    mock.advanceTime(1.5)
+    expect(last().trigger).toBe("1s after the fight")
+    -- the ticker stopped with the fight
+    mock.advanceTime(3)
+    expect(store().combatSamples).toBe(before)
+end
+
+@test("a party member: the target and the target's target, told by UnitIsUnit with the party token")
+local function partyMember()
+    local mate = mock.spawnUnit({ name = "Mate", class = "PRIEST", player = true, reaction = "friendly" })
+    mock.group:add(mate)
+    local mob = mock.spawnUnit({ name = "Bear", reaction = "hostile" })
+    mock.player:target(mob)
+    probe.command("")
+    mob:target(mate)
+    mock.advanceFrames(1)
+    local smp = last()
+    expect(smp.trigger).toBe("target's target changed")
+    local tt = assert(smp.units.targettarget)
+    expect(tt.kind).toBe("party member")
+    expect(tt.answers.isPlayer).toBe("readable: true")
+    expect(tt.answers.classToken).toBe("readable: PRIEST")
+    expect(tt.answers.isParty1).toBe("readable: true")
+    expect(answers(smp, "party1").isPlayer).toBe("readable: true")
+    expect(assert(smp.units.party1).kind).toBe("party member")
+    mock.player:target(mate)
+    expect(last().trigger).toBe("target changed")
+    expect(assert(last().units.target).kind).toBe("party member")
+    mock.group:leave()
+end
+
+@test("secret answers: kept as \"secret\"; the kind unknown, with the kind last read for the token")
+local function secretAnswers()
+    local mate = mock.spawnUnit({ name = "Mate", class = "MAGE", player = true, reaction = "friendly" })
+    mock.player:target(mate)
+    probe.command("")
+    expect(assert(last().units.target).kind).toBe("player outside your group")
+    -- (secret while the sample is taken; the game's answers again after it,
+    -- for the frames that redraw when the test clears the target)
+    local hidden = true
+    local function secretly(name: string, value: unknown)
+        local original = _G[name] :: (...unknown) -> ...unknown
+        mock.stub(_G, name, function(...: unknown): ...unknown
+            if hidden then
+                return mock.secret(value)
+            end
+            return original(...)
+        end)
+    end
+    secretly("UnitIsPlayer", true)
+    secretly("UnitGUID", "Player-1-00000001")
+    secretly("UnitIsUnit", false)
+    secretly("UnitInParty", false)
+    local originalClass = UnitClass
+    mock.stub(_G, "UnitClass", function(u: string): (unknown, unknown, unknown)
+        if hidden then
+            return mock.secret("Mage"), mock.secret("MAGE"), mock.secret(8)
+        end
+        return originalClass(u)
+    end)
+    local smp = probe.sample("stubbed", true)
+    local us = assert(smp.units.target)
+    expect(us.kind).toBe("unknown")
+    expect(us.lastKnown).toBe("player outside your group")
+    for _, q in ipairs({ "isPlayer", "className", "classToken", "classID", "guid", "isYou", "inParty" }) do
+        expect(us.answers[q]).toBe("secret")
+    end
+    expect(samplesOf("target · unknown, last known player outside your group · out of combat")).toBe(1)
+    hidden = false
+end
+
+@test("status, off and reset")
+local function statusOffReset()
+    probe.command("")
+    mock.printed()
+    probe.command("status")
+    local out = table.concat(mock.printed(), "\n")
+    expect(out:find("armed, 1 samples", 1, true)).never.toBeNil()
+    probe.command("off")
+    expect(probe.isArmed()).toBe(false)
+    probe.command("reset")
+    expect(field(DB.probe, "identity")).toBeNil()
+end

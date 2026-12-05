@@ -1,0 +1,493 @@
+-- Diagnostics/IdentityProbe.wowlua
+-- "/suu probe identity": what a unit frame can read about who a unit is, and
+-- when. Asked by a report of target and target-of-target frames without
+-- their class colour in fights. For target, targettarget, focus and
+-- party1-4 it records, per sample, each query's answer as "secret",
+-- "nil", "readable: <value>", "error: …" or "missing" (no such function):
+--   isPlayer          UnitIsPlayer(u)
+--   className         UnitClass(u), 1st return (secret or not only)
+--   classToken        UnitClass(u), 2nd return ("MAGE")
+--   classID           UnitClass(u), 3rd return
+--   classBase         UnitClassBase(u)
+--   reaction          UnitReaction(u, "player")
+--   guid              UnitGUID(u): its kind only ("Player", "Creature", …)
+--   name              UnitName(u): secret or not only, never the name
+--   isYou             UnitIsUnit(u, "player")
+--   isParty1..4       UnitIsUnit(u, "partyN"), for the party tokens in use
+--   inParty, inRaid   UnitInParty(u), UnitInRaid(u)
+--   playerControlled  UnitPlayerControlled(u)
+--   canAttack         UnitCanAttack("player", u)
+--   isFriend          UnitIsFriend("player", u)
+--   unitInCombat      UnitAffectingCombat(u)
+--   identitySecret    C_Secrets.ShouldUnitIdentityBeSecret(u)
+--   comparisonSecret  C_Secrets.ShouldUnitComparisonBeSecret(u, "player")
+--   canCompare        C_Secrets.CanCompareUnitTokens(u, "player")
+-- Each unit also gets its kind, as far as the readable answers tell ("you",
+-- "party member", "group member", "player", "NPC", "pet or controlled",
+-- by GUID, or "unknown"), and the kind last read for the same token
+-- (`lastKnown`: forgotten when the token shows someone else).
+--
+-- `combat` is from PLAYER_REGEN_DISABLED to _ENABLED, `lockdown` is
+-- InCombatLockdown() (false still in the first's handlers).
+--
+-- Samples: on command; on a target, target-of-target or focus change; when
+-- a fight starts, every second in it, when it ends and a second after.
+-- `summary` counts every sample per unit, kind and combat state; `recent`
+-- keeps the samples whose answers changed (the last 80). Saved in
+-- SuuUIProbe.identity on /reload.
+--
+--   /suu probe identity          arm and sample now
+--   /suu probe identity status   how many samples so far, and which kinds
+--   /suu probe identity off      stop sampling
+--   /suu probe identity reset    forget what was recorded
+
+import * as DB from "/Core/DB"
+import * as events from "/Core/Events"
+import print from "/Core/Init"
+import isSecret from "wowlua:secret"
+import * as tbl from "wowlua:table"
+import * as timer from "wowlua:timer"
+
+-- the owner of the probe's event handlers
+local OWNER = {}
+local UNITS = { "target", "targettarget", "focus", "party1", "party2", "party3", "party4" }
+local PARTY = { "party1", "party2", "party3", "party4" }
+-- the answer's key per party token ("isParty1")
+local PARTY_KEY: { [string]: string } = {
+    party1 = "isParty1",
+    party2 = "isParty2",
+    party3 = "isParty3",
+    party4 = "isParty4",
+}
+local MAX_RECENT = 80
+local TICK = 1
+
+export type Answers = { [string]: string }
+export type UnitSample = { kind: string, lastKnown: string?, answers: Answers }
+export type Sample = {
+    at: string,
+    trigger: string,
+    combat: boolean,
+    lockdown: boolean,
+    group: string,
+    instance: string,
+    units: { [string]: UnitSample },
+}
+export type Tally = { [string]: number }
+export type Summary = { samples: number, answers: { [string]: Tally } }
+export type Store = { recent: Sample[], summary: { [string]: Summary }, samples: number, combatSamples: number }
+
+local armed = false
+-- between PLAYER_REGEN_DISABLED and _ENABLED (the lockdown starts only
+-- after the first's handlers)
+local fighting = false
+local ticker: TickerHandle? = nil
+-- the kind last read per token (forgotten when the token changes hands)
+local known: { [string]: string } = {}
+-- the answers of the last stored sample, as one line, to skip repeats
+local lastLine = ""
+
+local function store(): Store
+    local s = DB.probeData("identity", function(): Store
+        return { recent = {}, summary = {}, samples = 0, combatSamples = 0 }
+    end)
+    -- (an older record may lack a field)
+    s.recent = s.recent or {}
+    s.summary = s.summary or {}
+    s.samples = s.samples or 0
+    s.combatSamples = s.combatSamples or 0
+    return s
+end
+
+-- One value as text: secret, nil, or readable (with what it was).
+local function describe(v: unknown): string
+    if isSecret(v) then
+        return "secret"
+    end
+    if v == nil then
+        return "nil"
+    end
+    return "readable: " .. tostring(v)
+end
+
+-- Secret, nil or readable, without the value (a name).
+local function presence(v: unknown): string
+    if isSecret(v) then
+        return "secret"
+    end
+    if v == nil then
+        return "nil"
+    end
+    return "readable"
+end
+
+local function errText(e: unknown): string
+    local text = tostring(e):gsub("^Interface[^:]*:%d+: ", "")
+    return "error: " .. text:sub(1, 120)
+end
+
+-- A global function by its dotted name ("C_Secrets.ShouldUnitIdentityBeSecret").
+local function fn(path: string): unknown
+    local v: unknown = _G
+    for part in path:gmatch("[^%.]+") do
+        if type(v) ~= "table" then
+            return nil
+        end
+        v = tbl.field(v, part)
+    end
+    return v
+end
+
+-- Calls the global `path` and describes its first return.
+local function ask(path: string, ...: unknown): string
+    local f = fn(path)
+    if type(f) ~= "function" then
+        return "missing"
+    end
+    local ok, v = pcall(f, ...)
+    if not ok then
+        return errText(v)
+    end
+    return describe(v)
+end
+
+-- UnitClass's three returns, each described (the name: secret or not only).
+local function askClass(a: Answers, u: string)
+    local f = fn("UnitClass")
+    if type(f) ~= "function" then
+        a.className, a.classToken, a.classID = "missing", "missing", "missing"
+        return
+    end
+    local ok, name, token, id = pcall(f, u)
+    if not ok then
+        local e = errText(name)
+        a.className, a.classToken, a.classID = e, e, e
+        return
+    end
+    a.className = presence(name)
+    a.classToken = describe(token)
+    a.classID = describe(id)
+end
+
+-- UnitGUID's kind ("Player", "Creature", "Pet", …), never the GUID itself.
+local function askGuid(u: string): string
+    local f = fn("UnitGUID")
+    if type(f) ~= "function" then
+        return "missing"
+    end
+    local ok, g = pcall(f, u)
+    if not ok then
+        return errText(g)
+    end
+    if isSecret(g) then
+        return "secret"
+    end
+    if type(g) ~= "string" then
+        return describe(g)
+    end
+    return "readable: " .. ((g :: string):match("^(%a+)%-") or "?")
+end
+
+local function isTrue(answer: string?): boolean
+    return answer == "readable: true" or (answer ~= nil and answer:match("^readable: %d") ~= nil)
+end
+
+local function isFalse(answer: string?): boolean
+    return answer == "readable: false" or answer == "nil"
+end
+
+-- What kind of unit the readable answers say it is.
+local function kindOf(a: Answers, u: string): string
+    if isTrue(a.isYou) then
+        return "you"
+    end
+    -- (a party token shows a party member by definition)
+    if PARTY_KEY[u] then
+        return "party member"
+    end
+    for _, p in ipairs(PARTY) do
+        local key = PARTY_KEY[p]
+        if key and isTrue(a[key]) then
+            return "party member"
+        end
+    end
+    if isTrue(a.inParty) or isTrue(a.inRaid) then
+        return "group member"
+    end
+    if isTrue(a.isPlayer) then
+        if isFalse(a.inParty) and isFalse(a.inRaid) then
+            return "player outside your group"
+        end
+        return "player (group unknown)"
+    end
+    if isFalse(a.isPlayer) then
+        return isTrue(a.playerControlled) and "pet or controlled" or "NPC"
+    end
+    local guid = a.guid
+    if guid == "readable: Player" then
+        return "player (by GUID)"
+    elseif guid == "readable: Creature" or guid == "readable: Vehicle" then
+        return "NPC (by GUID)"
+    elseif guid == "readable: Pet" then
+        return "pet (by GUID)"
+    end
+    return "unknown"
+end
+
+local function sampleUnit(u: string): UnitSample?
+    if not UnitExists(u) then
+        return nil
+    end
+    local a: Answers = {}
+    a.isPlayer = ask("UnitIsPlayer", u)
+    askClass(a, u)
+    a.classBase = ask("UnitClassBase", u)
+    a.reaction = ask("UnitReaction", u, "player")
+    a.guid = askGuid(u)
+    local f = fn("UnitName")
+    if type(f) == "function" then
+        local ok, name = pcall(f, u)
+        if ok then
+            a.name = presence(name)
+        else
+            a.name = errText(name)
+        end
+    end
+    a.isYou = ask("UnitIsUnit", u, "player")
+    for _, p in ipairs(PARTY) do
+        local key = PARTY_KEY[p]
+        if key and p ~= u and UnitExists(p) then
+            a[key] = ask("UnitIsUnit", u, p)
+        end
+    end
+    a.inParty = ask("UnitInParty", u)
+    a.inRaid = ask("UnitInRaid", u)
+    a.playerControlled = ask("UnitPlayerControlled", u)
+    a.canAttack = ask("UnitCanAttack", "player", u)
+    a.isFriend = ask("UnitIsFriend", "player", u)
+    a.unitInCombat = ask("UnitAffectingCombat", u)
+    a.identitySecret = ask("C_Secrets.ShouldUnitIdentityBeSecret", u)
+    a.comparisonSecret = ask("C_Secrets.ShouldUnitComparisonBeSecret", u, "player")
+    a.canCompare = ask("C_Secrets.CanCompareUnitTokens", u, "player")
+    local kind = kindOf(a, u)
+    local before = known[u]
+    if kind ~= "unknown" then
+        known[u] = kind
+    end
+    return { kind = kind, lastKnown = before, answers = a }
+end
+
+-- "secret", "readable", "nil", "error" or "missing" for an answer.
+local function bucket(answer: string): string
+    return answer:match("^(%a+)") or answer
+end
+
+local function count(s: Store, smp: Sample)
+    for u, us in pairs(smp.units) do
+        local kind = us.kind
+        if kind == "unknown" and us.lastKnown then
+            kind = "unknown, last known " .. us.lastKnown
+        end
+        local key = ("%s · %s · %s"):format(u, kind, smp.combat and "in combat" or "out of combat")
+        local sum = s.summary[key]
+        if not sum then
+            sum = { samples = 0, answers = {} }
+            s.summary[key] = sum
+        end
+        sum.samples = sum.samples + 1
+        for q, answer in pairs(us.answers) do
+            local t = sum.answers[q]
+            if not t then
+                t = {}
+                sum.answers[q] = t
+            end
+            local b = bucket(answer)
+            t[b] = (t[b] or 0) + 1
+        end
+    end
+end
+
+-- The sample's answers as one line (to tell a changed sample from a repeat).
+local function line(smp: Sample): string
+    local parts: string[] = { tostring(smp.combat) }
+    for _, u in ipairs(UNITS) do
+        local us = smp.units[u]
+        if us then
+            local qs: string[] = {}
+            for q, answer in pairs(us.answers) do
+                if q ~= "unitInCombat" then
+                    qs[#qs + 1] = q .. "=" .. answer
+                end
+            end
+            table.sort(qs)
+            parts[#parts + 1] = u .. ":" .. us.kind .. ":" .. table.concat(qs, ",")
+        end
+    end
+    return table.concat(parts, "|")
+end
+
+-- One sample now: counted always, kept when it differs from the last kept
+-- one (or `keep`).
+export function sample(trigger: string, keep: boolean?): Sample
+    local s = store()
+    local lockdown = InCombatLockdown() == true
+    local combat = lockdown or fighting
+    local smp: Sample = {
+        at = date("%Y-%m-%d %H:%M:%S"),
+        trigger = trigger,
+        combat = combat,
+        lockdown = lockdown,
+        group = IsInRaid() and "raid" or (IsInGroup() and "party" or "solo"),
+        instance = select(2, IsInInstance()) or "none",
+        units = {},
+    }
+    for _, u in ipairs(UNITS) do
+        smp.units[u] = sampleUnit(u)
+    end
+    s.samples = s.samples + 1
+    if combat then
+        s.combatSamples = s.combatSamples + 1
+    end
+    count(s, smp)
+    local l = line(smp)
+    if keep or l ~= lastLine then
+        lastLine = l
+        table.insert(s.recent, smp)
+        while #s.recent > MAX_RECENT do
+            table.remove(s.recent, 1)
+        end
+    end
+    return smp
+end
+
+local function forget(...: string)
+    for i = 1, select("#", ...) do
+        known[(select(i, ...))] = nil
+    end
+end
+
+local function stopTicker()
+    local t = ticker
+    if t then
+        t:Cancel()
+        ticker = nil
+    end
+end
+
+local function onFightStart()
+    fighting = true
+    sample("the fight started", true)
+    stopTicker()
+    ticker = timer.every(TICK, function()
+        if armed and fighting then
+            sample("in the fight")
+        end
+    end)
+end
+
+local function onFightEnd()
+    fighting = false
+    stopTicker()
+    sample("the fight ended", true)
+    timer.after(1, function()
+        if armed then
+            sample("1s after the fight", true)
+        end
+    end)
+end
+
+local function arm()
+    if armed then
+        return
+    end
+    armed = true
+    events.onGame(
+        "PLAYER_TARGET_CHANGED",
+        function()
+            forget("target", "targettarget")
+            sample("target changed", true)
+        end,
+        OWNER
+    )
+    events.onUnit(
+        "UNIT_TARGET",
+        "target",
+        function()
+            forget("targettarget")
+            sample("target's target changed", true)
+        end,
+        OWNER
+    )
+    events.onGame(
+        "PLAYER_FOCUS_CHANGED",
+        function()
+            forget("focus")
+            sample("focus changed", true)
+        end,
+        OWNER
+    )
+    events.onGame(
+        "GROUP_ROSTER_UPDATE",
+        function()
+            forget("party1", "party2", "party3", "party4")
+        end,
+        OWNER
+    )
+    events.onGame("PLAYER_REGEN_DISABLED", onFightStart, OWNER)
+    events.onGame("PLAYER_REGEN_ENABLED", onFightEnd, OWNER)
+end
+
+export function disarm()
+    armed = false
+    fighting = false
+    stopTicker()
+    events.offAll(OWNER)
+end
+
+export function isArmed(): boolean
+    return armed
+end
+
+-- One line per unit and kind seen in a fight: how many samples.
+local function status()
+    local s = store()
+    print(
+        ("Identity probe: %s, %d samples, %d in combat."):format(armed and "armed" or "off", s.samples, s.combatSamples)
+    )
+    local keys: string[] = {}
+    for k in pairs(s.summary) do
+        if k:find("in combat$") then
+            keys[#keys + 1] = k
+        end
+    end
+    table.sort(keys)
+    for _, k in ipairs(keys) do
+        local sum = s.summary[k]
+        if sum then
+            print(("  %s: %d"):format(k, sum.samples))
+        end
+    end
+end
+
+export function command(arg: string?)
+    local word = (arg or ""):match("^%s*(%S*)") or ""
+    if word == "off" then
+        disarm()
+        print("Identity probe: off. /reload to save.")
+        return
+    elseif word == "reset" then
+        DB.probe.identity = nil
+        known = {}
+        lastLine = ""
+        print("Identity probe: forgotten.")
+        return
+    elseif word == "status" then
+        status()
+        return
+    end
+    arm()
+    sample("on command", true)
+    print(
+        "Identity probe: armed. In a fight, target a party member, a player outside your group and a mob that attacks someone (your target's target), each for a few seconds; /reload to save."
+    )
+end
