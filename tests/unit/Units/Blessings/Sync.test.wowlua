@@ -1,0 +1,156 @@
+-- Units/Blessings/Sync: the protocol's messages applied with the rights
+-- (MASSIGN, PASSIGN, NASSIGN to several paladins, CLEAR and CLEAR SKIP
+-- from the leader, PPLEADER naming someone who may assign), malformed
+-- messages ignored, names with a realm, what waits in the outbox sent
+-- after the lockdown, nothing sent alone, the note gathered for one
+-- change to several paladins (auto-assign).
+
+import test, expect, afterEach, beforeEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import SuuUI from "/Core/API"
+import internal M from "/Units/Blessings"
+import Store from "/Units/Blessings/Store"
+import * as roster from "/Units/Blessings/Roster"
+import * as settings from "/Core/Settings"
+import expectNoErrors from "../../../helpers"
+
+local notes: { [string]: unknown }[] = {}
+
+local function me(): string
+    return assert(roster.nameOf("player"))
+end
+
+-- You a paladin, in a party with two other paladins and a warrior who leads.
+local function raidOfPaladins(): mock.MockUnit
+    mock.setPlayer({ class = "PALADIN" })
+    local lead = mock.spawnUnit({ name = "Brannoc", lastName = "Hale", class = "WARRIOR", player = true, reaction = "friendly" })
+    mock.group:add(lead)
+    for _, n in ipairs({ "Seraphe", "Halden" }) do
+        mock.group:add(mock.spawnUnit({ name = n, lastName = "Dawnward", class = "PALADIN", player = true, reaction = "friendly" }))
+    end
+    C_PartyInfo.PromoteToLeader("party1")
+    mock.advanceTime(1)
+    M:ReadRoster()
+    return lead
+end
+
+local function msg(text: string, sender: string)
+    mock.receiveAddonMessage("PLPWR", text, "PARTY", sender)
+end
+
+@beforeEach
+local function setup()
+    notes = {}
+    mock.stub(SuuUI, "Notify", function(def: { [string]: unknown }): string?
+        notes[#notes + 1] = def
+        return "note"
+    end)
+    M.sync:Start()
+end
+
+@afterEach
+local function cleanup()
+    mock.advanceFrames(2)
+    mock.group:leave()
+    M:SetQuiet(false)
+    M.sync.incoming, M.sync.outbox, M.sync.echoes = {}, {}, {}
+    M.sync.askedAt, M.sync.repliedAt = -1000, -1000
+    M.store = Store.new()
+    settings.set("blessings", "freeAssign", false)
+    mock.setPlayer({ class = "WARRIOR" })
+    M:ReadRoster()
+    mock.advanceFrames(2)
+    expectNoErrors()
+end
+
+@test("from the leader: MASSIGN, PASSIGN, NASSIGN for several paladins; one note for the whole change")
+local function fromLeader()
+    raidOfPaladins()
+    msg("MASSIGN " .. me() .. " 3", "Brannoc Hale")
+    msg("PASSIGN Seraphe Dawnward@2222n2222", "Brannoc Hale")
+    msg("NASSIGN Seraphe_Dawnward 5 Halden_Dawnward 1@" .. me():gsub(" ", "_") .. " 1 Brannoc_Hale 2", "Brannoc Hale")
+    local mine = assert(M.store:Get(me()))
+    expect(mine.classes[9]).toBe("kings")
+    local her = assert(M.store:Get("Seraphe Dawnward"))
+    expect(her.classes[1]).toBe("might")
+    expect(her.classes[5]).toBeNil()
+    expect(assert(her.exceptions["Halden Dawnward"]).blessing).toBe("wisdom")
+    expect(assert(mine.exceptions["Brannoc Hale"]).blessing).toBe("might")
+    mock.advanceTime(1)
+    expect(#notes).toBe(1)
+    expect(tostring(notes[1].title)).toBe("Brannoc Hale auto-assigned the blessings")
+end
+
+@test("a member's change of another paladin: refused; that paladin's Free assignment lets it in")
+local function memberOfOther()
+    raidOfPaladins()
+    msg("ASSIGN Halden Dawnward 1 3", "Seraphe Dawnward")
+    expect(assert(M.store:Get("Halden Dawnward")).classes[1]).toBeNil()
+    msg("FREEASSIGN YES", "Halden Dawnward")
+    msg("ASSIGN Halden Dawnward 1 3", "Seraphe Dawnward")
+    expect(assert(M.store:Get("Halden Dawnward")).classes[1]).toBe("kings")
+    -- someone not in the group: nobody to change
+    msg("ASSIGN Nobody Here 1 3", "Brannoc Hale")
+    expect(M.store:Get("Nobody Here")).toBeNil()
+end
+
+@test("CLEAR from the leader clears everyone's; SKIP keeps the auras")
+local function clearing()
+    raidOfPaladins()
+    msg("MASSIGN Seraphe Dawnward 2", "Brannoc Hale")
+    msg("AASSIGN Seraphe Dawnward 3", "Brannoc Hale")
+    msg("MASSIGN " .. me() .. " 3", "Brannoc Hale")
+    msg("CLEAR SKIP", "Brannoc Hale")
+    local her = assert(M.store:Get("Seraphe Dawnward"))
+    expect(her.classes[1]).toBeNil()
+    expect(her.aura).toBe(3)
+    expect(assert(M.store:Get(me())).classes[1]).toBeNil()
+    msg("CLEAR", "Brannoc Hale")
+    expect(her.aura).toBe(0)
+end
+
+@test("PPLEADER from the leader names someone who may assign; from anyone else it is ignored")
+local function named()
+    raidOfPaladins()
+    msg("PPLEADER Halden Dawnward", "Seraphe Dawnward")
+    expect(M.store.named["Halden Dawnward"]).toBeNil()
+    msg("PPLEADER Halden Dawnward", "Brannoc Hale")
+    expect(M.store.named["Halden Dawnward"]).toBe(true)
+    msg("ASSIGN Seraphe Dawnward 4 1", "Halden Dawnward")
+    expect(assert(M.store:Get("Seraphe Dawnward")).classes[4]).toBe("wisdom")
+end
+
+@test("malformed messages and other prefixes change nothing; a sender's realm suffix is dropped")
+local function malformed()
+    raidOfPaladins()
+    msg("ASSIGN Seraphe Dawnward 12 1", "Brannoc Hale")
+    msg("SELF zz", "Seraphe Dawnward")
+    mock.receiveAddonMessage("PLPWRX", "MASSIGN Seraphe Dawnward 3", "PARTY", "Brannoc Hale")
+    expect(next(assert(M.store:Get("Seraphe Dawnward")).classes)).toBeNil()
+    expect(M.sync:NameOf("Seraphe Dawnward-Realm")).toBe("Seraphe Dawnward")
+    expect(M.sync:NameOf("Seraphe Dawnward")).toBe("Seraphe Dawnward")
+end
+
+@test("alone nothing is sent; in a group what the lockdown refused waits in the outbox and goes after")
+local function sending()
+    mock.setPlayer({ class = "PALADIN" })
+    M:ReadRoster()
+    expect(M.sync:Speaks()).toBe(false)
+    local before = #mock.sentAddonMessages()
+    M.sync:Send("REQ")
+    expect(#mock.sentAddonMessages()).toBe(before)
+    raidOfPaladins()
+    expect(M.sync:Speaks()).toBe(true)
+    mock.player:enterCombat()
+    M.sync:Send("SYMCOUNT 3")
+    expect(#M.sync.outbox).toBe(1)
+    mock.player:leaveCombat()
+    expect(#M.sync.outbox).toBe(0)
+    local sent = mock.sentAddonMessages()
+    expect(sent[#sent].message).toBe("SYMCOUNT 3")
+    -- Symbols only when their number changed
+    M.sync:SendSymbols(5)
+    local n = #mock.sentAddonMessages()
+    M.sync:SendSymbols(5)
+    expect(#mock.sentAddonMessages()).toBe(n)
+end

@@ -1,0 +1,295 @@
+-- Units/Blessings: the module. You as a paladin alone and in a party with
+-- another paladin: the store follows the group; their state heard over the
+-- blessing-assignment protocol ("PLPWR"), SuuUI's hello telling SuuUI from
+-- another addon; who may change whom (yours refused from a member, taken
+-- from the leader or with your Free assignment on) and the note it makes;
+-- a fight holds what arrives until it ends; your edits sent; REQ answered
+-- by whisper; auto-assign; quiet when another blessing addon here speaks
+-- the protocol; the service and the micro menu's access; off and on.
+
+import test, expect, afterEach, beforeEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import SuuUI from "/Core/API"
+import internal M from "/Units/Blessings"
+import Store from "/Units/Blessings/Store"
+import * as roster from "/Units/Blessings/Roster"
+import * as settings from "/Core/Settings"
+import * as modules from "/Core/Modules"
+import expectNoErrors, cycle, holdings, NOTHING from "../../helpers"
+
+local KINGS, GREATER_KINGS, MIGHT = 20217, 25898, 19740
+
+local notes: { [string]: unknown }[] = {}
+
+local function becomePaladin()
+    mock.setPlayer({ class = "PALADIN" })
+    mock.player:learn({ KINGS, GREATER_KINGS, MIGHT }, { quiet = true })
+    M:ReadRoster()
+end
+
+local function me(): string
+    return assert(roster.nameOf("player"))
+end
+
+-- Another paladin in your party (placeholder names).
+local function partyPaladin(): mock.MockUnit
+    local u = mock.spawnUnit({ name = "Seraphe", lastName = "Dawnward", class = "PALADIN", player = true, reaction = "friendly" })
+    mock.group:add(u)
+    M:ReadRoster()
+    return u
+end
+
+local function sentOf(prefix: string): string[]
+    local out: string[] = {}
+    for _, s in ipairs(mock.sentAddonMessages()) do
+        if s.prefix == prefix then
+            out[#out + 1] = s.chatType .. ":" .. s.message
+        end
+    end
+    return out
+end
+
+local function hasSent(prefix: string, text: string): boolean
+    for _, line in ipairs(sentOf(prefix)) do
+        if line:find(text, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+@beforeEach
+local function setup()
+    notes = {}
+    mock.stub(SuuUI, "Notify", function(def: { [string]: unknown }): string?
+        notes[#notes + 1] = def
+        return "note"
+    end)
+    M.sync:Start()
+end
+
+@afterEach
+local function cleanup()
+    if InCombatLockdown() then
+        mock.player:leaveCombat()
+    end
+    -- (your own messages' echoes come back first)
+    mock.advanceFrames(2)
+    mock.group:leave()
+    M:SetQuiet(false)
+    M.sync.incoming, M.sync.outbox, M.sync.echoes = {}, {}, {}
+    M.sync.askedAt, M.sync.repliedAt = -1000, -1000
+    M.store = Store.new()
+    settings.set("blessings", "freeAssign", false)
+    mock.setPlayer({ class = "WARRIOR" })
+    M:ReadRoster()
+    mock.advanceFrames(2)
+    expectNoErrors()
+end
+
+@test("alone as a warrior: nothing to give, no micro menu button; the command and the service there")
+local function warriorAlone()
+    expect(M:IsEnabled()).toBe(true)
+    expect(M:IsPaladin()).toBe(false)
+    expect(M.store:Count()).toBe(0)
+    local svc = assert(SuuUI.UseService(SuuUI.Services.BLESSINGS))
+    expect(assert(svc.Available)()).toBe(false)
+    -- the window opens all the same (read only)
+    mock.slash("/suu blessings")
+    expect(M:Shown()).toBe(true)
+    mock.slash("/suu blessings")
+    expect(M:Shown()).toBe(false)
+end
+
+@test("alone as a paladin: you in the store; auto-assign gives Kings to everyone; a marker for Kings")
+local function paladinAlone()
+    becomePaladin()
+    expect(M:IsPaladin()).toBe(true)
+    local mine = assert(M.store:Get(me()))
+    expect(mine.you).toBe(true)
+    expect(assert(assert(SuuUI.UseService(SuuUI.Services.BLESSINGS)).Available)()).toBe(true)
+    expect(M:CanEdit(me())).toBe(true)
+    expect(M:CanAutoAssign()).toBe(true)
+    expect(M:AutoAssign()).toBe(true)
+    mock.advanceFrames(1)
+    expect(mine.classes[5]).toBe("kings")
+    expect(mine.aura).toBe(1)
+    -- alone nothing is sent
+    expect(#sentOf("PLPWR")).toBe(0)
+    local list = SuuUI.UI.GroupMarkers("blessings")
+    expect(#list).toBe(1)
+    expect(list[1].name).toBe("Blessing of Kings")
+    local only = assert(list[1].only)
+    expect(only("player")).toBe(true)
+    -- markers off: none
+    settings.set("blessings", "markers", false)
+    expect(#SuuUI.UI.GroupMarkers("blessings")).toBe(0)
+    settings.set("blessings", "markers", true)
+end
+
+@test("a party paladin's state heard: their classes, aura, Symbols, Free assignment; another addon, or SuuUI after its hello")
+local function heardState()
+    becomePaladin()
+    partyPaladin()
+    local p = assert(M.store:Get("Seraphe Dawnward"))
+    expect(p.source).toBe("none")
+    mock.receiveAddonMessage("PLPWR", "SELF 6070a0nnnnnn@222n2222n", "PARTY", "Seraphe Dawnward")
+    mock.receiveAddonMessage("PLPWR", "ASELF nnnnnnnnnnnnnn@3", "PARTY", "Seraphe Dawnward")
+    mock.receiveAddonMessage("PLPWR", "SYMCOUNT 12", "PARTY", "Seraphe Dawnward")
+    mock.receiveAddonMessage("PLPWR", "FREEASSIGN YES", "PARTY", "Seraphe Dawnward")
+    expect(p.source).toBe("other")
+    expect(p.classes[1]).toBe("might")
+    expect(p.classes[4]).toBeNil()
+    expect(p.aura).toBe(3)
+    expect(p.symbols).toBe(12)
+    expect(p.free).toBe(true)
+    expect(p.heardAt).never.toBeNil()
+    mock.receiveAddonMessage("SuuUI", "BLESS\t1", "PARTY", "Seraphe Dawnward")
+    expect(p.source).toBe("suuui")
+    -- someone not in the group: not kept
+    mock.receiveAddonMessage("PLPWR", "SELF nnnnnnnnnnnn@333333333", "WHISPER", "Stranger")
+    expect(M.store:Get("Stranger")).toBeNil()
+end
+
+@test("rights: a member can't change yours; your Free assignment lets them; the leader can; a note says who")
+local function rights()
+    becomePaladin()
+    partyPaladin()
+    local mine = assert(M.store:Get(me()))
+    -- you lead the party you made: give the lead away
+    C_PartyInfo.PromoteToLeader("party1")
+    mock.advanceTime(1)
+    M:ReadRoster()
+    expect(M.roster.leads).toBe(false)
+    -- Seraphe leads now: her change is taken
+    mock.receiveAddonMessage("PLPWR", "ASSIGN " .. me() .. " 3 3", "PARTY", "Seraphe Dawnward")
+    expect(mine.classes[3]).toBe("kings")
+    mock.advanceTime(1)
+    expect(#notes).toBe(1)
+    expect(tostring(notes[1].title)).toBe("Seraphe Dawnward changed your blessings")
+    expect(tostring(notes[1].body):find("Now: Kings to Priests", 1, true)).never.toBeNil()
+    -- you may still change your own; not hers (her Free assignment off)
+    expect(M:CanEdit(me())).toBe(true)
+    local ok, why = M:CanEdit("Seraphe Dawnward")
+    expect(ok).toBe(false)
+    expect(why).toBe("Free assignment is off: only Seraphe Dawnward, the leader or an assistant can change this.")
+    expect(M:CanAutoAssign()).toBe(false)
+    -- with her Free assignment on, you may
+    assert(M.store:Get("Seraphe Dawnward")).free = true
+    expect(M:CanEdit("Seraphe Dawnward")).toBe(true)
+end
+
+@test("a member's change of yours refused, taken with your Free assignment on")
+local function memberChange()
+    becomePaladin()
+    local u = mock.spawnUnit({ name = "Hadrin", lastName = "Vale", class = "WARRIOR", player = true, reaction = "friendly" })
+    mock.group:add(u)
+    partyPaladin()
+    local mine = assert(M.store:Get(me()))
+    -- you lead; Hadrin is a member, not leading
+    mock.receiveAddonMessage("PLPWR", "ASSIGN " .. me() .. " 1 2", "PARTY", "Hadrin Vale")
+    expect(mine.classes[1]).toBeNil()
+    settings.set("blessings", "freeAssign", true)
+    expect(mine.free).toBe(true)
+    mock.receiveAddonMessage("PLPWR", "ASSIGN " .. me() .. " 1 2", "PARTY", "Hadrin Vale")
+    expect(mine.classes[1]).toBe("might")
+    -- a paladin always changes their own
+    mock.receiveAddonMessage("PLPWR", "AASSIGN Seraphe Dawnward 2", "PARTY", "Seraphe Dawnward")
+    expect(assert(M.store:Get("Seraphe Dawnward")).aura).toBe(2)
+    -- CLEAR from a member: only their own
+    mock.receiveAddonMessage("PLPWR", "CLEAR", "PARTY", "Seraphe Dawnward")
+    expect(mine.classes[1]).toBe("might")
+    expect(assert(M.store:Get("Seraphe Dawnward")).aura).toBe(0)
+end
+
+@test("in combat: what arrives waits for the end of the fight; nothing is sent then")
+local function combatWaits()
+    becomePaladin()
+    partyPaladin()
+    local mine = assert(M.store:Get(me()))
+    mock.player:enterCombat()
+    expect(M:CanEdit(me())).toBe(false)
+    mock.receiveAddonMessage("PLPWR", "ASSIGN " .. me() .. " 2 3", "PARTY", "Seraphe Dawnward")
+    -- (Seraphe doesn't lead; your own Free assignment lets her)
+    expect(#M.sync.incoming).toBe(1)
+    expect(mine.classes[2]).toBeNil()
+    mock.player:leaveCombat()
+    expect(#M.sync.incoming).toBe(0)
+end
+
+@test("your edits go to the group: ASSIGN, NASSIGN, AASSIGN; REQ answered by whisper with SELF and the hello")
+local function sending()
+    becomePaladin()
+    partyPaladin()
+    mock.advanceTime(6)
+    local mine = me()
+    expect(M:SetClass(mine, 7, "kings")).toBe(true)
+    expect(hasSent("PLPWR", "PARTY:ASSIGN " .. mine .. " 7 3")).toBe(true)
+    expect(M:SetException(mine, "Seraphe Dawnward", 5, "might")).toBe(true)
+    expect(hasSent("PLPWR", "NASSIGN " .. mine:gsub(" ", "_") .. " 5 Seraphe_Dawnward 2")).toBe(true)
+    expect(M:SetAura(mine, 3)).toBe(true)
+    expect(hasSent("PLPWR", "AASSIGN " .. mine .. " 3")).toBe(true)
+    -- the same again: nothing changes, nothing sent
+    local before = #sentOf("PLPWR")
+    expect(M:SetAura(mine, 3)).toBe(false)
+    expect(#sentOf("PLPWR")).toBe(before)
+    -- REQ: whisper back
+    mock.receiveAddonMessage("PLPWR", "REQ", "PARTY", "Seraphe Dawnward")
+    expect(hasSent("PLPWR", "WHISPER:SELF ")).toBe(true)
+    expect(hasSent("PLPWR", "WHISPER:ASELF ")).toBe(true)
+    expect(hasSent("PLPWR", "WHISPER:FREEASSIGN NO")).toBe(true)
+    expect(hasSent("SuuUI", "WHISPER:BLESS\t1")).toBe(true)
+    -- your own group messages come back: not taken for another addon here
+    mock.advanceFrames(3)
+    expect(M.quiet).toBe(false)
+end
+
+@test("auto-assign with two paladins: Kings from the one with the most Symbols, the other by role; sent as PASSIGN")
+local function autoTwo()
+    becomePaladin()
+    partyPaladin()
+    mock.receiveAddonMessage("PLPWR", "SYMCOUNT 99", "PARTY", "Seraphe Dawnward")
+    expect(M:AutoAssign()).toBe(true)
+    local her = assert(M.store:Get("Seraphe Dawnward"))
+    expect(her.classes[1]).toBe("kings")
+    expect(her.aura).toBe(1)
+    local mine = assert(M.store:Get(me()))
+    expect(mine.aura).toBe(3)
+    expect(hasSent("PLPWR", "PASSIGN Seraphe Dawnward@333333333")).toBe(true)
+    expect(hasSent("PLPWR", "AASSIGN Seraphe Dawnward 1")).toBe(true)
+end
+
+@test("quiet: a message on the protocol from this character that SuuUI didn't send; nothing sent, nothing edited")
+local function quiet()
+    becomePaladin()
+    partyPaladin()
+    mock.receiveAddonMessage("PLPWR", "SELF nnnn10nnnnnn@333333333", "PARTY", me())
+    expect(M.quiet).toBe(true)
+    -- the other addon's own state shows as yours
+    expect(assert(M.store:Get(me())).classes[1]).toBe("kings")
+    local locked, why = M:Locked()
+    expect(locked).toBe(true)
+    expect(why).toBe("Another blessing addon does this on this character")
+    local before = #sentOf("PLPWR")
+    mock.receiveAddonMessage("PLPWR", "REQ", "PARTY", "Seraphe Dawnward")
+    expect(#sentOf("PLPWR")).toBe(before)
+    -- and no notes
+    mock.receiveAddonMessage("PLPWR", "ASSIGN " .. me() .. " 2 2", "PARTY", me())
+    mock.advanceTime(1)
+    expect(#notes).toBe(0)
+end
+
+@test("off and on: nothing left behind, nothing doubled; markers and the service gone while off")
+local function offAndOn()
+    local c = cycle("blessings")
+    expect(c.off).toEqual(NOTHING)
+    expect(c.stateOn).toBe(modules.ModuleState.Enabled)
+    -- (once started: the protocol's handlers a second after)
+    mock.advanceTime(1.5)
+    expect(holdings(M)).toEqual(c.before)
+    settings.set("blessings", "enabled", false)
+    expect(SuuUI.UseService(SuuUI.Services.BLESSINGS)).toBeNil()
+    expect(#SuuUI.UI.GroupMarkers("blessings")).toBe(0)
+    settings.set("blessings", "enabled", true)
+    M.sync:Start()
+end

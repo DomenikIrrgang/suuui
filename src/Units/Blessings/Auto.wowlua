@@ -1,0 +1,200 @@
+-- Units/Blessings/Auto.wowlua
+-- Auto-assign (design board "the window", its rule line; decided by the
+-- user 2026-12-06). The paladins in order: the most Symbols of Kings first
+-- (not told: last), then by name.
+--   1 paladin   Kings to everyone.
+--   2           The first gives Kings to everyone. The second gives each
+--               class the Greater Blessing most of its players need (Might
+--               for tanks and melee, Wisdom for healers, casters and
+--               hunters; a tie: Wisdom), and the players who need the
+--               other one a normal blessing each (exceptions). A class
+--               nobody plays: what it most likely needs.
+--   3           Kings, Might and Wisdom, one each, to everyone, useful or
+--               not.
+--   4 to 6      As for 3, with each blessing's classes shared between two
+--               paladins (the 4th shares Kings with the 1st, the 5th Might
+--               with the 2nd, the 6th Wisdom with the 3rd), so each casts
+--               fewer Greater Blessings. A 7th has nothing left to give.
+--   Auras       One per paladin, each reaching the whole raid: Devotion,
+--               Concentration, Retribution, then Fire, Frost and Shadow
+--               Resistance.
+-- Pure: the paladins and players in, each paladin's assignments out.
+
+import * as data from "./Data"
+import type BlessingKey from "./Data"
+import type ExceptionEntry from "./Store"
+
+export type AutoPaladin = { name: string, symbols?: number }
+export type AutoPlayer = { name: string, class: string, role?: string }
+export type Assignment = {
+    classes: { [number]: BlessingKey },
+    exceptions: { [string]: ExceptionEntry },
+    aura: number,
+}
+
+local ROTATION: BlessingKey[] = { "kings", "might", "wisdom" }
+
+-- The paladins in auto-assign's order.
+export function order(paladins: AutoPaladin[]): AutoPaladin[]
+    local list: AutoPaladin[] = {}
+    for i, p in ipairs(paladins) do
+        list[i] = p
+    end
+    table.sort(list, function(a: AutoPaladin, b: AutoPaladin): boolean
+        local sa, sb = a.symbols or -1, b.symbols or -1
+        if sa ~= sb then
+            return sa > sb
+        end
+        return a.name < b.name
+    end)
+    return list
+end
+
+-- Which classes (indices) the group has, in the protocol's order.
+export function presentClasses(players: AutoPlayer[]): number[]
+    local seen: { [number]: boolean } = {}
+    for _, pl in ipairs(players) do
+        local i = data.classIndex(pl.class)
+        if i then
+            seen[i] = true
+        end
+    end
+    local out: number[] = {}
+    for i = 1, #data.CLASSES do
+        if seen[i] then
+            out[#out + 1] = i
+        end
+    end
+    return out
+end
+
+local function every(key: BlessingKey): { [number]: BlessingKey }
+    local out: { [number]: BlessingKey } = {}
+    for i = 1, #data.CLASSES do
+        out[i] = key
+    end
+    return out
+end
+
+-- The second paladin of two: per class the blessing most of its players
+-- need, and the others' exceptions.
+export function byRole(players: AutoPlayer[]): ({ [number]: BlessingKey }, { [string]: ExceptionEntry })
+    local might: { [number]: number } = {}
+    local wisdom: { [number]: number } = {}
+    for _, pl in ipairs(players) do
+        local i = data.classIndex(pl.class)
+        if i then
+            if data.needOf(pl.class, pl.role) == "might" then
+                might[i] = (might[i] or 0) + 1
+            else
+                wisdom[i] = (wisdom[i] or 0) + 1
+            end
+        end
+    end
+    local classes: { [number]: BlessingKey } = {}
+    for i, class in ipairs(data.CLASSES) do
+        local m, w = might[i] or 0, wisdom[i] or 0
+        if m + w == 0 then
+            classes[i] = data.classDefault(class)
+        else
+            classes[i] = m > w and "might" or "wisdom"
+        end
+    end
+    local exceptions: { [string]: ExceptionEntry } = {}
+    for _, pl in ipairs(players) do
+        local i = data.classIndex(pl.class)
+        if i then
+            local need = data.needOf(pl.class, pl.role)
+            if need ~= classes[i] then
+                exceptions[pl.name] = { class = i, blessing = need }
+            end
+        end
+    end
+    return classes, exceptions
+end
+
+-- `classes` split between two paladins: the group's classes alternately
+-- (so each casts about half the Greater Blessings), then the others.
+local function split(present: number[], key: BlessingKey): ({ [number]: BlessingKey }, { [number]: BlessingKey })
+    local a: { [number]: BlessingKey } = {}
+    local b: { [number]: BlessingKey } = {}
+    local here: { [number]: boolean } = {}
+    local n = 0
+    for _, i in ipairs(present) do
+        here[i] = true
+        n += 1
+        if n % 2 == 1 then
+            a[i] = key
+        else
+            b[i] = key
+        end
+    end
+    for i = 1, #data.CLASSES do
+        if not here[i] then
+            n += 1
+            if n % 2 == 1 then
+                a[i] = key
+            else
+                b[i] = key
+            end
+        end
+    end
+    return a, b
+end
+
+-- Each paladin's assignments, by name.
+export function assign(paladins: AutoPaladin[], players: AutoPlayer[]): { [string]: Assignment }
+    local list = order(paladins)
+    local n = #list
+    local out: { [string]: Assignment } = {}
+    for i, p in ipairs(list) do
+        out[p.name] = { classes = {}, exceptions = {}, aura = data.AUTO_AURAS[i] or 0 }
+    end
+    if n == 0 then
+        return out
+    end
+    local first = assert(out[list[1].name])
+    if n == 1 then
+        first.classes = every("kings")
+    elseif n == 2 then
+        first.classes = every("kings")
+        local second = assert(out[list[2].name])
+        second.classes, second.exceptions = byRole(players)
+    else
+        local present = presentClasses(players)
+        for k = 1, 3 do
+            local key = ROTATION[k]
+            local main = list[k]
+            local partner = list[k + 3]
+            if main then
+                local mine = assert(out[main.name])
+                if partner then
+                    local theirs = assert(out[partner.name])
+                    mine.classes, theirs.classes = split(present, key)
+                else
+                    mine.classes = every(key)
+                end
+            end
+        end
+    end
+    return out
+end
+
+-- Which rule applies to `n` paladins: 1, 2, 3 or 4 (4 to 6, and more).
+export function ruleOf(n: number): number
+    return math.max(1, math.min(4, n))
+end
+
+-- The rule's words, for the window's rule line.
+export const RULES: { [number]: { label: string, text: string } } = {
+    [1] = { label = "1 paladin", text = "Kings to everyone." },
+    [2] = {
+        label = "2 paladins",
+        text = "One gives Kings to everyone (whoever has the most Symbols of Kings). The other gives Might to tanks and melee, Wisdom to healers, casters and hunters: each class the Greater Blessing most of its players need, the rest a normal blessing one by one.",
+    },
+    [3] = { label = "3 paladins", text = "Kings, Might and Wisdom: one blessing each, to everyone, useful or not." },
+    [4] = {
+        label = "4 to 6",
+        text = "As for 3, with each blessing's classes shared between two paladins, so each casts fewer Greater Blessings. A 7th paladin has nothing left to give.",
+    },
+}

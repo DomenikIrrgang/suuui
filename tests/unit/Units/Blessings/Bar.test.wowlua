@@ -1,0 +1,327 @@
+-- Units/Blessings/Bar: the blessing bar (option B). As a paladin giving
+-- Kings to a party: a class button per class with its count, tone and
+-- time; the secure attributes (the Greater on the prepared player, the
+-- normal one on the right click; normal blessings without a Symbol of
+-- Kings, "N"); each class's list of secure buttons; Auto buff's spell and
+-- unit, "Next:" beside it, and its key onto the button; in combat the
+-- attributes kept, counts gone, "Kept:"; always shown for a paladin, quiet
+-- hides it; a row or a column, the lists opening to the side that fits;
+-- its edit mode mover; the settings' preview.
+
+import test, expect, afterEach, beforeEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import internal M from "/Units/Blessings"
+import Store from "/Units/Blessings/Store"
+import * as keys from "/Units/Blessings/Keys"
+import * as settings from "/Core/Settings"
+import * as editMode from "/EditMode/EditMode"
+import * as layout from "/Units/Blessings/Bar/Layout"
+import * as face from "/Units/Blessings/Bar/Face"
+import expectNoErrors from "../../../helpers"
+
+local KINGS, GREATER_KINGS = 20217, 25898
+local SYMBOL = 21177
+mock.defineItem(SYMBOL, { name = "Symbol of Kings", stackCount = 100 })
+
+local units: mock.MockUnit[] = {}
+
+local function friend(name: string, class: string, role: "TANK" | "HEALER" | "DAMAGER"): mock.MockUnit
+    local u = mock.spawnUnit({
+        name = name,
+        lastName = "Testerson",
+        class = class,
+        player = true,
+        reaction = "friendly",
+        role = role,
+        distance = 10,
+    })
+    mock.group:add(u)
+    units[#units + 1] = u
+    return u
+end
+
+local function symbols(n: number)
+    if n > 0 then
+        mock.setBag(0, { slots = 4, items = { [1] = { id = SYMBOL, count = n } } })
+    else
+        mock.setBag(0, { slots = 4, items = {} })
+    end
+end
+
+-- A paladin with a priest and a mage, Kings to everyone; the bar drawn.
+local function party(withSymbols: boolean): (mock.MockUnit, mock.MockUnit)
+    mock.setPlayer({ class = "PALADIN" })
+    mock.player:learn({ KINGS, GREATER_KINGS }, { quiet = true })
+    symbols(withSymbols and 12 or 0)
+    local priest = friend("Oren", "PRIEST", "HEALER")
+    local mage = friend("Kaelith", "MAGE", "DAMAGER")
+    M:ReadRoster()
+    M:AutoAssign()
+    M:ReadNeed()
+    mock.advanceFrames(2)
+    assert(M.bar):Apply()
+    return priest, mage
+end
+
+local function bar(): any
+    return assert(M.bar)
+end
+
+@beforeEach
+local function setup()
+    units = {}
+    M.sync:Start()
+end
+
+@afterEach
+local function cleanup()
+    if InCombatLockdown() then
+        mock.player:leaveCombat()
+    end
+    mock.advanceFrames(2)
+    mock.group:leave()
+    M:SetQuiet(false)
+    M.sync.incoming, M.sync.outbox, M.sync.echoes = {}, {}, {}
+    M.store = Store.new()
+    settings.reset("blessings", "orientation")
+    settings.reset("blessings", "position")
+    mock.setPlayer({ class = "WARRIOR" })
+    M:ReadRoster()
+    mock.advanceFrames(2)
+    expectNoErrors()
+end
+
+@test("a class button per class you give; counts, tones and the Greater on the prepared player")
+local function classButtons()
+    local priest = party(true)
+    local b = bar()
+    expect(b.frame:IsShown()).toBe(true)
+    -- paladin (you), priest, mage
+    expect(#b.shownIndices).toBe(3)
+    local p = assert(b.classes[3])
+    expect(p.button:IsShown()).toBe(true)
+    expect(p.button:GetAttribute("type1")).toBe("spell")
+    expect(p.button:GetAttribute("spell1")).toBe("Greater Blessing of Kings")
+    expect(p.button:GetAttribute("unit1")).toBe("party1")
+    expect(p.button:GetAttribute("spell2")).toBe("Blessing of Kings")
+    expect(p.button:GetAttribute("unit2")).toBe("party1")
+    expect(mock.textOf(p.face.count)).toBe("0/1")
+    expect(mock.textOf(p.face.under)).toBe("none")
+    -- the priest blessed: 1/1, the time under the button
+    priest:applyAura({ spellId = GREATER_KINGS, name = "Greater Blessing of Kings", duration = 3600, sourceUnit = "player", isHelpful = true })
+    M:ReadNeed()
+    mock.advanceFrames(2)
+    expect(mock.textOf(p.face.count)).toBe("1/1")
+    expect((mock.textOf(p.face.under) or ""):match("^%d+m$")).never.toBeNil()
+    expect(p.face.flag:GetAlpha()).toBe(0)
+end
+
+@test("each class's list: one secure button per player, the normal blessing on them; Missing out of combat")
+local function lists()
+    party(true)
+    local p = assert(bar().classes[3])
+    local row = assert(p.list.rows[1])
+    expect(row.button:GetAttribute("type")).toBe("spell")
+    expect(row.button:GetAttribute("spell")).toBe("Blessing of Kings")
+    expect(row.button:GetAttribute("unit")).toBe("party1")
+    expect(mock.textOf(row.name)).toBe("Oren")
+    expect(mock.textOf(row.state)).toBe("Missing")
+    expect(p.list.used).toBe(1)
+    -- shown while the class button is hovered (restricted code)
+    expect(p.list.frame:IsShown()).toBe(false)
+    mock.hover(p.button)
+    expect(p.list.frame:IsShown()).toBe(true)
+    -- onto its list: it stays; away from both: it goes
+    mock.hover(assert(p.list.rows[1]).button)
+    expect(p.list.frame:IsShown()).toBe(true)
+    local away = CreateFrame("Frame", nil, UIParent)
+    away:SetSize(20, 20)
+    away:SetPoint("TOPLEFT", 5, -5)
+    away:EnableMouse(true)
+    mock.hover(away)
+    expect(p.list.frame:IsShown()).toBe(false)
+end
+
+@test("Auto buff: the next one's Greater on its player, Next beside it; its key clicks the button")
+local function autoBuff()
+    party(true)
+    local b = bar()
+    local auto = assert(b.auto)
+    expect(auto:GetName()).toBe(keys.AUTO_BUTTON)
+    expect(auto:GetAttribute("type")).toBe("spell")
+    expect(auto:GetAttribute("spell")).toBe("Greater Blessing of Kings")
+    local f = assert(b.autoFace)
+    expect((mock.textOf(f.line1) or ""):find("Next: ", 1, true)).never.toBeNil()
+    expect(mock.textOf(f.line2)).toBe("Greater \194\183 3 to bless")
+    expect(mock.textOf(f.symbols)).toBe("12")
+    expect(b:AutoReady()).toBe(true)
+    -- a key on Auto buff: pressed, it clicks the secure button
+    keys.bind(keys.AUTO_BINDING, "SHIFT-F")
+    local clicks = 0
+    auto:HookScript("OnClick", function()
+        clicks += 1
+    end)
+    mock.pressKey("SHIFT-F")
+    expect(clicks > 0).toBe(true)
+    keys.bind(keys.AUTO_BINDING, nil)
+end
+
+@test("no Symbol of Kings: normal blessings, the N flag, Symbols 0 in amber")
+local function noSymbols()
+    party(false)
+    local b = bar()
+    local p = assert(b.classes[3])
+    expect(p.button:GetAttribute("spell1")).toBe("Blessing of Kings")
+    expect(p.face.flag:GetAlpha()).toBe(1)
+    expect(assert(b.auto):GetAttribute("spell")).toBe("Blessing of Kings")
+    expect(mock.textOf(assert(b.autoFace).line2)).toBe("Normal \194\183 no Symbols: normal blessings")
+    expect(mock.textOf(assert(b.autoFace).symbols)).toBe("0")
+end
+
+@test("everyone blessed: nothing to cast")
+local function allBlessed()
+    local priest, mage = party(true)
+    for _, u in ipairs({ priest, mage, mock.player }) do
+        u:applyAura({ spellId = GREATER_KINGS, name = "Greater Blessing of Kings", duration = 3600, sourceUnit = "player", isHelpful = true })
+    end
+    M:ReadNeed()
+    mock.advanceFrames(2)
+    local b = bar()
+    expect(assert(b.auto):GetAttribute("type")).toBeNil()
+    expect(mock.textOf(assert(b.autoFace).line1)).toBe("Everyone blessed")
+end
+
+@test("in combat: attributes kept, counts gone, Kept beside Auto buff; prepared again after")
+local function combat()
+    local priest = party(true)
+    local b = bar()
+    local p = assert(b.classes[3])
+    mock.player:enterCombat()
+    mock.advanceFrames(2)
+    expect(p.button:GetAttribute("unit1")).toBe("party1")
+    expect(mock.textOf(p.face.count)).toBe("")
+    expect((mock.textOf(assert(b.autoFace).line1) or ""):find("Kept: ", 1, true)).never.toBeNil()
+    expect(mock.textOf(assert(b.autoFace).line2)).toBe("prepared before the pull")
+    -- the list's buttons are there, its words only timers
+    expect(mock.textOf(assert(p.list.rows[1]).state)).toBe("")
+    -- the priest blessed in the fight: nothing read until it ends
+    priest:applyAura({ spellId = GREATER_KINGS, name = "Greater Blessing of Kings", duration = 3600, sourceUnit = "player", isHelpful = true })
+    mock.player:leaveCombat()
+    mock.advanceFrames(3)
+    expect(mock.textOf(p.face.count)).toBe("1/1")
+end
+
+@test("always shown for a paladin, alone too; quiet hides it and the Auto key goes with it")
+local function shown()
+    mock.setPlayer({ class = "PALADIN" })
+    M:ReadRoster()
+    M:AutoAssign()
+    M:ReadNeed()
+    mock.advanceFrames(2)
+    local b = bar()
+    b:Apply()
+    expect(b.frame:IsShown()).toBe(true)
+    expect(settings.has("blessings", "barShow")).toBe(false)
+    party(true)
+    expect(b.frame:IsShown()).toBe(true)
+    expect(b:AutoReady()).toBe(true)
+    M:SetQuiet(true)
+    mock.advanceFrames(2)
+    expect(b.frame:IsShown()).toBe(false)
+    expect(b:AutoReady()).toBe(false)
+    M:SetQuiet(false)
+    mock.advanceFrames(2)
+    expect(b.frame:IsShown()).toBe(true)
+end
+
+@test("horizontal: the squares in a row, Auto buff last; the lists open up from the lower half, down from the upper")
+local function horizontal()
+    party(true)
+    local b = bar()
+    expect(b.orientation).toBe("horizontal")
+    local first, second = assert(b.classes[b.shownIndices[1]]).button, assert(b.classes[b.shownIndices[2]]).button
+    local _, _, _, x1, y1 = first:GetPoint(1)
+    local _, _, _, x2, y2 = second:GetPoint(1)
+    expect(x2 - x1).toBe(face.SIZE + face.GAP)
+    expect(y2).toBe(y1)
+    local w, h = layout.size("horizontal", 4)
+    expect(b.frame:GetWidth()).toBe(w)
+    expect(b.frame:GetHeight()).toBe(h)
+    local _, _, _, ax = assert(b.auto):GetPoint(1)
+    expect(ax).toBe(3 * (face.SIZE + face.GAP))
+    -- the default place, the left edge's middle (just above it): up
+    expect(b.side).toBe("down")
+    settings.set("blessings", "position", { point = "BOTTOM", x = 0, y = 120 })
+    expect(b.side).toBe("up")
+    local list = assert(b.classes[b.shownIndices[1]]).list.frame
+    local point, rel, relPoint = list:GetPoint(1)
+    expect(point).toBe("BOTTOMLEFT")
+    expect(rel).toBe(first)
+    expect(relPoint).toBe("TOPLEFT")
+end
+
+@test("vertical: the squares in a column, each time under its square; the lists open right from the left half, left from the right")
+local function vertical()
+    party(true)
+    local b = bar()
+    settings.set("blessings", "orientation", "vertical")
+    expect(b.orientation).toBe("vertical")
+    local first, second = assert(b.classes[b.shownIndices[1]]).button, assert(b.classes[b.shownIndices[2]]).button
+    local _, _, _, x1, y1 = first:GetPoint(1)
+    local _, _, _, x2, y2 = second:GetPoint(1)
+    expect(x2).toBe(x1)
+    expect(y1 - y2).toBe(face.SIZE + face.UNDER + face.GAP)
+    local w, h = layout.size("vertical", 4)
+    expect(b.frame:GetWidth()).toBe(w)
+    expect(b.frame:GetHeight()).toBe(h)
+    expect(b.side).toBe("right")
+    local list = assert(b.classes[b.shownIndices[1]]).list.frame
+    local point, _, relPoint = list:GetPoint(1)
+    expect(point).toBe("TOPLEFT")
+    expect(relPoint).toBe("TOPRIGHT")
+    settings.set("blessings", "position", { point = "RIGHT", x = -28, y = 0 })
+    expect(b.side).toBe("left")
+    point, _, relPoint = list:GetPoint(1)
+    expect(point).toBe("TOPRIGHT")
+    expect(relPoint).toBe("TOPLEFT")
+    -- the attributes stay what they were
+    expect(first:GetAttribute("spell1")).never.toBeNil()
+end
+
+@test("edit mode: the bar's mover, its place per screen size; shown in edit mode only for a paladin")
+local function mover()
+    local function find(): editMode.MoverInfo?
+        for _, info in ipairs(editMode.movers()) do
+            if info.namespace == "blessings" and info.key == "position" then
+                return info
+            end
+        end
+        return nil
+    end
+    local info = assert(find())
+    expect(info.label).toBe("Blessing bar")
+    expect(info.frame).toBe(bar().frame)
+    expect(info.enabled).toBe(false)
+    expect(settings.isLayout("blessings", "position")).toBe(true)
+    expect(settings.isLayout("blessings", "orientation")).toBe(true)
+    party(true)
+    expect(assert(find()).enabled).toBe(true)
+end
+
+@test("not a paladin: no bar")
+local function notPaladin()
+    mock.setPlayer({ class = "WARRIOR" })
+    M:ReadRoster()
+    local b = bar()
+    b:Apply()
+    expect(b.frame:IsShown()).toBe(false)
+end
+
+@test("the settings' preview: the raid of 20's nine classes and Auto buff, real size")
+local function preview()
+    local parent = CreateFrame("Frame", nil, UIParent)
+    local view = bar():PreviewView(parent)
+    expect(view:GetParent()).toBe(parent)
+    expect(view:GetWidth() > 9 * 36).toBe(true)
+    expect(bar():PreviewView(parent)).toBe(view)
+end

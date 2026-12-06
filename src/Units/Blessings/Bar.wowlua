@@ -1,0 +1,535 @@
+-- Units/Blessings/Bar.wowlua
+-- The blessing bar (design board "the bar", option B "Icons", chosen
+-- 2026-12-06): one square class button for each class you give a blessing
+-- to (in the group), then Auto buff, and beside it what its next press
+-- does. About 560px, real size; it moves in edit mode, its place kept per
+-- screen size like every HUD element's. Always shown for a paladin (asked
+-- 2026-12-06), alone too; off while another blessing addon runs on this
+-- character (quiet). Its squares in a row or a column (Orientation,
+-- Bar/Layout), the player lists opening to the side that fits.
+--
+-- Each class button is a secure action button prepared out of combat:
+-- left click the class's Greater Blessing on a player of the class within
+-- your 30 yards who needs it (it reaches everyone of the class within
+-- about 80 yards of them; a normal blessing without a Symbol of Kings or
+-- the Greater), right click the normal blessing on them (Blessings/Need
+-- picks them). Hovering it shows its list (Bar/List): one secure button
+-- per player. Auto buff (SuuUIBlessingAuto, its key through Blessings/Keys)
+-- casts the next blessing someone lacks: an exception as a normal blessing
+-- on that player, otherwise the class's Greater; each cast changes an aura,
+-- the module reads the group again and the bar prepares the next one.
+--
+-- In combat targets can't change: the buttons keep what they were set to
+-- before the pull ("Kept: …"), counts and "Missing" go (the game hides
+-- auras from addons), and only the timers the game draws itself show (an
+-- engine aura container on each prepared player). Every attribute, every
+-- secure button made, shown, hidden or moved: out of combat only; in a
+-- fight only words and colours change, and what waits is done after.
+
+import SuuUI from "/Core/API"
+import type UnitAuras from "/Core/API"
+import * as data from "./Data"
+import type BlessingKey from "./Data"
+import * as need from "./Need"
+import type ClassNeed, Next from "./Need"
+import * as keys from "./Keys"
+import * as face from "./Bar/Face"
+import ClassFace, AutoFace from "./Bar/Face"
+import ClassList from "./Bar/List"
+import * as layout from "./Bar/Layout"
+import type Orientation from "./Bar/Layout"
+import type BlessingsModule from "../Blessings"
+
+local UI = SuuUI.UI
+
+-- the line beside Auto buff
+
+-- The blessing a class's button stands for: its Greater's, else its
+-- first exception's.
+export function keyOf(c: ClassNeed): BlessingKey?
+    local key = c.key
+    if not key and c.targets[1] then
+        key = c.targets[1].key
+    end
+    return key
+end
+
+-- One class's button: the secure button, its face, its timer, its list.
+type ClassButton = {
+    button: Button,
+    face: ClassFace,
+    timer: UnitAuras?,
+    list: ClassList,
+    -- what it shows (its class index in the protocol's order)
+    index: number,
+}
+
+-- the wrap scripts (restricted code: in combat too). `owner` is the bar.
+-- Over a class button its list shows; leaving it, or the list, hides the
+-- list unless the mouse is over the other.
+local SHOW_LIST = [=[
+    local l = owner:GetFrameRef("list" .. self:GetAttribute("suu-index"))
+    if l then
+        l:Show()
+    end
+]=]
+local HIDE_LIST = [=[
+    local i = self:GetAttribute("suu-index")
+    local l = owner:GetFrameRef("list" .. i)
+    local c = owner:GetFrameRef("class" .. i)
+    if l and not l:IsUnderMouse(true) and not (c and c:IsUnderMouse(true)) then
+        l:Hide()
+    end
+]=]
+
+export class BlessingBar
+    readonly m: BlessingsModule
+    frame: Frame
+    classes: ClassButton[] = {}
+    auto: Button? = nil
+    autoFace: AutoFace? = nil
+    -- the class buttons in use, left to right (prepared out of combat)
+    shownIndices: number[] = {}
+    -- what Auto buff was last prepared with (shown as Kept in combat)
+    kept: Next? = nil
+    -- shown now (as Apply left it)
+    showing: boolean = false
+    ready: boolean = false
+    -- the preview's own faces
+    preview: Frame? = nil
+    previewHosts: Frame[] = {}
+    -- as the last Prepare laid it out: the orientation, the lists' side
+    orientation: Orientation = "horizontal"
+    side: layout.Side = "up"
+
+    constructor(m: BlessingsModule)
+        self.m = m
+        local f = CreateFrame("Frame", "SuuUIBlessingBar", SuuUI.Root, "SecureHandlerStateTemplate")
+        self.frame = f
+        f:SetSize(layout.size("horizontal", 1))
+        f:SetPoint("LEFT", SuuUI.Root, "LEFT", 28, 60)
+        f:Hide()
+    end
+
+    ----------------------------------------------------------------------------
+    -- Building (out of combat)
+    ----------------------------------------------------------------------------
+
+    -- The bar's wrap scripts on a class button, its list or a list's
+    -- button: entering shows the list, leaving hides it (the game runs a
+    -- wrapped OnLeave only after a wrapped OnEnter: both wrapped).
+    private function wrapHover(b: Frame)
+        SecureHandlerWrapScript(b, "OnEnter", self.frame, SHOW_LIST)
+        SecureHandlerWrapScript(b, "OnLeave", self.frame, HIDE_LIST)
+    end
+
+    function ClassButtonOf(index: number): ClassButton
+        local cb = self.classes[index]
+        if cb then
+            return cb
+        end
+        local b = CreateFrame("Button", "SuuUIBlessingClass" .. index, self.frame, "SecureActionButtonTemplate")
+        b:RegisterForClicks("AnyUp", "AnyDown")
+        b:SetSize(face.SIZE, face.SIZE)
+        b:SetAttribute("suu-index", index)
+        local fc = ClassFace.new(b)
+        fc:SetClass(data.CLASSES[index])
+        local timer = UI.AuraContainer(b, "none", {
+            size = 14,
+            anchor = "TOP",
+            groups = { { key = "b", filter = { "HELPFUL", "PLAYER" }, max = 1, digits = true, include = { 0 } } },
+        })
+        if timer then
+            timer.container:SetPoint("TOP", b, "BOTTOM", 0, -1)
+            timer.container:SetAlpha(0)
+        end
+        local list = ClassList.new(self.frame, index)
+        self.frame:SetFrameRef("list" .. index, list.frame)
+        self.frame:SetFrameRef("class" .. index, b)
+        self:wrapHover(b)
+        self:wrapHover(list.frame)
+        b:HookScript("OnEnter", function()
+            self:Tip(index)
+        end)
+        b:HookScript("OnLeave", function()
+            UI.HideTooltip()
+        end)
+        cb = { button = b, face = fc, timer = timer, list = list, index = index }
+        self.classes[index] = cb
+        return cb
+    end
+
+    function AutoButton(): Button
+        local b = self.auto
+        if b then
+            return b
+        end
+        local made = CreateFrame("Button", keys.AUTO_BUTTON, self.frame, "SecureActionButtonTemplate")
+        made:RegisterForClicks("AnyUp", "AnyDown")
+        made:SetSize(face.SIZE, face.SIZE)
+        self.autoFace = AutoFace.new(made)
+        made:HookScript("OnEnter", function()
+            UI.ShowTooltip(made, {
+                title = "Auto buff",
+                description = InCombatLockdown() and
+                    "In combat it casts on the player prepared before the pull." or
+                    "Casts the next blessing someone within your 30 yards lacks: an exception as a normal blessing on that player, otherwise the class's Greater Blessing.",
+            })
+        end)
+        made:HookScript("OnLeave", function()
+            UI.HideTooltip()
+        end)
+        self.auto = made
+        return made
+    end
+
+    -- A class button's tooltip: what it does now.
+    function Tip(index: number)
+        local cb = self.classes[index]
+        local st = self.m.needState
+        if not cb or not st then
+            return
+        end
+        local c: ClassNeed? = nil
+        for _, x in ipairs(st.classes) do
+            if x.index == index then
+                c = x
+            end
+        end
+        if not c then
+            return
+        end
+        local key = keyOf(c)
+        local b = key and data.BLESSINGS[key]
+        local plural = data.PLURAL[c.class] or c.class
+        local lines: string
+        if InCombatLockdown() then
+            lines = "On the player prepared before the pull. Left click: " .. tostring(c.leftSpell) ..
+                "; right click: " .. tostring(c.rightSpell) .. ". If they die, use the list."
+        elseif c.anyNear == false then
+            lines = "Nobody of the class is within your 30 yards: the cast would fail. Move closer."
+        else
+            lines = ("%d of %d%s. Left click: %s. Right click: %s on whoever needs it first."):format(
+                c.have,
+                c.of,
+                c.shortest and (" \194\183 " .. need.short(c.shortest) .. " left") or "",
+                tostring(c.leftSpell),
+                tostring(c.rightSpell)
+            )
+        end
+        UI.ShowTooltip(cb.button, { title = plural .. (b and (" \194\183 " .. b.name) or ""), description = lines })
+    end
+
+    ----------------------------------------------------------------------------
+    -- Preparing (out of combat): which buttons, where, their attributes
+    ----------------------------------------------------------------------------
+
+    function Prepare()
+        if InCombatLockdown() then
+            self.m:RunOutOfCombat("bar-prepare", function()
+                self:Prepare()
+            end)
+            return
+        end
+        local st = self.m.needState
+        local list = st and st.classes or {}
+        local used: { [number]: boolean } = {}
+        self.shownIndices = {}
+        local o = self:Orientation()
+        local side = self:ListSide(o)
+        local point, relative, lx, ly = layout.listAnchor(side)
+        self.side = side
+        local n = 0
+        for _, c in ipairs(list) do
+            local cb = self:ClassButtonOf(c.index)
+            used[c.index] = true
+            self.shownIndices[#self.shownIndices + 1] = c.index
+            local b = cb.button
+            n += 1
+            b:ClearAllPoints()
+            b:SetPoint("TOPLEFT", self.frame, "TOPLEFT", layout.slot(o, n))
+            cb.list.frame:ClearAllPoints()
+            cb.list.frame:SetPoint(point, b, relative, lx, ly)
+            b:SetAttribute("type1", c.leftSpell and "spell" or nil)
+            b:SetAttribute("spell1", c.leftSpell)
+            b:SetAttribute("unit1", c.leftUnit)
+            b:SetAttribute("type2", c.rightSpell and "spell" or nil)
+            b:SetAttribute("spell2", c.rightSpell)
+            b:SetAttribute("unit2", c.rightUnit)
+            b:Show()
+            local timer = cb.timer
+            local key = keyOf(c)
+            if timer and key and c.leftUnit then
+                timer:SetGroupSpells("b", data.allIds(key))
+                timer:SetUnit(c.leftUnit)
+            end
+            cb.list:Prepare(c, function(btn: Button)
+                self:wrapHover(btn)
+            end)
+        end
+        for index, cb in pairs(self.classes) do
+            if not used[index] then
+                cb.button:Hide()
+                cb.list.frame:Hide()
+                cb.button:SetAttribute("type1", nil)
+                cb.button:SetAttribute("type2", nil)
+                local timer = cb.timer
+                if timer then
+                    timer:SetUnit("none")
+                end
+            end
+        end
+        -- Auto buff, last
+        local auto = self:AutoButton()
+        auto:ClearAllPoints()
+        auto:SetPoint("TOPLEFT", self.frame, "TOPLEFT", layout.slot(o, n + 1))
+        local nx = st and st.next
+        auto:SetAttribute("type", nx and "spell" or nil)
+        auto:SetAttribute("spell", nx and nx.spell or nil)
+        auto:SetAttribute("unit", nx and nx.target.player.unit or nil)
+        auto:Show()
+        self.kept = nx
+        self.frame:SetSize(layout.size(o, n + 1))
+        self.orientation = o
+    end
+
+    ----------------------------------------------------------------------------
+    -- Drawing (words and colours: in combat too)
+    ----------------------------------------------------------------------------
+
+    function Draw()
+        local m = self.m
+        local combat = m:Fighting()
+        local st = m.needState
+        local byIndex: { [number]: ClassNeed } = {}
+        for _, c in ipairs(st and st.classes or {}) do
+            byIndex[c.index] = c
+        end
+        for _, index in ipairs(self.shownIndices) do
+            local cb = self.classes[index]
+            local c = byIndex[index]
+            if cb and c then
+                cb.face:Draw(face.classLook(c, combat))
+                local timer = cb.timer
+                if timer then
+                    timer.container:SetAlpha(combat and 1 or 0)
+                end
+                cb.list:Draw(c, combat)
+            end
+        end
+        local af = self.autoFace
+        if af then
+            local l1, l2, color = face.nextWords(st, combat, self.kept)
+            local nx = combat and self.kept or (st and st.next)
+            af:Draw(
+                face.autoArt(nx),
+                UI.ShortKey(keys.keysOf(keys.AUTO_BINDING)[1]),
+                st and st.symbols or nil,
+                not combat and nx ~= nil,
+                l1,
+                l2,
+                color
+            )
+        end
+    end
+
+    ----------------------------------------------------------------------------
+    -- Shown or not
+    ----------------------------------------------------------------------------
+
+    -- Whether the bar belongs on screen now: always for a paladin (unless
+    -- quiet, or hidden in edit mode).
+    function Wanted(): boolean
+        local m = self.m
+        if not m:IsEnabled() or m.quiet or not m:IsPaladin() then
+            return false
+        end
+        local pos = m:Get("position")
+        return not pos.hidden
+    end
+
+    function Orientation(): Orientation
+        return layout.orientationOf(self.m:Get("orientation"))
+    end
+
+    -- The side the lists open to, by where the bar sits now (its centre on
+    -- SuuUI's root; the screen's middle when it has no place yet).
+    function ListSide(o: Orientation): layout.Side
+        local f = self.frame
+        local rw, rh = SuuUI.Root:GetWidth(), SuuUI.Root:GetHeight()
+        local cx, cy = f:GetCenter()
+        local rx, ry = SuuUI.Root:GetLeft(), SuuUI.Root:GetBottom()
+        if not (cx and cy and rx and ry) or rw <= 0 or rh <= 0 then
+            return layout.listSide(o, 0, 0, 2, 2)
+        end
+        local scale = f:GetEffectiveScale() / SuuUI.Root:GetEffectiveScale()
+        return layout.listSide(o, cx * scale - rx, cy * scale - ry, rw, rh)
+    end
+
+    function Apply()
+        if InCombatLockdown() then
+            self.m:RunOutOfCombat("bar-apply", function()
+                self:Apply()
+            end)
+            return
+        end
+        local want = self:Wanted()
+        if want then
+            self:Prepare()
+            self:Draw()
+        end
+        self.frame:SetShown(want)
+        self.showing = want
+        local ready = want and self.auto ~= nil
+        if ready ~= self.ready then
+            self.ready = ready
+            keys.bindAuto(self.m)
+        end
+    end
+
+    function AutoReady(): boolean
+        return self.ready and self.auto ~= nil
+    end
+
+    ----------------------------------------------------------------------------
+    -- The module's calls
+    ----------------------------------------------------------------------------
+
+    function Enable()
+        local m = self.m
+        m:RegisterMover(self.frame, {
+            key = "position",
+            label = "Blessing bar",
+            managedShow = true,
+            enabled = function()
+                return self:Wanted()
+            end,
+        })
+        m:WatchAll({ "orientation", "position" }, function()
+            self:Apply()
+        end)
+        m:Watch("missingUnder", function()
+            self:Draw()
+        end)
+        self:Apply()
+    end
+
+    function Disable()
+        self.ready = false
+        keys.unbindAuto()
+        if not InCombatLockdown() then
+            self.frame:Hide()
+            self.showing = false
+        end
+    end
+
+    function Combat(_on: boolean)
+        self:Draw()
+    end
+
+    -- What it shows changed: drawn again, prepared again out of combat.
+    function Changed(what: string)
+        if what == "theme" then
+            self:Draw()
+            return
+        end
+        if InCombatLockdown() then
+            self:Draw()
+            return
+        end
+        if what == "state" or what == "access" or what == "roster" or what == "auras" or what == "assign" then
+            self:Apply()
+        end
+    end
+
+    ----------------------------------------------------------------------------
+    -- The settings' preview: the bar at its real size, made-up numbers
+    -- (the design's raid of 20 before the pull), plain frames
+    ----------------------------------------------------------------------------
+
+    function PreviewView(parent: Frame): Frame
+        local p = self.preview
+        if p then
+            p:SetParent(parent)
+            return p
+        end
+        local view = CreateFrame("Frame", nil, parent)
+        self.preview = view
+        local rows = previewClasses()
+        local hosts: Frame[] = {}
+        for i, c in ipairs(rows) do
+            local host = CreateFrame("Frame", nil, view)
+            host:SetSize(face.SIZE, face.SIZE)
+            hosts[i] = host
+            local fc = ClassFace.new(host)
+            fc:SetClass(c.class)
+            fc:Draw(face.classLook(c, false))
+        end
+        local host = CreateFrame("Frame", nil, view)
+        host:SetSize(face.SIZE, face.SIZE)
+        hosts[#hosts + 1] = host
+        self.previewHosts = hosts
+        local af = AutoFace.new(host)
+        af:Draw(
+            data.BLESSINGS.kings.greaterIcon,
+            UI.ShortKey(keys.keysOf(keys.AUTO_BINDING)[1] or keys.AUTO_KEY),
+            37,
+            true,
+            "Next: " .. face.classColored("Oren", "PRIEST") .. " \194\183 Kings",
+            "Greater \194\183 3 to bless",
+            "arcane"
+        )
+        self:PlacePreview()
+        return view
+    end
+
+    -- The preview's squares in the orientation chosen (the settings' row
+    -- changes it live).
+    function PlacePreview()
+        local view = self.preview
+        if not view then
+            return
+        end
+        local o = self:Orientation()
+        for i, host in ipairs(self.previewHosts) do
+            host:ClearAllPoints()
+            host:SetPoint("TOPLEFT", view, "TOPLEFT", layout.slot(o, i))
+        end
+        view:SetSize(layout.size(o, #self.previewHosts))
+    end
+end
+
+-- The preview's classes: your Kings on a raid of 20, before the pull.
+export function previewClasses(): ClassNeed[]
+    local function c(class: string, have: number, of: number, shortest: number?, soon: boolean?): ClassNeed
+        local index = assert(data.classIndex(class))
+        return {
+            class = class,
+            index = index,
+            key = "kings",
+            targets = {},
+            have = have,
+            of = of,
+            shortest = shortest,
+            tone = have == of and "all" or (have == 0 and "none" or "some"),
+            soon = soon == true,
+            greater = true,
+            leftSpell = nil,
+            leftUnit = nil,
+            rightSpell = nil,
+            rightUnit = nil,
+            anyNear = true,
+        }
+    end
+    return {
+        c("WARRIOR", 4, 4, 48 * 60),
+        c("ROGUE", 2, 2, 48 * 60),
+        c("PRIEST", 1, 2, 48 * 60),
+        c("DRUID", 2, 2, 31 * 60),
+        c("PALADIN", 2, 2, 48 * 60),
+        c("HUNTER", 2, 2, 48 * 60),
+        c("MAGE", 0, 2, nil),
+        c("WARLOCK", 2, 2, 22 * 60),
+        c("SHAMAN", 2, 2, 220, true),
+    }
+end

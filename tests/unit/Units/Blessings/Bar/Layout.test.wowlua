@@ -1,0 +1,55 @@
+-- Units/Blessings/Bar/Layout: where the bar's squares go in a row or a
+-- column, the bar's size, and the side a class's list opens to by where
+-- the bar sits.
+
+import test, cases, expect, afterEach from "wowlua:test"
+import * as layout from "/Units/Blessings/Bar/Layout"
+import * as face from "/Units/Blessings/Bar/Face"
+import expectNoErrors from "../../../../helpers"
+
+@afterEach
+local function noErrors()
+    expectNoErrors()
+end
+
+@test("a row: left to right; a column: top to bottom, each time under its square")
+local function slots()
+    expect({ layout.slot("horizontal", 1) }).toEqual({ 0, 0 })
+    expect({ layout.slot("horizontal", 3) }).toEqual({ 2 * (face.SIZE + face.GAP), 0 })
+    expect({ layout.slot("vertical", 1) }).toEqual({ 0, 0 })
+    expect({ layout.slot("vertical", 3) }).toEqual({ 0, -2 * (face.SIZE + face.UNDER + face.GAP) })
+end
+
+@test("the bar's size: the squares and Auto buff's words beside them")
+local function sizes()
+    local w, h = layout.size("horizontal", 10)
+    expect(w).toBe(10 * face.SIZE + 9 * face.GAP + layout.TEXT_GAP + layout.TEXT_W)
+    expect(h).toBe(face.SIZE + face.UNDER)
+    w, h = layout.size("vertical", 10)
+    expect(w).toBe(face.SIZE + layout.TEXT_GAP + layout.TEXT_W)
+    expect(h).toBe(10 * (face.SIZE + face.UNDER) + 9 * face.GAP)
+    -- never less than one square
+    expect({ layout.size("vertical", 0) }).toEqual({ layout.size("vertical", 1) })
+end
+
+@test("the side a list opens to")
+@cases({
+    { "horizontal", 500, 100, "up" },
+    { "horizontal", 500, 900, "down" },
+    { "vertical", 100, 500, "right" },
+    { "vertical", 2000, 500, "left" },
+})
+local function sides(o: layout.Orientation, cx: number, cy: number, side: layout.Side)
+    expect(layout.listSide(o, cx, cy, 2560, 1440)).toBe(side)
+end
+
+@test("a list's anchor per side; the orientation read from a setting")
+local function anchors()
+    expect({ layout.listAnchor("up") }).toEqual({ "BOTTOMLEFT", "TOPLEFT", 0, 2 })
+    expect({ layout.listAnchor("down") }).toEqual({ "TOPLEFT", "BOTTOMLEFT", 0, -(face.UNDER + 2) })
+    expect({ layout.listAnchor("right") }).toEqual({ "TOPLEFT", "TOPRIGHT", face.GAP, 0 })
+    expect({ layout.listAnchor("left") }).toEqual({ "TOPRIGHT", "TOPLEFT", -face.GAP, 0 })
+    expect(layout.orientationOf("vertical")).toBe("vertical")
+    expect(layout.orientationOf("sideways")).toBe("horizontal")
+    expect(layout.orientationOf(nil)).toBe("horizontal")
+end

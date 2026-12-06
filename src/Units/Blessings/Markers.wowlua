@@ -1,0 +1,120 @@
+-- Units/Blessings/Markers.wowlua
+-- Frame markers (design board "Frame markers · missing your blessing"; a
+-- setting, on by default): on party and raid frames, a player missing the
+-- blessing you give them. Only for the blessings you give (a paladin's);
+-- leaders and assistants who aren't paladins see none. Out of combat only:
+-- in combat the game hides auras from addons, so the markers go (the group
+-- frames hide "while missing" looks in a fight), never stale. Each marker
+-- goes when the blessing lands (the frames read the auras on UNIT_AURA).
+--
+-- They are the group frames' own "while missing" indicators
+-- (SuuUI.UI.SetGroupMarkers): one per blessing you give, its spells every
+-- rank of that blessing (normal and greater: either counts), your own
+-- source; `only` shows each on the players you give that blessing. Look:
+-- Icon (the blessing's art in grey, the default), Square or Border in
+-- amber; position and size are settings.
+--
+-- Quiet (another blessing addon on this character): they stay, they only
+-- read your own frames.
+
+import SuuUI from "/Core/API"
+import type Indicator from "/Core/API"
+import * as secret from "wowlua:secret"
+import * as data from "./Data"
+import type BlessingKey from "./Data"
+import type BlessingsModule from "../Blessings"
+
+export const OWNER = "blessings"
+
+-- The markers for what you give now: one per blessing, each on whom you
+-- give it.
+export function build(m: BlessingsModule): Indicator[]
+    local list: Indicator[] = {}
+    local me = m:Me()
+    if not m:Get("markers") or not me or not m:IsPaladin() then
+        return list
+    end
+    local mine = m.store:Get(me)
+    if not mine then
+        return list
+    end
+    -- which blessings you give at all
+    local gives: { [BlessingKey]: boolean } = {}
+    for i = 1, #data.CLASSES do
+        local key = mine.classes[i]
+        if key then
+            gives[key] = true
+        end
+    end
+    for _, e in pairs(mine.exceptions) do
+        gives[e.blessing] = true
+    end
+    local look = m:Get("markerLook")
+    local point = m:Get("markerPoint") :: FramePoint
+    local size = m:Get("markerSize")
+    for _, key in ipairs(data.BLESSING_ORDER) do
+        if gives[key] then
+            local ind: Indicator = {
+                name = data.BLESSINGS[key].spell,
+                ids = data.allIds(key),
+                kind = look,
+                point = point,
+                size = size,
+                source = "mine",
+                show = "missing",
+                missingColor = look == "icon" and "ink-faint" or "amber",
+                units = "players",
+            }
+            ind.only = function(unit: string): boolean
+                if InCombatLockdown() then
+                    return false
+                end
+                local name = GetUnitName(unit, true)
+                if secret.isSecret(name) or type(name) ~= "string" then
+                    return false
+                end
+                local p = m.roster.byName[name]
+                if not p then
+                    return false
+                end
+                local gave = m.store:GivesTo(me, name, p.class)
+                return gave == key
+            end
+            list[#list + 1] = ind
+        end
+    end
+    return list
+end
+
+-- What the markers show is set again (assignments, the group, a setting).
+-- (none before and none now: nothing told, so the group frames aren't
+-- drawn again for nothing)
+local hadAny = false
+export function apply(m: BlessingsModule)
+    local list = build(m)
+    if #list == 0 and not hadAny then
+        return
+    end
+    hadAny = #list > 0
+    SuuUI.UI.SetGroupMarkers(OWNER, list)
+end
+
+export function changed(m: BlessingsModule, what: string)
+    if what == "assign" or what == "roster" then
+        apply(m)
+    end
+end
+
+export function enable(m: BlessingsModule)
+    m:WatchAll({ "markers", "markerLook", "markerPoint", "markerSize" }, function()
+        apply(m)
+    end)
+    apply(m)
+end
+
+export function disable(_m: BlessingsModule)
+    if hadAny then
+        hadAny = false
+        SuuUI.UI.SetGroupMarkers(OWNER, nil)
+    end
+end

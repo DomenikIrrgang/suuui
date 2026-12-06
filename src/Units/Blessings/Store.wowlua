@@ -1,0 +1,378 @@
+-- Units/Blessings/Store.wowlua
+-- Who gives what: each paladin of the group (you too), heard from or not,
+-- with their Greater Blessing per class, their exceptions (a normal
+-- blessing on one player instead of the class's), their aura, and what
+-- they told of themselves (ranks, Symbols of Kings, Free assignment). And
+-- who may change it (design board "the window", option C, and "Paladins
+-- using another blessing addon"):
+--   - the leader and the assistants change every paladin's (in a party
+--     its leader; in an instance or group finder group nobody leads for
+--     this), and so does someone the leader named (PPLEADER);
+--   - a paladin changes their own;
+--   - anyone changes a paladin's whose Free assignment is on.
+-- SuuUI takes a change about another paladin by that paladin's Free
+-- assignment, not its own (the other addon uses the receiver's, so two
+-- views may differ after a change by someone who isn't leading: noted on
+-- the design board). Pure: the module and the sync part feed it.
+
+import * as data from "./Data"
+import type BlessingKey from "./Data"
+
+-- Where a paladin's assignments come from: SuuUI (it said hello on
+-- SuuUI's prefix too), another blessing addon (only the protocol), or no
+-- addon answered.
+export type Source = "suuui" | "other" | "none"
+
+export type ExceptionEntry = { class: number, blessing: BlessingKey }
+
+export type Paladin = {
+    name: string,
+    you: boolean,
+    source: Source,
+    -- when last heard from (GetTime), nil: never
+    heardAt?: number,
+    free: boolean,
+    -- nil: not told
+    symbols?: number,
+    -- per blessing slot 1-6 / aura slot 1-7: the rank told, 0 not known
+    ranks: number[],
+    auraRanks: number[],
+    -- per class 1-9: the Greater Blessing given to it
+    classes: { [number]: BlessingKey },
+    -- per player (the game's name): a normal blessing instead
+    exceptions: { [string]: ExceptionEntry },
+    -- the aura's number, 0 none
+    aura: number,
+}
+
+local function blank(name: string, you: boolean): Paladin
+    return {
+        name = name,
+        you = you,
+        source = you and "suuui" or "none",
+        free = false,
+        ranks = {},
+        auraRanks = {},
+        classes = {},
+        exceptions = {},
+        aura = 0,
+    }
+end
+
+-- What a paladin gives, as one comparable line (classes, exceptions,
+-- aura): a change notes only when this differs.
+export function signature(p: Paladin): string
+    local parts: string[] = {}
+    for i = 1, #data.CLASSES do
+        parts[#parts + 1] = p.classes[i] or "-"
+    end
+    local names: string[] = {}
+    for name in pairs(p.exceptions) do
+        names[#names + 1] = name
+    end
+    table.sort(names)
+    for _, name in ipairs(names) do
+        local e = p.exceptions[name]
+        if e then
+            parts[#parts + 1] = name .. "=" .. e.blessing
+        end
+    end
+    parts[#parts + 1] = "aura" .. p.aura
+    return table.concat(parts, ",")
+end
+
+export class Store
+    -- by name
+    paladins: { [string]: Paladin } = {}
+    -- whom the leader named to assign (PPLEADER), by name
+    named: { [string]: boolean } = {}
+
+    -- A paladin, made when not there yet.
+    function Ensure(name: string, you: boolean?): Paladin
+        local p = self.paladins[name]
+        if not p then
+            p = blank(name, you == true)
+            self.paladins[name] = p
+        elseif you then
+            p.you = true
+            p.source = "suuui"
+        end
+        return p
+    end
+
+    function Get(name: string): Paladin?
+        return self.paladins[name]
+    end
+
+    function Remove(name: string)
+        self.paladins[name] = nil
+    end
+
+    -- Every paladin not in `keep` (the group's paladin names) forgotten.
+    function Keep(keep: { [string]: boolean })
+        for name, p in pairs(self.paladins) do
+            if not keep[name] and not p.you then
+                self.paladins[name] = nil
+            end
+        end
+    end
+
+    -- You first, then by name.
+    function List(): Paladin[]
+        local out: Paladin[] = {}
+        for _, p in pairs(self.paladins) do
+            out[#out + 1] = p
+        end
+        table.sort(out, function(a: Paladin, b: Paladin): boolean
+            if a.you ~= b.you then
+                return a.you
+            end
+            return a.name < b.name
+        end)
+        return out
+    end
+
+    function Count(): number
+        local n = 0
+        for _ in pairs(self.paladins) do
+            n += 1
+        end
+        return n
+    end
+
+    ----------------------------------------------------------------------------
+    -- Changes: each returns whether anything changed
+    ----------------------------------------------------------------------------
+
+    function SetClass(name: string, class: number, key: BlessingKey?): boolean
+        local p = self:Ensure(name)
+        if p.classes[class] == key then
+            return false
+        end
+        p.classes[class] = key
+        return true
+    end
+
+    -- All nine (nil: none).
+    function SetClasses(name: string, list: { [number]: BlessingKey }): boolean
+        local changed = false
+        for i = 1, #data.CLASSES do
+            if self:SetClass(name, i, list[i]) then
+                changed = true
+            end
+        end
+        return changed
+    end
+
+    function SetEvery(name: string, key: BlessingKey?): boolean
+        local changed = false
+        for i = 1, #data.CLASSES do
+            if self:SetClass(name, i, key) then
+                changed = true
+            end
+        end
+        return changed
+    end
+
+    function SetException(name: string, target: string, class: number, key: BlessingKey?): boolean
+        local p = self:Ensure(name)
+        local e = p.exceptions[target]
+        if not key then
+            if not e then
+                return false
+            end
+            p.exceptions[target] = nil
+            return true
+        end
+        if e and e.blessing == key and e.class == class then
+            return false
+        end
+        p.exceptions[target] = { class = class, blessing = key }
+        return true
+    end
+
+    -- Every exception of a paladin at once (Auto-assign).
+    function SetExceptions(name: string, list: { [string]: ExceptionEntry }): boolean
+        local p = self:Ensure(name)
+        local changed = false
+        for target in pairs(p.exceptions) do
+            if not list[target] then
+                p.exceptions[target] = nil
+                changed = true
+            end
+        end
+        for target, e in pairs(list) do
+            if self:SetException(name, target, e.class, e.blessing) then
+                changed = true
+            end
+        end
+        return changed
+    end
+
+    function SetAura(name: string, aura: number): boolean
+        local p = self:Ensure(name)
+        if p.aura == aura then
+            return false
+        end
+        p.aura = aura
+        return true
+    end
+
+    -- A paladin's blessings (and, unless `skipAura`, their aura) cleared.
+    function Clear(name: string, skipAura: boolean): boolean
+        local p = self.paladins[name]
+        if not p then
+            return false
+        end
+        local before = signature(p)
+        p.classes = {}
+        p.exceptions = {}
+        if not skipAura then
+            p.aura = 0
+        end
+        return signature(p) ~= before
+    end
+
+    function ClearAll(skipAura: boolean): boolean
+        local changed = false
+        for name in pairs(self.paladins) do
+            if self:Clear(name, skipAura) then
+                changed = true
+            end
+        end
+        return changed
+    end
+
+    ----------------------------------------------------------------------------
+    -- Reading
+    ----------------------------------------------------------------------------
+
+    -- What a paladin gives a player of `class`: the blessing and whether it
+    -- is an exception (a normal blessing on them alone).
+    function GivesTo(name: string, player: string, class: string): (BlessingKey?, boolean)
+        local p = self.paladins[name]
+        if not p then
+            return nil, false
+        end
+        local e = p.exceptions[player]
+        if e then
+            return e.blessing, true
+        end
+        local i = data.classIndex(class)
+        return i and p.classes[i] or nil, false
+    end
+
+    -- Whether some other paladin already gives `key` to class `class`
+    -- (greyed in the menus: "Kings · Aldric gives it").
+    function GivenBy(key: BlessingKey, class: number, except: string): string?
+        for _, p in ipairs(self:List()) do
+            if p.name ~= except and p.classes[class] == key then
+                return p.name
+            end
+        end
+        return nil
+    end
+
+    -- Exceptions of a paladin within a class.
+    function ExceptionsIn(name: string, class: number): { [string]: ExceptionEntry }
+        local out: { [string]: ExceptionEntry } = {}
+        local p = self.paladins[name]
+        if p then
+            for target, e in pairs(p.exceptions) do
+                if e.class == class then
+                    out[target] = e
+                end
+            end
+        end
+        return out
+    end
+end
+
+--------------------------------------------------------------------------------
+-- Rights
+--------------------------------------------------------------------------------
+
+-- Whether `changer` (leading: the leader, an assistant or named by the
+-- leader) may change `paladin`'s assignments.
+export function mayChange(changer: string, leads: boolean, paladin: Paladin?): boolean
+    if leads then
+        return true
+    end
+    if not paladin then
+        return false
+    end
+    return paladin.name == changer or paladin.free
+end
+
+--------------------------------------------------------------------------------
+-- Words: what a paladin gives, for a note ("Kings to everyone but Shamans")
+--------------------------------------------------------------------------------
+
+local function joinAnd(list: string[]): string
+    if #list <= 1 then
+        return list[1] or ""
+    end
+    return table.concat(list, ", ", 1, #list - 1) .. " and " .. list[#list]
+end
+
+-- `present`: the classes in the group (indices); nil: all nine.
+export function describe(p: Paladin, present: number[]?): string
+    local classes = present or {}
+    if not present then
+        for i = 1, #data.CLASSES do
+            classes[i] = i
+        end
+    end
+    -- per blessing, the classes given it
+    local by: { [BlessingKey]: number[] } = {}
+    local none: number[] = {}
+    for _, i in ipairs(classes) do
+        local key = p.classes[i]
+        if key then
+            local list = by[key] or {}
+            by[key] = list
+            list[#list + 1] = i
+        else
+            none[#none + 1] = i
+        end
+    end
+    local phrases: string[] = {}
+    for _, key in ipairs(data.BLESSING_ORDER) do
+        local list = by[key]
+        if list then
+            local b = data.BLESSINGS[key]
+            if #list == #classes then
+                phrases[#phrases + 1] = b.name .. " to everyone"
+            elseif #list >= #classes - 2 and #list >= 3 then
+                local but: string[] = {}
+                for _, i in ipairs(classes) do
+                    if p.classes[i] ~= key then
+                        but[#but + 1] = data.PLURAL[data.CLASSES[i]] or "?"
+                    end
+                end
+                phrases[#phrases + 1] = b.name .. " to everyone but " .. joinAnd(but)
+            else
+                local names: string[] = {}
+                for _, i in ipairs(list) do
+                    names[#names + 1] = data.PLURAL[data.CLASSES[i]] or "?"
+                end
+                phrases[#phrases + 1] = b.name .. " to " .. joinAnd(names)
+            end
+        end
+    end
+    local targets: string[] = {}
+    for target in pairs(p.exceptions) do
+        targets[#targets + 1] = target
+    end
+    table.sort(targets)
+    for _, target in ipairs(targets) do
+        local e = p.exceptions[target]
+        if e then
+            phrases[#phrases + 1] = data.BLESSINGS[e.blessing].name .. " to " .. target
+        end
+    end
+    if #phrases == 0 then
+        return "Nothing"
+    end
+    return table.concat(phrases, "; ")
+end

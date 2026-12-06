@@ -1,0 +1,333 @@
+-- Units/Blessings/Wire.wowlua
+-- The blessing-assignment protocol other paladins' addons use, on the
+-- addon-message prefix "PLPWR", read and written (design board "Paladins
+-- using another blessing addon", panel "On the wire"). SuuUI speaks it as
+-- they do, so paladins on either see and set each other's blessings and
+-- auras. Pure: text in, a Message out, and back; no game state.
+--
+-- Plain text, words split by spaces (no tabs, unlike SuuUI's own prefix).
+-- Numbers: classes 1 Warrior, 2 Rogue, 3 Priest, 4 Druid, 5 Paladin,
+-- 6 Hunter, 7 Mage, 8 Warlock, 9 Shaman; blessings 1 Wisdom, 2 Might,
+-- 3 Kings, 4 Salvation, 5 Light, 6 Sanctuary, 7 Sacrifice, 8 Horn (only the
+-- first three on Forever; 0 nothing); auras 1 Devotion, 2 Retribution,
+-- 3 Concentration, 4 Shadow, 5 Frost, 6 Fire, 7 Sanctity, 8 Crusader.
+-- A player is named as the game names them ("First Last" on Forever).
+--
+--   REQ                         everyone answers with their own state
+--   SELF <r><t>×6@<c>×9         a paladin's rank <r> and talent <t> (hex)
+--                               of blessings 1-6 ("nn": not known), then
+--                               their Greater per class 1-9 ("n": none)
+--   ASELF <r><t>×7@<a>          the same for auras 1-7, then their aura
+--   ASSIGN <paladin> <c> <b>    one class's Greater from a paladin
+--   PASSIGN <paladin>@<c>×9     all nine at once
+--   MASSIGN <paladin> <b>       the same blessing to every class
+--   NASSIGN <p> <c> <t> <b>[@…] exceptions: a normal blessing from <p> on
+--                               player <t> of class <c>, 0 clears; up to
+--                               five joined by "@"; names with "_" for
+--                               spaces (only here)
+--   AASSIGN <paladin> <a>       a paladin's aura
+--   CLEAR / CLEAR SKIP          clear (SKIP: the auras stay)
+--   PPLEADER <name>             the leader names someone who may assign
+--   FREEASSIGN YES|NO           the sender's Free assignment
+--   SYMCOUNT <n>                the sender's Symbols of Kings
+--   COOLDOWNS:…                 two of the sender's cooldowns (SuuUI
+--                               ignores them and sends none: their format
+--                               is not certain, and a reader that can't
+--                               read SuuUI's would break)
+-- Talents are always 0 on Forever.
+
+export const PREFIX = "PLPWR"
+export const MAX_BYTES = 255
+-- exceptions per NASSIGN
+export const PER_NASSIGN = 5
+export const BLESSING_SLOTS = 6
+export const AURA_SLOTS = 7
+export const CLASS_COUNT = 9
+
+-- One exception: a normal blessing from a paladin on one player.
+export type Exception = { paladin: string, class: number, target: string, blessing: number }
+
+-- A message read: `verb` and the fields it carries.
+export type Message = {
+    verb: string,
+    paladin?: string,
+    class?: number,
+    blessing?: number,
+    aura?: number,
+    -- per class 1-9: a blessing's number, 0 none
+    classes?: number[],
+    -- per slot: a rank, 0 not known
+    ranks?: number[],
+    entries?: Exception[],
+    name?: string,
+    on?: boolean,
+    count?: number,
+    skip?: boolean,
+}
+
+-- A name as it may come: plain text, no control characters and no "|"
+-- (the UI's escapes), at most 48 bytes.
+export function cleanName(s: string?): string?
+    if not s or s == "" or #s > 48 or s:find("[%c|]") then
+        return nil
+    end
+    return s
+end
+
+-- " " written as "_" (NASSIGN), and back.
+export function toWire(name: string): string
+    return (name:gsub(" ", "_"))
+end
+export function fromWire(name: string): string
+    return (name:gsub("_", " "))
+end
+
+local function digit(c: string): number
+    if c == "n" or c == "" then
+        return 0
+    end
+    return tonumber(c) or 0
+end
+
+local function number(s: string?, lo: number, hi: number): number?
+    if not s or not s:match("^%d+$") or #s > 6 then
+        return nil
+    end
+    local n = tonumber(s)
+    if not n or n < lo or n > hi then
+        return nil
+    end
+    return n
+end
+
+-- The nine classes' blessings from "333n333n3" (0 for none or anything
+-- else); nil when not nine.
+local function readClasses(s: string): number[]?
+    if #s ~= CLASS_COUNT then
+        return nil
+    end
+    local out: number[] = {}
+    for i = 1, CLASS_COUNT do
+        local c = s:sub(i, i)
+        if not c:match("^[%dn]$") then
+            return nil
+        end
+        out[i] = digit(c)
+    end
+    return out
+end
+
+-- `slots` ranks from pairs of hex digits ("30" rank 3, talent 0; "nn": not
+-- known, 0).
+local function readRanks(s: string, slots: number): number[]?
+    if #s ~= slots * 2 then
+        return nil
+    end
+    local out: number[] = {}
+    for i = 1, slots do
+        local pair = s:sub(i * 2 - 1, i * 2)
+        if pair == "nn" then
+            out[i] = 0
+        elseif pair:match("^%x%x$") then
+            out[i] = tonumber(pair:sub(1, 1), 16) or 0
+        else
+            return nil
+        end
+    end
+    return out
+end
+
+-- One message, or nil (not one of the protocol's, or malformed).
+export function decode(text: string): Message?
+    if #text > MAX_BYTES or text == "" then
+        return nil
+    end
+    if text == "REQ" then
+        return { verb = "REQ" }
+    end
+    if text == "CLEAR" then
+        return { verb = "CLEAR", skip = false }
+    end
+    if text == "CLEAR SKIP" then
+        return { verb = "CLEAR", skip = true }
+    end
+    if text:match("^COOLDOWNS") then
+        return { verb = "COOLDOWNS" }
+    end
+    local verb, rest = text:match("^(%u+) (.+)$")
+    if not verb or not rest then
+        return nil
+    end
+    if verb == "SELF" then
+        local r, c = rest:match("^([%xn]+)@([%dn]+)$")
+        local ranks = r and readRanks(r, BLESSING_SLOTS)
+        local classes = c and readClasses(c)
+        if not ranks or not classes then
+            return nil
+        end
+        return { verb = verb, ranks = ranks, classes = classes }
+    elseif verb == "ASELF" then
+        local r, a = rest:match("^([%xn]+)@([%dn]*)$")
+        local ranks = r and readRanks(r, AURA_SLOTS)
+        if not ranks or not a then
+            return nil
+        end
+        local aura = a == "" and 0 or (a == "n" and 0 or number(a, 0, 99))
+        if not aura then
+            return nil
+        end
+        return { verb = verb, ranks = ranks, aura = aura }
+    elseif verb == "ASSIGN" then
+        local p, c, b = rest:match("^(.+) (%d+) (%d+)$")
+        local paladin, class, blessing = cleanName(p), number(c, 1, CLASS_COUNT), number(b, 0, 99)
+        if not paladin or not class or not blessing then
+            return nil
+        end
+        return { verb = verb, paladin = paladin, class = class, blessing = blessing }
+    elseif verb == "PASSIGN" then
+        local p, c = rest:match("^(.+)@([%dn]+)$")
+        local paladin, classes = cleanName(p), c and readClasses(c)
+        if not paladin or not classes then
+            return nil
+        end
+        return { verb = verb, paladin = paladin, classes = classes }
+    elseif verb == "MASSIGN" then
+        local p, b = rest:match("^(.+) (%d+)$")
+        local paladin, blessing = cleanName(p), number(b, 0, 99)
+        if not paladin or not blessing then
+            return nil
+        end
+        return { verb = verb, paladin = paladin, blessing = blessing }
+    elseif verb == "AASSIGN" then
+        local p, a = rest:match("^(.+) (%d+)$")
+        local paladin, aura = cleanName(p), number(a, 0, 99)
+        if not paladin or not aura then
+            return nil
+        end
+        return { verb = verb, paladin = paladin, aura = aura }
+    elseif verb == "NASSIGN" then
+        local entries: Exception[] = {}
+        for part in (rest .. "@"):gmatch("([^@]*)@") do
+            local p, c, t, b = part:match("^(%S+) (%d+) (%S+) (%d+)$")
+            local paladin = p and cleanName(fromWire(p))
+            local target = t and cleanName(fromWire(t))
+            local class, blessing = number(c, 1, CLASS_COUNT), number(b, 0, 99)
+            if not paladin or not target or not class or not blessing then
+                return nil
+            end
+            entries[#entries + 1] = { paladin = paladin, class = class, target = target, blessing = blessing }
+        end
+        if #entries == 0 or #entries > PER_NASSIGN then
+            return nil
+        end
+        return { verb = verb, entries = entries }
+    elseif verb == "PPLEADER" then
+        local name = cleanName(rest)
+        if not name then
+            return nil
+        end
+        return { verb = verb, name = name }
+    elseif verb == "FREEASSIGN" then
+        if rest ~= "YES" and rest ~= "NO" then
+            return nil
+        end
+        return { verb = verb, on = rest == "YES" }
+    elseif verb == "SYMCOUNT" then
+        local n = number(rest, 0, 99999)
+        if not n then
+            return nil
+        end
+        return { verb = verb, count = n }
+    end
+    return nil
+end
+
+--------------------------------------------------------------------------------
+-- Writing
+--------------------------------------------------------------------------------
+
+export function req(): string
+    return "REQ"
+end
+
+local function rankPairs(ranks: number[], slots: number): string
+    local out: string[] = {}
+    for i = 1, slots do
+        local r = ranks[i] or 0
+        if r > 0 then
+            out[i] = ("%x0"):format(math.min(15, math.floor(r)))
+        else
+            out[i] = "nn"
+        end
+    end
+    return table.concat(out)
+end
+
+local function classChars(classes: number[]): string
+    local out: string[] = {}
+    for i = 1, CLASS_COUNT do
+        local b = classes[i] or 0
+        out[i] = (b > 0 and b < 10) and tostring(b) or "n"
+    end
+    return table.concat(out)
+end
+
+-- SELF: your ranks of blessings 1-6 (0: not known) and your Greater per class.
+export function selfState(ranks: number[], classes: number[]): string
+    return "SELF " .. rankPairs(ranks, BLESSING_SLOTS) .. "@" .. classChars(classes)
+end
+
+-- ASELF: your ranks of auras 1-7 and your aura (0: none, sent as "n").
+export function auraState(ranks: number[], aura: number): string
+    return "ASELF " .. rankPairs(ranks, AURA_SLOTS) .. "@" .. (aura > 0 and tostring(aura) or "n")
+end
+
+export function assign(paladin: string, class: number, blessing: number): string
+    return ("ASSIGN %s %d %d"):format(paladin, class, blessing)
+end
+
+export function passign(paladin: string, classes: number[]): string
+    return "PASSIGN " .. paladin .. "@" .. classChars(classes)
+end
+
+export function massign(paladin: string, blessing: number): string
+    return ("MASSIGN %s %d"):format(paladin, blessing)
+end
+
+export function aassign(paladin: string, aura: number): string
+    return ("AASSIGN %s %d"):format(paladin, aura)
+end
+
+export function clear(skip: boolean): string
+    return skip and "CLEAR SKIP" or "CLEAR"
+end
+
+export function freeAssign(on: boolean): string
+    return on and "FREEASSIGN YES" or "FREEASSIGN NO"
+end
+
+export function symCount(n: number): string
+    return "SYMCOUNT " .. math.max(0, math.floor(n))
+end
+
+-- NASSIGN messages for `entries`: at most five each, each within 255 bytes.
+export function nassign(entries: Exception[]): string[]
+    local out: string[] = {}
+    local parts: string[] = {}
+    local function flush()
+        if #parts > 0 then
+            out[#out + 1] = "NASSIGN " .. table.concat(parts, "@")
+            parts = {}
+        end
+    end
+    for _, e in ipairs(entries) do
+        local part = ("%s %d %s %d"):format(toWire(e.paladin), e.class, toWire(e.target), e.blessing)
+        local length = #"NASSIGN " + #table.concat(parts, "@") + (#parts > 0 and 1 or 0) + #part
+        if #parts >= PER_NASSIGN or length > MAX_BYTES then
+            flush()
+        end
+        parts[#parts + 1] = part
+    end
+    flush()
+    return out
+end

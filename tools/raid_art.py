@@ -7,7 +7,7 @@ renderer that blends translucent shapes (glows, light).
 
     python3 -I tools/raid_art.py                           every theme's art
     python3 -I tools/raid_art.py KarazhanOpera ...         only these themes
-    python3 -I tools/raid_art.py --glyphs KarazhanOpera    their 95 glyphs
+    python3 -I tools/raid_art.py --glyphs KarazhanOpera    their 96 glyphs
     python3 -I tools/raid_art.py --sheet KarazhanOpera out.png
     python3 -I tools/raid_art.py --check                   the colours' ratios
 
@@ -437,7 +437,7 @@ def arc_pts(cx, cy, r, a0, a1, n=48):
 
 
 # ======================================================================================
-# The glyphs: 15 treatments of SuuUI's 95 line icons (make_textures.GLYPHS,
+# The glyphs: 15 treatments of SuuUI's 96 line icons (make_textures.GLYPHS,
 # 24 units, stroke 1.9), white, tinted in game. Arrows, the tick, the dash
 # and the raid marks keep their plain shape (nothing sprouting off them).
 # ======================================================================================

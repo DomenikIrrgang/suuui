@@ -1,0 +1,126 @@
+-- Diagnostics/BlessingsProbe: "/suu probe blessings" records whether the
+-- blessing-assignment prefix "PLPWR" is registered (and registers it), the
+-- PLPWR messages heard (verb, channel, the sender's shape only), Symbols of
+-- Kings in the bags, the blessing and aura spells known, and what the
+-- group's auras and range read like in and out of combat.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import field from "wowlua:table"
+import * as DB from "/Core/DB"
+import * as probe from "/Diagnostics/BlessingsProbe"
+import type Store, Sample from "/Diagnostics/BlessingsProbe"
+import expectNoErrors from "../../helpers"
+
+local function store(): Store
+    return assert(field(DB.probe, "blessings")) :: Store
+end
+
+local function last(): Sample
+    local recent = store().recent
+    return recent[#recent]
+end
+
+@afterEach
+local function cleanup()
+    probe.disarm()
+    probe.command("reset")
+    if InCombatLockdown() then
+        mock.player:leaveCombat()
+    end
+    expectNoErrors()
+end
+
+@test("a name's shape: runs of letters only, never the name")
+local function shapes()
+    expect(probe.shape("Aldric Brightshield")).toBe("Aa Aa")
+    expect(probe.shape("Aldric-Realm")).toBe("Aa-Aa")
+    expect(probe.shape("SELF 0303nnnnnnnn@3333n3333")).toBe("A 0303a@3333a3333")
+    expect(probe.shape(nil)).toBe("nil")
+    expect(probe.shape(mock.secret("Aldric"))).toBe("secret")
+end
+
+@test("on command: the prefix looked at and registered, symbols, spells, the group, a sample of you")
+local function onCommand()
+    mock.defineItem(probe.SYMBOL_ID, { name = "Symbol of Kings" })
+    mock.setBag(0, { slots = 4, items = { [1] = { id = probe.SYMBOL_ID, count = 12 } } })
+    probe.command("")
+    expect(probe.isArmed()).toBe(true)
+    local s = store()
+    -- (registered already when Blessing assignments started; else the
+    -- probe registers it and says what the game answered)
+    if s.prefix.atCommand == "not registered" then
+        expect(s.prefix.register).never.toBeNil()
+        expect(s.prefix.afterRegister).toBe("registered")
+    else
+        expect(s.prefix.atCommand).toBe("registered")
+    end
+    expect(probe.prefixState()).toBe("registered")
+    local symbols = assert(s.symbols)
+    expect(symbols.count21177).toBe("readable: 12")
+    expect((symbols.byName :: { [string]: number })["21177"]).toBe(12)
+    local spells = assert(s.spells)
+    expect(spells["Blessing of Kings"]).never.toBeNil()
+    expect(spells["Greater Blessing of Kings"]).never.toBeNil()
+    expect(spells["Devotion Aura"]).never.toBeNil()
+    expect(assert(s.group).inGroup).toBe("readable: false")
+    local smp = last()
+    expect(smp.trigger).toBe("on command")
+    local you = assert(smp.units.player)
+    expect(you.kind).toBe("you")
+    expect((you.answers.helpful or ""):find("read", 1, true)).never.toBeNil()
+    expect(you.answers.inSpellRange).never.toBeNil()
+    mock.setBag(0, nil)
+end
+
+@test("messages: verb, channel, the sender's shape and combat; counted, the last kept")
+local function messages()
+    local mate = mock.spawnUnit({ name = "Seraphe", lastName = "Dawnward", class = "PALADIN", player = true, reaction = "friendly" })
+    mock.group:add(mate)
+    probe.command("")
+    mock.receiveAddonMessage("PLPWR", "SELF 0303nnnnnnnn@3333n3333", "PARTY", "Seraphe Dawnward")
+    mock.receiveAddonMessage("PLPWR", "REQ", "PARTY", "Seraphe Dawnward")
+    -- another prefix: not ours
+    mock.receiveAddonMessage("SuuUI", "RDYQ", "PARTY", "Seraphe Dawnward")
+    local s = store()
+    expect(s.heard).toBe(2)
+    local m = s.messages[1]
+    expect(m.verb).toBe("SELF")
+    expect(m.channel).toBe("PARTY")
+    expect(m.sender).toBe("Aa Aa")
+    expect(m.me).toBe(false)
+    expect(m.combat).toBe(false)
+    expect(m.shape:find("Seraphe", 1, true)).toBeNil()
+    expect(s.messageCounts["REQ · PARTY · out of combat"]).toBe(1)
+    -- the party member sampled too
+    expect(assert(last().units.party1).kind).toBe("party member")
+    mock.group:leave()
+end
+
+@test("a fight: sampled at its start, every 2 seconds in it, at its end")
+local function fight()
+    probe.command("")
+    mock.player:enterCombat()
+    expect(last().trigger).toBe("the fight started")
+    expect(last().combat).toBe(true)
+    mock.advanceTime(4.5)
+    expect(store().combatSamples >= 3).toBe(true)
+    mock.player:leaveCombat()
+    expect(last().trigger).toBe("the fight ended")
+    mock.advanceTime(1.5)
+    expect(last().trigger).toBe("1s after the fight")
+    expect(store().summary["you · in combat"]).never.toBeNil()
+end
+
+@test("status, off and reset")
+local function statusOffReset()
+    probe.command("")
+    mock.printed()
+    probe.command("status")
+    local out = table.concat(mock.printed(), "\n")
+    expect(out:find("armed", 1, true)).never.toBeNil()
+    probe.command("off")
+    expect(probe.isArmed()).toBe(false)
+    probe.command("reset")
+    expect(field(DB.probe, "blessings")).toBeNil()
+end

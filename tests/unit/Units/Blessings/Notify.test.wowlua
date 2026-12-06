@@ -1,0 +1,58 @@
+-- Units/Blessings/Notify: the note when someone else changes what you
+-- give: its title and body for a blessing change, an aura change and an
+-- auto-assign; timed, 6 seconds, with Open.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import SuuUI from "/Core/API"
+import * as notify from "/Units/Blessings/Notify"
+import internal M from "/Units/Blessings"
+import expectNoErrors from "../../../helpers"
+
+@afterEach
+local function cleanup()
+    M:Window().frame:Hide()
+    expectNoErrors()
+end
+
+@test("words: blessings now and before; only the aura; auto-assign with your aura")
+local function words()
+    local title, body = notify.words({
+        by = "Brannoc",
+        auto = false,
+        onlyAura = false,
+        now = "Kings to everyone",
+        before = "Kings to everyone but Shamans",
+        aura = 1,
+        beforeAura = 1,
+    })
+    expect(title).toBe("Brannoc changed your blessings")
+    expect(body).toBe("Now: Kings to everyone. Before: Kings to everyone but Shamans.")
+    title, body = notify.words({ by = "Seraphe", auto = false, onlyAura = true, now = "", before = "", aura = 2, beforeAura = 1 })
+    expect(title).toBe("Seraphe changed your aura")
+    expect(body).toBe("Now: Retribution Aura. Before: Devotion Aura.")
+    title, body = notify.words({ by = "Brannoc", auto = true, onlyAura = false, now = "Kings to everyone", before = "Nothing", aura = 1, beforeAura = 0 })
+    expect(title).toBe("Brannoc auto-assigned the blessings")
+    expect(body).toBe("You: Kings to everyone \194\183 Devotion Aura.")
+    -- a blessing change with the aura too
+    title, body = notify.words({ by = "Brannoc", auto = false, onlyAura = false, now = "Might to Warriors", before = "Nothing", aura = 0, beforeAura = 3 })
+    expect(body).toBe("Now: Might to Warriors. Before: Nothing. Aura: none.")
+end
+
+@test("the note: timed 6 seconds, Blessing assignments, Open opens the window")
+local function note()
+    local got: { [string]: unknown }? = nil
+    mock.stub(SuuUI, "Notify", function(def: { [string]: unknown }): string?
+        got = def
+        return "x"
+    end)
+    notify.change(M, { by = "Brannoc", auto = false, onlyAura = false, now = "Kings to everyone", before = "Nothing", aura = 0, beforeAura = 0 })
+    local def = assert(got)
+    expect(def.kind).toBe("timed")
+    expect(def.duration).toBe(6)
+    expect(def.category).toBe("Blessing assignments")
+    local actions = def.actions :: { { label: string, onClick: () -> () } }
+    expect(actions[1].label).toBe("Open")
+    actions[1].onClick()
+    expect(M:Shown()).toBe(true)
+end

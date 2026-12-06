@@ -1,0 +1,284 @@
+-- Units/Blessings/Settings.wowlua
+-- Settings › Frames › Blessing assignments (design board "Settings ·
+-- Blessing assignments"): The window (its key, the micro menu button, Free
+-- assignment), Blessing bar (when it shows, "Counts as missing under", the
+-- Auto buff key), Frame markers (on, look, position and size),
+-- Notifications (Notify on change). The preview: the bar at its real size
+-- from the column's left edge (its far end clipped, never scaled), and
+-- three raid frames, one of them missing your Kings.
+
+import SuuUI from "/Core/API"
+import type SettingsSection, UnitFrame, Indicator from "/Core/API"
+import * as keys from "./Keys"
+import KeyField from "./KeyField"
+import type BlessingsModule from "../Blessings"
+
+local UI, T = SuuUI.UI, SuuUI.Tokens
+local S = T.space
+
+export const ORDER = 18.5
+
+local PEOPLE = {
+    { name = "Brannoc", class = "WARRIOR", role = "TANK", health = 1, max = 8800, power = 0.4 },
+    { name = "Oren", class = "PRIEST", role = "HEALER", health = 1, max = 3900, power = 0.7 },
+    { name = "Kaelith", class = "MAGE", role = "DAMAGER", health = 1, max = 3600, power = 0.55 },
+}
+local STAND_IN = UI.UnitStandIn(function(unit: string)
+    return PEOPLE[tonumber(unit:match("(%d)$")) or 1] or PEOPLE[1]
+end)
+
+-- A key binding's row: its field, bound to the game's binding; reset to
+-- the suggested key (nil: none).
+local function keyRow(label: string, description: string, action: string, suggested: string?)
+    return {
+        label = label,
+        description = description,
+        control = "custom",
+        build = function(parent: Frame, onChange: (value: unknown) -> ()): Frame
+            return KeyField.new(parent, onChange)
+        end,
+        get = function(): unknown
+            return keys.keysOf(action)[1] or ""
+        end,
+        set = function(value: unknown): (boolean?, string?)
+            if InCombatLockdown() then
+                return false, "Not in combat"
+            end
+            keys.bind(action, type(value) == "string" and value or nil)
+            return true
+        end,
+        -- (the suggested key only when it is free: never taken from
+        -- something else of the player's or the game's)
+        isDefault = function(): boolean
+            local now = keys.keysOf(action)[1]
+            return now == suggested or (now == nil and not keys.free(suggested, action))
+        end,
+        reset = function()
+            keys.bind(action, keys.free(suggested, action) and suggested or nil)
+        end,
+    }
+end
+
+-- Markers' position and size: the nine points and a stepper, side by side.
+class PlaceField extends Frame
+    readonly point: Frame
+    readonly size: Frame
+
+    constructor(parent: Frame, m: BlessingsModule)
+        super(nil, parent)
+        self:SetSize(30 + S["space-4"] + 110, 30)
+        self.point = UI.AnchorButton(self, {
+            value = m:Get("markerPoint") :: FramePoint,
+            onChange = function(point: FramePoint)
+                m:Set("markerPoint", point)
+            end,
+        })
+        self.point:SetPoint("LEFT")
+        self.size = UI.Stepper(self, {
+            min = 6,
+            max = 24,
+            step = 1,
+            unit = "px",
+            value = m:Get("markerSize"),
+            onChange = function(v: number)
+                m:Set("markerSize", v)
+            end,
+        })
+        self.size:SetPoint("LEFT", self.point, "RIGHT", S["space-4"], 0)
+    end
+
+    function SetValue(_: unknown)
+    end
+end
+
+export function section(m: BlessingsModule): SettingsSection
+    return {
+        id = "blessings",
+        label = "Blessing assignments",
+        category = "Frames",
+        order = ORDER,
+        previewTitle = "Live preview \194\183 Blessing assignments",
+        preview = function(parent: Frame): Frame
+            return preview(m, parent)
+        end,
+        groups = {
+            {
+                title = "The window",
+                description = "Who gives which blessing and aura: for paladins, and for the leader and assistants of any class. Opens with /suu blessings, its key or the micro menu. Shared with paladins using SuuUI or another blessing addon.",
+                rows = {
+                    keyRow("Key", "Opens and closes Blessing assignments.", keys.WINDOW_BINDING, nil),
+                    {
+                        key = "microButton",
+                        label = "Micro menu button",
+                        control = "toggle",
+                        description = "A hand after Group Finder, for paladins.",
+                    },
+                    {
+                        key = "freeAssign",
+                        label = "Free assignment",
+                        control = "toggle",
+                        description = "Lets any paladin change your blessings and aura, not only the leader and assistants. Paladins using another blessing addon see it too.",
+                    },
+                },
+            },
+            {
+                title = "Blessing bar",
+                description = "Your class buttons: how many of each class have your blessing and the shortest time left, then Auto buff. Left click and the key cast Greater Blessings, right click normal ones, on whoever needs them first. In combat the buttons still cast what was set before the pull.",
+                rows = {
+                    {
+                        key = "orientation",
+                        label = "Orientation",
+                        control = "segmented",
+                        combat = true,
+                        description = "The class buttons and Auto buff in a row or a column; the player lists open to the side that fits. Move the bar in edit mode (General › Appearance › Edit layout).",
+                        options = {
+                            { value = "horizontal", label = "Horizontal" },
+                            { value = "vertical", label = "Vertical" },
+                        },
+                    },
+                    {
+                        key = "missingUnder",
+                        label = "Counts as missing under",
+                        control = "slider",
+                        min = 0,
+                        max = 15,
+                        step = 1,
+                        unit = " min",
+                        description = "A blessing with less left counts as missing: the bar asks for it and Auto buff renews it.",
+                    },
+                    keyRow("Auto buff key", "Casts Auto buff: Greater Blessings first.", keys.AUTO_BINDING, keys.AUTO_KEY),
+                },
+            },
+            {
+                title = "Frame markers",
+                description = "A player missing your blessing, on party and raid frames. Out of combat only: in combat the game hides auras, so the markers go.",
+                rows = {
+                    {
+                        key = "markers",
+                        label = "Show markers",
+                        control = "toggle",
+                        description = "Only for the blessings you give.",
+                    },
+                    {
+                        key = "markerLook",
+                        label = "Look",
+                        control = "segmented",
+                        description = "The blessing's art in grey, or a square or border in amber.",
+                        options = {
+                            { value = "icon", label = "Icon" },
+                            { value = "square", label = "Square" },
+                            { value = "border", label = "Border" },
+                        },
+                    },
+                    {
+                        label = "Position and size",
+                        control = "custom",
+                        description = "Where it sits on the bar, 2px in from that point; 6–24px.",
+                        build = function(parent: Frame): Frame
+                            return PlaceField.new(parent, m)
+                        end,
+                    },
+                },
+            },
+            {
+                title = "Notifications",
+                rows = {
+                    {
+                        key = "notify",
+                        label = "Notify on change",
+                        control = "toggle",
+                        description = "When someone else changes what you give: a blessing, a class, an exception or your aura.",
+                    },
+                },
+            },
+        },
+    }
+end
+
+--------------------------------------------------------------------------------
+-- The preview
+--------------------------------------------------------------------------------
+
+type Preview = { view: Frame, bar: Frame?, frames: UnitFrame[] }
+local made: Preview? = nil
+
+-- The marker as Oren shows it now (the settings' look, Kings).
+local function previewMarker(m: BlessingsModule): Indicator
+    return {
+        ids = { 20217 },
+        kind = m:Get("markerLook"),
+        point = m:Get("markerPoint") :: FramePoint,
+        size = m:Get("markerSize"),
+        show = "missing",
+        missingColor = m:Get("markerLook") == "icon" and "ink-faint" or "amber",
+    }
+end
+
+export function draw(m: BlessingsModule)
+    local p = made
+    if not p then
+        return
+    end
+    -- the bar in its orientation; the frames under a row, beside a column
+    local vertical = m:Get("orientation") == "vertical"
+    local bar = m.bar
+    if bar then
+        bar:PlacePreview()
+    end
+    for i, f in ipairs(p.frames) do
+        f:ClearAllPoints()
+        if vertical then
+            f:SetPoint("TOPRIGHT", p.view, "TOPRIGHT", 0, -(S["space-2"] + (i - 1) * 24))
+        else
+            f:SetPoint("TOP", p.view, "TOP", 0, -(100 + (i - 1) * 24))
+        end
+        f:Refresh()
+        f:SetPreviewIndicators((i == 2 and m:Get("markers")) and { previewMarker(m) } or nil)
+    end
+end
+
+export function preview(m: BlessingsModule, parent: Frame): Frame
+    local p = made
+    if not p then
+        local view = CreateFrame("Frame", nil, parent)
+        view:SetSize(296, 300)
+        view:SetClipsChildren(true)
+        local frames: UnitFrame[] = {}
+        for i = 1, #PEOPLE do
+            local f = UI.UnitFrame(view, "blesspreview" .. i, {
+                size = "sm",
+                width = 108,
+                height = 20,
+                secure = false,
+                api = STAND_IN,
+                power = false,
+            })
+            f:SetScript("OnEnter", nil)
+            f:SetScript("OnLeave", nil)
+            f:EnableMouse(false)
+            frames[i] = f
+        end
+        local fresh: Preview = { view = view, bar = nil, frames = frames }
+        made = fresh
+        p = fresh
+    end
+    p.view:SetParent(parent)
+    -- the bar at its real size, from the left edge
+    local bar = m.bar
+    if bar and not p.bar then
+        local b = bar:PreviewView(p.view)
+        b:ClearAllPoints()
+        b:SetPoint("TOPLEFT", p.view, "TOPLEFT", 0, -S["space-2"])
+        p.bar = b
+    end
+    draw(m)
+    return p.view
+end
+
+-- The preview follows the markers' settings (the module's watchers: gone
+-- with it).
+export function enable(m: BlessingsModule)
+    m:WatchAll({ "markers", "markerLook", "markerPoint", "markerSize", "orientation" }, function()
+        draw(m)
+    end)
+end

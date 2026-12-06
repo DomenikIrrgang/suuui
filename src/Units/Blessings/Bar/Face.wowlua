@@ -1,0 +1,257 @@
+-- Units/Blessings/Bar/Face.wowlua
+-- What the blessing bar's squares look like (design board "the bar",
+-- option B "Icons"), apart from the secure buttons they sit on, so the
+-- settings' preview draws the same faces on plain frames:
+--   - a class square: the class's icon, the count "have/of" in the corner
+--     (ink-muted when everyone has it, amber when some don't, ember-text
+--     when nobody does), the border by the same state (amber too when one
+--     ends within the "counts as missing" minutes), the shortest time under
+--     it (amber within those minutes), "none" or "range" (ember-text)
+--     there, an ember veil while nobody of the class is within your 30
+--     yards, and "N" in amber when its left click casts normal blessings
+--     (no Symbol of Kings, or the Greater not learnt). In combat no count
+--     and no Missing: only the timers the game draws;
+--   - Auto buff: the next blessing's art, its key short ("SF") and your
+--     Symbols of Kings (amber at 0), an arcane edge while someone needs a
+--     blessing; beside it "Next: <name> · <blessing>" and what the press
+--     does ("Greater · 3 to bless", "Normal · …", "no Symbols: normal
+--     blessings" in amber, "Everyone blessed · nothing to cast"); in combat
+--     "Kept: <name> · <blessing>", "prepared before the pull".
+-- The words and colours are worked out by the pure functions below; the
+-- faces only put them on regions (text and colour: allowed in combat on
+-- a secure button's own regions).
+
+import SuuUI from "/Core/API"
+import type Icon, Text from "/Core/API"
+import * as data from "../Data"
+import type BlessingKey from "../Data"
+import * as need from "../Need"
+import type ClassNeed, NeedState, Next from "../Need"
+
+local UI = SuuUI.UI
+
+-- a square's side, the room between squares, the line under one
+export const SIZE = 36
+export const GAP = 6
+export const UNDER = 14
+
+-- What a class square shows.
+export type ClassLook = {
+    count: string,
+    countColor: string,
+    border: string,
+    under: string,
+    underColor: string,
+    -- "N": the left click casts normal blessings
+    flag: boolean,
+    -- nobody of the class within range: the veil
+    far: boolean,
+}
+
+export function classLook(c: ClassNeed, combat: boolean): ClassLook
+    if combat then
+        return {
+            count = "",
+            countColor = "ink-muted",
+            border = "gilt-hairline",
+            under = "",
+            underColor = "ink-muted",
+            flag = false,
+            far = false,
+        }
+    end
+    local far = c.anyNear == false
+    local countColor = c.tone == "all" and "ink-muted" or (c.tone == "some" and "amber" or "ember-text")
+    local border = c.tone == "none" and "ember" or ((c.tone == "some" or c.soon) and "amber" or "gilt-hairline")
+    local under, underColor = "", "ink-muted"
+    if far then
+        under, underColor = "range", "ember-text"
+    elseif c.shortest then
+        under, underColor = need.short(c.shortest), c.soon and "amber" or "ink-muted"
+    elseif c.tone == "none" then
+        under, underColor = "none", "ember-text"
+    end
+    return {
+        count = c.have .. "/" .. c.of,
+        countColor = countColor,
+        border = border,
+        under = under,
+        underColor = underColor,
+        flag = c.key ~= nil and not c.greater,
+        far = far,
+    }
+end
+
+-- A player's first name ("Oren" of "Oren Ashdown").
+export function firstName(name: string): string
+    return name:match("^(%S+)") or name
+end
+
+-- A name in its class's colour, for a line of text (the colour as hex,
+-- written again when a theme changes it: the bar draws again then).
+export function classColored(name: string, class: string): string
+    local token = "class-" .. class:lower()
+    if not UI.IsColor(token) then
+        return name
+    end
+    return "|cff" .. UI.Hex(token) .. name .. "|r"
+end
+
+-- What the line beside Auto buff says: its two lines and the second's
+-- colour. `kept`: in combat, what the button was prepared with.
+export function nextWords(st: NeedState?, combat: boolean, kept: Next?): (string, string, string)
+    if combat then
+        if kept then
+            local p = kept.target.player
+            return "Kept: " .. classColored(firstName(p.name), p.class) .. " \194\183 " .. data.BLESSINGS[kept.target.key].name,
+                "prepared before the pull",
+                "ink-faint"
+        end
+        return "Auto buff", "as set before the pull", "ink-faint"
+    end
+    local nx = st and st.next
+    if not st or not nx then
+        return "Everyone blessed", "nothing to cast", "ink-muted"
+    end
+    local p = nx.target.player
+    local first = "Next: " .. classColored(firstName(p.name), p.class) .. " \194\183 " .. data.BLESSINGS[nx.target.key].name
+    if nx.greater then
+        return first, ("Greater \194\183 %d to bless"):format(st.toBless), "arcane"
+    end
+    if nx.target.exception then
+        return first, "Normal \194\183 an exception, on " .. firstName(p.name) .. " alone", "arcane"
+    end
+    if st.symbols <= 0 then
+        return first, "Normal \194\183 no Symbols: normal blessings", "amber"
+    end
+    return first, ("Normal \194\183 %d to bless"):format(st.toBless), "arcane"
+end
+
+-- The art Auto buff shows: the next blessing's (its Greater's when that
+-- is what it casts), Kings' when there is none.
+export function autoArt(nx: Next?): number
+    if not nx then
+        return data.BLESSINGS.kings.icon
+    end
+    local b = data.BLESSINGS[nx.target.key]
+    return nx.greater and b.greaterIcon or b.icon
+end
+
+--------------------------------------------------------------------------------
+-- The faces
+--------------------------------------------------------------------------------
+
+-- A class's icon on a texture.
+export function setClassArt(tex: Texture, class: string)
+    local atlas: string? = GetClassAtlas and GetClassAtlas(class) or nil
+    if atlas then
+        tex:SetAtlas(atlas)
+        return
+    end
+    local coords: number[]? = CLASS_ICON_TCOORDS and CLASS_ICON_TCOORDS[class]
+    tex:SetTexture("Interface\\TargetingFrame\\UI-Classes-Circles")
+    if coords then
+        tex:SetTexCoord(coords[1], coords[2], coords[3], coords[4])
+    end
+end
+
+-- A class square's regions, on `host` (a secure button, or a plain frame
+-- in the preview).
+export class ClassFace
+    readonly icon: Icon
+    readonly count: Text
+    readonly flag: Text
+    readonly under: Text
+    readonly veil: Texture
+    class: string? = nil
+
+    constructor(host: Frame)
+        local icon = UI.Icon(host, SIZE)
+        icon:SetAllPoints(host)
+        icon:EnableMouse(false)
+        self.icon = icon
+        self.veil = icon:CreateTexture(nil, "ARTWORK", nil, 2)
+        self.veil:SetAllPoints(icon.art)
+        UI.PaintFill(self.veil, "ember", 0.4)
+        self.veil:SetAlpha(0)
+        self.count = UI.Text(icon, "micro", "ink-muted", "OVERLAY")
+        self.count:SetShadowed(true)
+        self.count:SetPoint("BOTTOMRIGHT", -2, 2)
+        self.flag = UI.Text(icon, "micro", "amber", "OVERLAY")
+        self.flag:SetShadowed(true)
+        self.flag:SetPoint("TOPLEFT", 2, -2)
+        self.flag:SetValue("N")
+        self.flag:SetAlpha(0)
+        self.under = UI.Text(icon, "micro", "ink-muted", "OVERLAY")
+        self.under:SetPoint("TOP", icon, "BOTTOM", 0, -2)
+    end
+
+    function SetClass(class: string)
+        if self.class == class then
+            return
+        end
+        self.class = class
+        setClassArt(self.icon.art, class)
+    end
+
+    function Draw(look: ClassLook)
+        self.count:SetValue(look.count)
+        self.count:SetColor(look.countColor)
+        self.icon:SetBorder(look.border)
+        self.under:SetValue(look.under)
+        self.under:SetColor(look.underColor)
+        self.flag:SetAlpha(look.flag and 1 or 0)
+        self.veil:SetAlpha(look.far and 1 or 0)
+    end
+end
+
+-- Auto buff's square and the words beside it, on `host`.
+export class AutoFace
+    readonly icon: Icon
+    readonly key: Text
+    readonly symbols: Text
+    readonly label: Text
+    readonly line1: Text
+    readonly line2: Text
+
+    constructor(host: Frame)
+        local icon = UI.Icon(host, SIZE)
+        icon:SetAllPoints(host)
+        icon:EnableMouse(false)
+        self.icon = icon
+        self.key = UI.Text(icon, "micro", "ink-muted", "OVERLAY")
+        self.key:SetShadowed(true)
+        self.key:SetPoint("TOPRIGHT", -2, -2)
+        self.symbols = UI.Text(icon, "micro", "ink", "OVERLAY")
+        self.symbols:SetShadowed(true)
+        self.symbols:SetPoint("BOTTOMRIGHT", -2, 2)
+        self.label = UI.Text(icon, "micro", "ink-muted", "OVERLAY")
+        self.label:SetPoint("TOP", icon, "BOTTOM", 0, -2)
+        self.label:SetValue("Auto")
+        self.line1 = UI.Text(icon, "label", "ink", "OVERLAY")
+        self.line1:SetPoint("BOTTOMLEFT", icon, "RIGHT", 8, 1)
+        self.line1:SetJustifyH("LEFT")
+        self.line2 = UI.Text(icon, "micro", "ink-muted", "OVERLAY")
+        self.line2:SetPoint("TOPLEFT", icon, "RIGHT", 8, -1)
+        self.line2:SetJustifyH("LEFT")
+    end
+
+    -- art: the next blessing's; key: the key short; symbols: your count;
+    -- need: someone needs a blessing (arcane edge); the two lines.
+    function Draw(art: number, key: string, symbols: number?, needs: boolean, l1: string, l2: string, l2Color: string)
+        self.icon:SetArt(art)
+        self.icon:SetBorder(needs and "arcane" or nil)
+        self.icon:SetGlow(needs and "glow-arcane" or nil)
+        self.key:SetValue(key)
+        self.symbols:SetValue(symbols and tostring(symbols) or "")
+        self.symbols:SetColor(symbols == 0 and "amber" or "ink")
+        self.line1:SetValue(l1)
+        self.line2:SetValue(l2)
+        self.line2:SetColor(l2Color)
+    end
+end
+
+-- (the blessing a key names, for the preview)
+export function blessingName(key: BlessingKey): string
+    return data.BLESSINGS[key].name
+end

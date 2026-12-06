@@ -1,0 +1,655 @@
+-- Diagnostics/BlessingsProbe.wowlua
+-- "/suu probe blessings": what the client allows for blessing assignments
+-- (asked 2026-12-06, design page "Blessing assignments"), before the
+-- feature relies on it. Recorded in SuuUIProbe.blessings (saved on
+-- /reload), never a player's name: senders only as their shape ("Aa Aa":
+-- each run of capitals A, of small letters a, the rest kept), units by
+-- token.
+--
+--   prefix    whether the addon-message prefix "PLPWR" (the
+--             blessing-assignment protocol other paladins' addons use) is
+--             registered already: when this file loads (with SuuUI), at
+--             PLAYER_LOGIN, two seconds after it, and on command; what
+--             C_ChatInfo.RegisterAddonMessagePrefix answers when the probe
+--             registers it (so messages reach it); whether another addon
+--             on this character got there first is the signal SuuUI's
+--             quiet mode is built on.
+--   messages  each PLPWR message heard: its verb (up to the first space
+--             or colon), channel, the sender's shape, whether it is you,
+--             in or out of combat (and the lockdown), its length and its
+--             shape (letters as above, digits and the rest kept); counted
+--             per verb, channel and combat, the last 60 kept.
+--   symbols   Symbol of Kings: GetItemCount(21177) (the ID the other
+--             addons count), that item's name when the client knows it,
+--             and every item in the bags whose name is "Symbol of Kings",
+--             by ID, with its count.
+--   spells    per blessing, greater blessing and aura name: the spell ID
+--             C_Spell.GetSpellInfo(name) gives, and which of its trainer
+--             ranks (Data/Trainer's IDs, plus Salvation, Light and
+--             Sanctuary's classic IDs) IsPlayerSpell knows.
+--   auras     what a blessing bar could read of your blessings on the
+--             group: for you and each party or raid member, the helpful
+--             auras by index (all, and |PLAYER), whether each read worked
+--             or errored, whether spellId, expirationTime, duration and
+--             sourceUnit are secret, how many of yours are blessings; and
+--             C_Spell.IsSpellInRange(Blessing of Kings, unit) and
+--             UnitInRange(unit), secret or not. Sampled on command, when a
+--             fight starts, every 2 seconds in it, when it ends and a
+--             second after; counted per kind of unit and combat, the
+--             samples whose answers changed kept (the last 40).
+--   group     on command: in a group, a raid, an instance group; whether
+--             you lead or assist; how the leader is found.
+--
+--   /suu probe blessings          arm (listen, sample) and sample now
+--   /suu probe blessings status   counts so far
+--   /suu probe blessings off      stop listening and sampling
+--   /suu probe blessings reset    forget what was recorded
+
+import * as DB from "/Core/DB"
+import * as events from "/Core/Events"
+import print from "/Core/Init"
+import isSecret from "wowlua:secret"
+import * as tbl from "wowlua:table"
+import * as timer from "wowlua:timer"
+
+export const PREFIX = "PLPWR"
+-- the item the other addons count as Symbol of Kings (to confirm here)
+export const SYMBOL_ID = 21177
+local SYMBOL_NAME = "Symbol of Kings"
+
+local OWNER = {}
+-- (the login look stays when the probe is off)
+local LOGIN_OWNER = {}
+local MAX_MESSAGES = 60
+local MAX_RECENT = 40
+local TICK = 2
+
+-- The names asked about, each with the IDs to test with IsPlayerSpell
+-- (Data/Trainer/PALADIN's ranks; Salvation, Light, Sanctuary: classic's).
+local SPELLS: { name: string, ids: number[] }[] = {
+    { name = "Blessing of Wisdom", ids = { 19742, 19850, 19852, 19853, 19854, 25290 } },
+    { name = "Blessing of Might", ids = { 19740, 19834, 19835, 19836, 19837, 19838, 25291 } },
+    { name = "Blessing of Kings", ids = { 20217, 1213408 } },
+    { name = "Blessing of Salvation", ids = { 1038 } },
+    { name = "Blessing of Light", ids = { 19977, 19978, 19979 } },
+    { name = "Blessing of Sanctuary", ids = { 20911, 20912, 20913, 20914 } },
+    { name = "Greater Blessing of Wisdom", ids = { 25894, 25918 } },
+    { name = "Greater Blessing of Might", ids = { 25782, 25916 } },
+    { name = "Greater Blessing of Kings", ids = { 25898 } },
+    { name = "Greater Blessing of Salvation", ids = { 25895 } },
+    { name = "Greater Blessing of Light", ids = { 25890 } },
+    { name = "Greater Blessing of Sanctuary", ids = { 25899 } },
+    { name = "Devotion Aura", ids = { 465, 643, 1032, 1876, 8258, 10290, 10291, 10292, 10293 } },
+    { name = "Retribution Aura", ids = { 7294, 10298, 10299, 10300, 10301 } },
+    { name = "Concentration Aura", ids = { 19746 } },
+    { name = "Shadow Resistance Aura", ids = { 19876, 19895, 19896 } },
+    { name = "Frost Resistance Aura", ids = { 19888, 19897, 19898 } },
+    { name = "Fire Resistance Aura", ids = { 19891, 19899, 19900 } },
+    { name = "Sanctity Aura", ids = { 20218 } },
+}
+
+-- every blessing's IDs (normal and greater), for counting yours on a unit
+local BLESSING_IDS: { [number]: boolean } = {}
+for _, s in ipairs(SPELLS) do
+    if s.name:find("Blessing") then
+        for _, id in ipairs(s.ids) do
+            BLESSING_IDS[id] = true
+        end
+    end
+end
+
+export type Message = {
+    at: string,
+    verb: string,
+    channel: string,
+    sender: string,
+    me: boolean,
+    combat: boolean,
+    lockdown: boolean,
+    length: number,
+    shape: string,
+}
+export type Answers = { [string]: string }
+export type UnitSample = { kind: string, answers: Answers }
+export type Sample = { at: string, trigger: string, combat: boolean, group: string, units: { [string]: UnitSample } }
+export type Tally = { [string]: number }
+export type Summary = { samples: number, answers: { [string]: Tally } }
+export type Store = {
+    prefix: { [string]: string },
+    messages: Message[],
+    messageCounts: { [string]: number },
+    heard: number,
+    symbols?: { [string]: unknown },
+    spells?: { [string]: { byName: string, known: number[] } },
+    group?: { [string]: string },
+    recent: Sample[],
+    summary: { [string]: Summary },
+    samples: number,
+    combatSamples: number,
+}
+
+local armed = false
+local fighting = false
+local ticker: TickerHandle? = nil
+local lastLine = ""
+-- what the prefix was when this file loaded (before SuuUI's modules start)
+local atLoad: string = "not looked"
+
+local function store(): Store
+    local s = DB.probeData("blessings", function(): Store
+        return {
+            prefix = {},
+            messages = {},
+            messageCounts = {},
+            heard = 0,
+            recent = {},
+            summary = {},
+            samples = 0,
+            combatSamples = 0,
+        }
+    end)
+    s.prefix = s.prefix or {}
+    s.messages = s.messages or {}
+    s.messageCounts = s.messageCounts or {}
+    s.heard = s.heard or 0
+    s.recent = s.recent or {}
+    s.summary = s.summary or {}
+    s.samples = s.samples or 0
+    s.combatSamples = s.combatSamples or 0
+    return s
+end
+
+local function describe(v: unknown): string
+    if isSecret(v) then
+        return "secret"
+    end
+    if v == nil then
+        return "nil"
+    end
+    return "readable: " .. tostring(v)
+end
+
+local function errText(e: unknown): string
+    local text = tostring(e):gsub("^Interface[^:]*:%d+: ", "")
+    return "error: " .. text:sub(1, 120)
+end
+
+local function fn(path: string): unknown
+    local v: unknown = _G
+    for part in path:gmatch("[^%.]+") do
+        if type(v) ~= "table" then
+            return nil
+        end
+        v = tbl.field(v, part)
+    end
+    return v
+end
+
+-- A name's shape: each run of capitals "A", of small letters "a", any
+-- other letter (UTF-8) "a", the rest kept ("Aldric Brightshield" → "Aa
+-- Aa"). Never the name.
+export function shape(s: unknown): string
+    if isSecret(s) then
+        return "secret"
+    end
+    if type(s) ~= "string" then
+        return describe(s)
+    end
+    local out = (s :: string):gsub("[\192-\255][\128-\191]*", "a")
+    out = out:gsub("%u+", "A"):gsub("%l+", "a"):gsub("[Aa]+", function(run: string): string
+        -- (a capital then small letters: one "Aa")
+        return run:sub(1, 1) == "A" and (run:find("a") and "Aa" or "A") or "a"
+    end)
+    return out
+end
+
+--------------------------------------------------------------------------------
+-- The prefix
+--------------------------------------------------------------------------------
+
+-- Whether the prefix is registered on this client now.
+export function prefixState(): string
+    local f = fn("C_ChatInfo.IsAddonMessagePrefixRegistered")
+    if type(f) ~= "function" then
+        return "missing"
+    end
+    local ok, r = pcall(f, PREFIX)
+    if not ok then
+        return errText(r)
+    end
+    if isSecret(r) then
+        return "secret"
+    end
+    return r and "registered" or "not registered"
+end
+
+atLoad = prefixState()
+
+-- Registered by the probe (when nobody did), so its messages reach it;
+-- what the game answered.
+local function register(): string
+    local f = fn("C_ChatInfo.RegisterAddonMessagePrefix")
+    if type(f) ~= "function" then
+        return "missing"
+    end
+    local ok, r = pcall(f, PREFIX)
+    if not ok then
+        return errText(r)
+    end
+    return describe(r)
+end
+
+--------------------------------------------------------------------------------
+-- Messages
+--------------------------------------------------------------------------------
+
+local function verbOf(text: string): string
+    return text:match("^([^ :]*)") or ""
+end
+
+export function hear(prefix: unknown, text: unknown, channel: unknown, sender: unknown)
+    if isSecret(prefix) or prefix ~= PREFIX then
+        return
+    end
+    local s = store()
+    local lockdown = InCombatLockdown() == true
+    local plain = not isSecret(text) and type(text) == "string" and text :: string or nil
+    local ch = not isSecret(channel) and type(channel) == "string" and channel :: string or describe(channel)
+    local me = false
+    if not isSecret(sender) and type(sender) == "string" then
+        local full = GetUnitName("player", true)
+        local first = UnitName("player")
+        me = (not isSecret(full) and sender == full) or (not isSecret(first) and sender == first)
+    end
+    local m: Message = {
+        at = date("%Y-%m-%d %H:%M:%S"),
+        verb = plain and verbOf(plain) or describe(text),
+        channel = ch,
+        sender = shape(sender),
+        me = me,
+        combat = fighting or lockdown,
+        lockdown = lockdown,
+        length = plain and #plain or -1,
+        shape = plain and shape(plain):sub(1, 200) or describe(text),
+    }
+    s.heard += 1
+    local key = m.verb .. " · " .. m.channel .. " · " .. (m.combat and "in combat" or "out of combat") ..
+        (m.me and " · you" or "")
+    s.messageCounts[key] = (s.messageCounts[key] or 0) + 1
+    table.insert(s.messages, m)
+    while #s.messages > MAX_MESSAGES do
+        table.remove(s.messages, 1)
+    end
+end
+
+--------------------------------------------------------------------------------
+-- Symbols, spells, the group
+--------------------------------------------------------------------------------
+
+export function readSymbols(): { [string]: unknown }
+    local out: { [string]: unknown } = {}
+    local count = fn("C_Item.GetItemCount")
+    if type(count) == "function" then
+        local ok, n = pcall(count, SYMBOL_ID)
+        out.count21177 = ok and describe(n) or errText(n)
+    end
+    local info = fn("C_Item.GetItemInfo")
+    if type(info) == "function" then
+        local ok, name = pcall(info, SYMBOL_ID)
+        out.name21177 = ok and describe(name) or errText(name)
+    end
+    local found: { [string]: number } = {}
+    local slots, getInfo = fn("C_Container.GetContainerNumSlots"), fn("C_Container.GetContainerItemInfo")
+    if type(slots) == "function" and type(getInfo) == "function" then
+        for bag = 0, 4 do
+            local ok, n = pcall(slots, bag)
+            local size = ok and not isSecret(n) and type(n) == "number" and n :: number or 0
+            for slot = 1, size do
+                local ok2, item = pcall(getInfo, bag, slot)
+                if ok2 and type(item) == "table" and not isSecret(item) then
+                    local id = tbl.field(item, "itemID")
+                    local stack = tbl.field(item, "stackCount")
+                    local itemName = type(info) == "function" and select(2, pcall(info, id)) or nil
+                    if not isSecret(itemName) and itemName == SYMBOL_NAME and type(id) == "number" then
+                        local k = tostring(id)
+                        found[k] = (found[k] or 0) + (type(stack) == "number" and stack :: number or 1)
+                    end
+                end
+            end
+        end
+    end
+    out.byName = found
+    return out
+end
+
+export function readSpells(): { [string]: { byName: string, known: number[] } }
+    local out: { [string]: { byName: string, known: number[] } } = {}
+    local info = fn("C_Spell.GetSpellInfo")
+    local isPlayer = fn("IsPlayerSpell")
+    for _, s in ipairs(SPELLS) do
+        local byName = "missing"
+        if type(info) == "function" then
+            local ok, t = pcall(info, s.name)
+            if not ok then
+                byName = errText(t)
+            elseif type(t) == "table" then
+                byName = describe(tbl.field(t, "spellID"))
+            else
+                byName = describe(t)
+            end
+        end
+        local known: number[] = {}
+        if type(isPlayer) == "function" then
+            for _, id in ipairs(s.ids) do
+                local ok, r = pcall(isPlayer, id)
+                if ok and r == true then
+                    known[#known + 1] = id
+                end
+            end
+        end
+        out[s.name] = { byName = byName, known = known }
+    end
+    return out
+end
+
+local function readGroup(): { [string]: string }
+    local instanceGroup = false
+    if LE_PARTY_CATEGORY_INSTANCE then
+        instanceGroup = IsInGroup(LE_PARTY_CATEGORY_INSTANCE) == true
+    end
+    return {
+        inGroup = describe(IsInGroup()),
+        inRaid = describe(IsInRaid()),
+        instanceGroup = tostring(instanceGroup),
+        leader = describe(UnitIsGroupLeader("player")),
+        assistant = describe(UnitIsGroupAssistant("player")),
+        instance = select(2, IsInInstance()) or "none",
+    }
+end
+
+--------------------------------------------------------------------------------
+-- Auras on the group
+--------------------------------------------------------------------------------
+
+local function groupUnits(): string[]
+    local list = { "player" }
+    if IsInRaid() then
+        for i = 1, 40 do
+            local u = "raid" .. i
+            if UnitExists(u) and not UnitIsUnit(u, "player") then
+                list[#list + 1] = u
+            end
+        end
+    else
+        for i = 1, 4 do
+            local u = "party" .. i
+            if UnitExists(u) then
+                list[#list + 1] = u
+            end
+        end
+    end
+    return list
+end
+
+local function kindOf(u: string): string
+    if u == "player" then
+        return "you"
+    end
+    return u:find("^raid") and "raid member" or "party member"
+end
+
+-- One unit's auras by index with `filter`: how the reads went.
+local function readAuras(a: Answers, u: string, filter: string, key: string)
+    local get = fn("C_UnitAuras.GetAuraDataByIndex")
+    if type(get) ~= "function" then
+        a[key] = "missing"
+        return
+    end
+    local n, blessings = 0, 0
+    local secretId, secretExp, secretDur, secretSrc = false, false, false, false
+    for i = 1, 40 do
+        local ok, data = pcall(get, u, i, filter)
+        if not ok then
+            a[key] = errText(data)
+            return
+        end
+        if isSecret(data) then
+            a[key] = "secret table"
+            return
+        end
+        if type(data) ~= "table" then
+            break
+        end
+        n += 1
+        local id = tbl.field(data, "spellId")
+        secretId = secretId or isSecret(id)
+        secretExp = secretExp or isSecret(tbl.field(data, "expirationTime"))
+        secretDur = secretDur or isSecret(tbl.field(data, "duration"))
+        secretSrc = secretSrc or isSecret(tbl.field(data, "sourceUnit"))
+        if not isSecret(id) and type(id) == "number" and BLESSING_IDS[id :: number] then
+            blessings += 1
+        end
+    end
+    a[key] = ("%d read%s%s%s%s"):format(
+        n,
+        secretId and ", spellId secret" or "",
+        secretExp and ", expirationTime secret" or "",
+        secretDur and ", duration secret" or "",
+        secretSrc and ", sourceUnit secret" or ""
+    )
+    a[key .. "Blessings"] = tostring(blessings)
+end
+
+local function ask(path: string, ...: unknown): string
+    local f = fn(path)
+    if type(f) ~= "function" then
+        return "missing"
+    end
+    local ok, v = pcall(f, ...)
+    if not ok then
+        return errText(v)
+    end
+    return describe(v)
+end
+
+local function sampleUnit(u: string): UnitSample
+    local a: Answers = {}
+    readAuras(a, u, "HELPFUL", "helpful")
+    readAuras(a, u, "HELPFUL|PLAYER", "mine")
+    a.inSpellRange = ask("C_Spell.IsSpellInRange", "Blessing of Kings", u)
+    a.inRange = ask("UnitInRange", u)
+    a.class = ask("UnitClassBase", u)
+    a.role = ask("UnitGroupRolesAssigned", u)
+    return { kind = kindOf(u), answers = a }
+end
+
+local function count(s: Store, smp: Sample)
+    for _, us in pairs(smp.units) do
+        local key = us.kind .. " · " .. (smp.combat and "in combat" or "out of combat")
+        local sum = s.summary[key]
+        if not sum then
+            sum = { samples = 0, answers = {} }
+            s.summary[key] = sum
+        end
+        sum.samples += 1
+        for q, answer in pairs(us.answers) do
+            -- (numbers of auras vary: tallied by their kind of answer)
+            local kindOfAnswer = answer:gsub("^%d+ read", "n read")
+            local t = sum.answers[q]
+            if not t then
+                t = {}
+                sum.answers[q] = t
+            end
+            t[kindOfAnswer] = (t[kindOfAnswer] or 0) + 1
+        end
+    end
+end
+
+local function line(smp: Sample): string
+    local parts: string[] = { tostring(smp.combat) }
+    local units = tbl.keys(smp.units)
+    table.sort(units)
+    for _, u in ipairs(units) do
+        local us = smp.units[u]
+        if us then
+            local qs: string[] = {}
+            for q, answer in pairs(us.answers) do
+                qs[#qs + 1] = q .. "=" .. answer
+            end
+            table.sort(qs)
+            parts[#parts + 1] = u .. ":" .. table.concat(qs, ",")
+        end
+    end
+    return table.concat(parts, "|")
+end
+
+export function sample(trigger: string, keep: boolean?): Sample
+    local s = store()
+    local combat = InCombatLockdown() == true or fighting
+    local smp: Sample = {
+        at = date("%Y-%m-%d %H:%M:%S"),
+        trigger = trigger,
+        combat = combat,
+        group = IsInRaid() and "raid" or (IsInGroup() and "party" or "solo"),
+        units = {},
+    }
+    for _, u in ipairs(groupUnits()) do
+        smp.units[u] = sampleUnit(u)
+    end
+    s.samples += 1
+    if combat then
+        s.combatSamples += 1
+    end
+    count(s, smp)
+    local l = line(smp)
+    if keep or l ~= lastLine then
+        lastLine = l
+        table.insert(s.recent, smp)
+        while #s.recent > MAX_RECENT do
+            table.remove(s.recent, 1)
+        end
+    end
+    return smp
+end
+
+--------------------------------------------------------------------------------
+-- Arming
+--------------------------------------------------------------------------------
+
+local function stopTicker()
+    local t = ticker
+    if t then
+        t:Cancel()
+        ticker = nil
+    end
+end
+
+local function onFightStart()
+    fighting = true
+    sample("the fight started", true)
+    stopTicker()
+    ticker = timer.every(TICK, function()
+        if armed and fighting then
+            sample("in the fight")
+        end
+    end)
+end
+
+local function onFightEnd()
+    fighting = false
+    stopTicker()
+    sample("the fight ended", true)
+    timer.after(1, function()
+        if armed then
+            sample("1s after the fight", true)
+        end
+    end)
+end
+
+local function arm()
+    if armed then
+        return
+    end
+    armed = true
+    events.onGame("CHAT_MSG_ADDON", function(_, prefix, text, channel, sender)
+        hear(prefix, text, channel, sender)
+    end, OWNER)
+    events.onGame("PLAYER_REGEN_DISABLED", onFightStart, OWNER)
+    events.onGame("PLAYER_REGEN_ENABLED", onFightEnd, OWNER)
+end
+
+export function disarm()
+    armed = false
+    fighting = false
+    stopTicker()
+    events.offAll(OWNER)
+end
+
+export function isArmed(): boolean
+    return armed
+end
+
+local function status()
+    local s = store()
+    print(
+        ("Blessings probe: %s; prefix %s; %d messages heard; %d samples, %d in combat."):format(
+            armed and "armed" or "off",
+            prefixState(),
+            s.heard,
+            s.samples,
+            s.combatSamples
+        )
+    )
+    local keys = tbl.keys(s.messageCounts)
+    table.sort(keys)
+    for _, k in ipairs(keys) do
+        print(("  %s: %d"):format(k, s.messageCounts[k] or 0))
+    end
+end
+
+export function command(arg: string?)
+    local word = (arg or ""):match("^%s*(%S*)") or ""
+    if word == "off" then
+        disarm()
+        print("Blessings probe: off. /reload to save.")
+        return
+    elseif word == "reset" then
+        DB.probe.blessings = nil
+        lastLine = ""
+        print("Blessings probe: forgotten.")
+        return
+    elseif word == "status" then
+        status()
+        return
+    end
+    local s = store()
+    s.prefix.atLoad = atLoad
+    local now = prefixState()
+    s.prefix.atCommand = now
+    if now == "not registered" then
+        s.prefix.register = register()
+        s.prefix.afterRegister = prefixState()
+    end
+    s.symbols = readSymbols()
+    s.spells = readSpells()
+    s.group = readGroup()
+    arm()
+    sample("on command", true)
+    print(
+        "Blessings probe: armed. Stay in your group a while (paladins with a blessing addon send on joining and on changes), then a fight with a paladin's blessings on the group; /reload to save."
+    )
+end
+
+-- (the prefix at login and two seconds after: when the other addons have
+-- started)
+events.onGame("PLAYER_LOGIN", function()
+    if not DB.loaded() then
+        return
+    end
+    local s = store()
+    s.prefix.atLoad = atLoad
+    s.prefix.atLogin = prefixState()
+    timer.after(2, function()
+        store().prefix.atLogin2s = prefixState()
+    end)
+end, LOGIN_OWNER)

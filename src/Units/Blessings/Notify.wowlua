@@ -1,0 +1,61 @@
+-- Units/Blessings/Notify.wowlua
+-- Notify on change (design board "Notify on change"; a setting, on): a
+-- timed note, 6 seconds, when someone else changes what you give (a
+-- blessing, a class, an exception or your aura), through SuuUI or another
+-- blessing addon. "Brannoc changed your blessings": what you give now, then
+-- what it was; "… changed your aura"; "… auto-assigned the blessings" for
+-- a change to several paladins at once. Open opens the window. Your own
+-- changes never notify; nothing changes in combat, so a change that came
+-- in a fight notes as it ends (Blessings/Sync applies it then). No chat
+-- line, no Readiness line.
+
+import SuuUI from "/Core/API"
+import * as data from "./Data"
+import type ChangeNote from "./Sync"
+import type BlessingsModule from "../Blessings"
+
+export const SECONDS = 6
+
+-- The note's title and body.
+export function words(note: ChangeNote): (string, string)
+    local aura = data.auraOf(note.aura)
+    local auraBefore = data.auraOf(note.beforeAura)
+    if note.auto then
+        local you = "You: " .. note.now
+        if aura then
+            you = you .. " \194\183 " .. aura.name
+        end
+        return note.by .. " auto-assigned the blessings", you .. "."
+    end
+    if note.onlyAura then
+        return note.by .. " changed your aura",
+            ("Now: %s. Before: %s."):format(aura and aura.name or "no aura", auraBefore and auraBefore.name or "no aura")
+    end
+    local body = ("Now: %s. Before: %s."):format(note.now, note.before)
+    if note.aura ~= note.beforeAura then
+        body = body .. (" Aura: %s."):format(aura and aura.name or "none")
+    end
+    return note.by .. " changed your blessings", body
+end
+
+export function change(m: BlessingsModule, note: ChangeNote)
+    local title, body = words(note)
+    SuuUI.Notify({
+        id = "suu:blessings:change",
+        kind = "timed",
+        category = "Blessing assignments",
+        icon = { texture = data.BLESSINGS.kings.icon },
+        title = title,
+        body = body,
+        duration = SECONDS,
+        actions = {
+            {
+                label = "Open",
+                variant = "quiet",
+                onClick = function()
+                    m:Open()
+                end,
+            },
+        },
+    })
+end

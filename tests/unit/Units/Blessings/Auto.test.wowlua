@@ -1,0 +1,132 @@
+-- Units/Blessings/Auto: auto-assign by the design's rule for 1, 2, 3, 4-6
+-- and 7 paladins, the paladins' order (most Symbols first), the class's
+-- Greater by majority role with ties to Wisdom, and one aura each.
+
+import test, expect, afterEach from "wowlua:test"
+import * as auto from "/Units/Blessings/Auto"
+import type AutoPlayer, AutoPaladin from "/Units/Blessings/Auto"
+import type BlessingKey from "/Units/Blessings/Data"
+import expectNoErrors from "../../../helpers"
+
+@afterEach
+local function noErrors()
+    expectNoErrors()
+end
+
+-- The design's raid of 20 (placeholder names).
+local RAID: AutoPlayer[] = {
+    { name = "Brannoc", class = "WARRIOR", role = "TANK" },
+    { name = "Ysolde", class = "PRIEST", role = "HEALER" },
+    { name = "Kaelith", class = "MAGE", role = "DAMAGER" },
+    { name = "Morrow", class = "ROGUE", role = "DAMAGER" },
+    { name = "Aldric", class = "PALADIN", role = "DAMAGER" },
+    { name = "Hadrin", class = "WARRIOR", role = "TANK" },
+    { name = "Thessaly", class = "DRUID", role = "HEALER" },
+    { name = "Nimra", class = "MAGE", role = "DAMAGER" },
+    { name = "Sylva", class = "ROGUE", role = "DAMAGER" },
+    { name = "Seraphe", class = "PALADIN", role = "HEALER" },
+    { name = "Grimbolt", class = "WARRIOR", role = "DAMAGER" },
+    { name = "Oren", class = "PRIEST", role = "HEALER" },
+    { name = "Liora", class = "WARLOCK", role = "DAMAGER" },
+    { name = "Fenwick", class = "HUNTER", role = "DAMAGER" },
+    { name = "Veyra", class = "SHAMAN", role = "HEALER" },
+    { name = "Torvik", class = "WARRIOR", role = "DAMAGER" },
+    { name = "Brakka", class = "DRUID", role = "TANK" },
+    { name = "Vesk", class = "WARLOCK", role = "DAMAGER" },
+    { name = "Calder", class = "HUNTER", role = "DAMAGER" },
+    { name = "Tulu", class = "SHAMAN", role = "DAMAGER" },
+}
+
+local function all(classes: { [number]: BlessingKey }, key: BlessingKey): boolean
+    for i = 1, 9 do
+        if classes[i] ~= key then
+            return false
+        end
+    end
+    return true
+end
+
+@test("one paladin: Kings to everyone, Devotion Aura")
+local function one()
+    local out = auto.assign({ { name = "Aldric", symbols = 37 } }, RAID)
+    local a = assert(out.Aldric)
+    expect(all(a.classes, "kings")).toBe(true)
+    expect(next(a.exceptions)).toBeNil()
+    expect(a.aura).toBe(1)
+end
+
+@test("two: the most Symbols gives Kings; the other by majority role, ties to Wisdom, exceptions for the rest")
+local function two()
+    local out = auto.assign({ { name = "Seraphe", symbols = 12 }, { name = "Aldric", symbols = 37 } }, RAID)
+    local kings, other = assert(out.Aldric), assert(out.Seraphe)
+    expect(all(kings.classes, "kings")).toBe(true)
+    expect(kings.aura).toBe(1)
+    expect(other.aura).toBe(3)
+    -- warriors and rogues Might; priests, mages, warlocks, hunters Wisdom
+    expect(other.classes[1]).toBe("might")
+    expect(other.classes[2]).toBe("might")
+    expect(other.classes[3]).toBe("wisdom")
+    expect(other.classes[6]).toBe("wisdom")
+    -- druids (a healer, a tank), paladins and shamans: one each, Wisdom
+    expect(other.classes[4]).toBe("wisdom")
+    expect(other.classes[5]).toBe("wisdom")
+    expect(other.classes[9]).toBe("wisdom")
+    -- the design's exceptions: Brakka, Aldric and Tulu get Might
+    expect(assert(other.exceptions.Brakka).blessing).toBe("might")
+    expect(assert(other.exceptions.Aldric).blessing).toBe("might")
+    expect(assert(other.exceptions.Tulu).blessing).toBe("might")
+    local n = 0
+    for _ in pairs(other.exceptions) do
+        n += 1
+    end
+    expect(n).toBe(3)
+end
+
+@test("three: Kings, Might and Wisdom one each to everyone; not told Symbols come last")
+local function three()
+    local pals: AutoPaladin[] = { { name = "Halden" }, { name = "Seraphe", symbols = 12 }, { name = "Aldric", symbols = 37 } }
+    local out = auto.assign(pals, RAID)
+    expect(all(assert(out.Aldric).classes, "kings")).toBe(true)
+    expect(all(assert(out.Seraphe).classes, "might")).toBe(true)
+    expect(all(assert(out.Halden).classes, "wisdom")).toBe(true)
+    expect(assert(out.Halden).aura).toBe(2)
+end
+
+@test("four to six: each blessing's classes shared between two; a seventh gets nothing")
+local function many()
+    local pals: AutoPaladin[] = {}
+    for i = 1, 7 do
+        pals[i] = { name = "Paladin" .. i, symbols = 100 - i }
+    end
+    local out = auto.assign(pals, RAID)
+    local first, fourth = assert(out.Paladin1), assert(out.Paladin4)
+    local shared = 0
+    for i = 1, 9 do
+        local a, b = first.classes[i], fourth.classes[i]
+        expect(a == "kings" or b == "kings").toBe(true)
+        expect(a ~= nil and b ~= nil).toBe(false)
+        if a then
+            shared += 1
+        end
+    end
+    expect(shared).toBe(5)
+    expect(all(assert(out.Paladin2).classes, "might")).toBe(false)
+    expect(next(assert(out.Paladin7).classes)).toBeNil()
+    expect(assert(out.Paladin7).aura).toBe(0)
+    expect(assert(out.Paladin6).aura).toBe(4)
+end
+
+@test("the order, the classes present, the rule's words")
+local function orderAndRules()
+    local list = auto.order({ { name = "B", symbols = 3 }, { name = "A", symbols = 3 }, { name = "C", symbols = 9 } })
+    expect(list[1].name).toBe("C")
+    expect(list[2].name).toBe("A")
+    local present = auto.presentClasses({ { name = "x", class = "MAGE" }, { name = "y", class = "WARRIOR" } })
+    expect(#present).toBe(2)
+    expect(present[1]).toBe(1)
+    expect(present[2]).toBe(7)
+    expect(auto.ruleOf(0)).toBe(1)
+    expect(auto.ruleOf(6)).toBe(4)
+    expect(assert(auto.RULES[2]).label).toBe("2 paladins")
+    expect(next(auto.assign({}, RAID))).toBeNil()
+end

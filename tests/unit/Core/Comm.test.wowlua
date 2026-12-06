@@ -25,10 +25,16 @@ class FakeGame implements comm.CommGame
     sent: Sent[] = {}
     answer: unknown = 0
     fails: boolean = false
+    registered: string[] = {}
 
     function listen(receive: (...unknown) -> ())
         self.receiver = receive
         self.listens += 1
+    end
+
+    function register(prefix: string): boolean
+        self.registered[#self.registered + 1] = prefix
+        return true
     end
 
     function send(prefix: string, text: string, channel: string, target: string?): (boolean, unknown)
@@ -501,6 +507,116 @@ local function oneOf()
     expect(comm.oneOf("moon", list)).toBe("moon")
     expect(comm.oneOf("Moon", list)).toBeNil()
     expect(comm.oneOf(nil, list)).toBeNil()
+end
+
+--------------------------------------------------------------------------------
+-- Other prefixes (0.51)
+--------------------------------------------------------------------------------
+
+@test("another prefix: registered once, whole texts to its handlers, the player's own only when asked")
+local function otherPrefix()
+    local r = rig()
+    local heard: string[] = {}
+    r.c:onPrefix(OWNER, "PLPWR", nil, function(text: string, sender: string, channel: string, own: boolean)
+        heard[#heard + 1] = text .. "|" .. sender .. "|" .. channel .. "|" .. tostring(own)
+    end)
+    local mine: string[] = {}
+    r.c:onPrefix(OTHER, "PLPWR", { own = true, channels = { "PARTY", "WHISPER" } }, function(text: string, sender: string, _c: string, own: boolean)
+        mine[#mine + 1] = text .. "|" .. sender .. "|" .. tostring(own)
+    end)
+    expect(r.game.registered).toEqual({ "PLPWR" })
+    local receive = assert(r.game.receiver)
+    receive("PLPWR", "ASSIGN Seraphe 3 2", "RAID", "Member1")
+    receive("PLPWR", "REQ", "PARTY", "Me Myself")
+    receive("PLPWR", "REQ", "WHISPER", "Member1")
+    -- SuuUI's own prefix: not theirs
+    receive("SuuUI", "REQ", "PARTY", "Member1")
+    expect(heard).toEqual({ "ASSIGN Seraphe 3 2|Member1|RAID|false" })
+    expect(mine).toEqual({ "REQ|Me Myself|true", "REQ|Member1|false" })
+    -- released with the owner
+    r.c:release(OWNER)
+    receive("PLPWR", "REQ", "RAID", "Member1")
+    expect(#heard).toBe(1)
+    -- `register = false`: left to whoever made it
+    local r2 = rig()
+    r2.c:onPrefix(OWNER, "PLPWR", { register = false }, function() end)
+    expect(r2.game.registered).toEqual({})
+    -- SuuUI's own prefix, too long a prefix: refused
+    expect(pcall(function()
+        r2.c:onPrefix(OWNER, "SuuUI", nil, function() end)
+    end)).toBe(false)
+    expect(pcall(function()
+        r2.c:onPrefix(OWNER, string.rep("P", 17), nil, function() end)
+    end)).toBe(false)
+end
+
+@test("another prefix: the rank, rate and length gates as for verbs")
+local function otherPrefixGates()
+    local r = rig()
+    local heard: string[] = {}
+    r.c:onPrefix(OWNER, "PLPWR", { rank = "assist", rate = { count = 1, seconds = 5 }, maxLength = 10 }, function(text: string)
+        heard[#heard + 1] = text
+    end)
+    r.game.ranks.Lead1 = "lead"
+    r.game.ranks.Member1 = "member"
+    r.game.raid = true
+    local receive = assert(r.game.receiver)
+    receive("PLPWR", "CLEAR", "RAID", "Member1")
+    receive("PLPWR", "CLEAR", "RAID", "Lead1")
+    receive("PLPWR", "CLEAR SKIP", "RAID", "Lead1")
+    receive("PLPWR", "PPLEADER Somebody", "RAID", "Lead1")
+    expect(heard).toEqual({ "CLEAR" })
+    r.game.clock += 6
+    receive("PLPWR", "PPLEADER Somebody", "RAID", "Lead1")
+    expect(#heard).toBe(1)
+end
+
+@test("sending on another prefix: the text as it is; the channel, length and lockdown checks")
+local function sendOther()
+    local r = rig()
+    expect((r.c:sendPrefix(OWNER, "PLPWR", "SELF nnnnnnnnnnnn@nnnnnnnnn", "RAID"))).toBe(true)
+    local sent = r.game.sent[1]
+    expect(sent.prefix).toBe("PLPWR")
+    expect(sent.text).toBe("SELF nnnnnnnnnnnn@nnnnnnnnn")
+    local ok, why = r.c:sendPrefix(OWNER, "PLPWR", "REQ", nil)
+    expect(ok).toBe(false)
+    expect(why).toBe("no channel")
+    ok, why = r.c:sendPrefix(OWNER, "PLPWR", "REQ", "WHISPER")
+    expect(why).toBe("no target")
+    ok, why = r.c:sendPrefix(OWNER, "PLPWR", string.rep("x", 256), "RAID")
+    expect(why).toBe("too long")
+    r.game.lockedNow = true
+    ok, why = r.c:sendPrefix(OWNER, "PLPWR", "REQ", "RAID")
+    expect(why).toBe("lockdown")
+    r.game.lockedNow = false
+    -- unless the same: by the text
+    expect((r.c:sendPrefix(OWNER, "PLPWR", "SYMCOUNT 3", "RAID", nil, { unlessSame = true }))).toBe(true)
+    ok, why = r.c:sendPrefix(OWNER, "PLPWR", "SYMCOUNT 3", "RAID", nil, { unlessSame = true })
+    expect(why).toBe("unchanged")
+    expect((r.c:sendPrefix(OWNER, "PLPWR", "SYMCOUNT 4", "RAID", nil, { unlessSame = true }))).toBe(true)
+end
+
+@test("on the game: another prefix registered; a sender's unit and rank; whether a prefix is registered")
+local function otherPrefixGame()
+    expect(comm.isRegistered("ZZPFX")).toBe(false)
+    local heard: string[] = {}
+    comm.onPrefix(OWNER, "ZZPFX", nil, function(text: string, sender: string)
+        heard[#heard + 1] = text .. "|" .. sender
+    end)
+    expect(comm.isRegistered("ZZPFX")).toBe(true)
+    mock.receiveAddonMessage("ZZPFX", "REQ", "PARTY", "Member1")
+    expect(heard).toEqual({ "REQ|Member1" })
+    local friend = mock.spawnUnit({ name = "Member1", player = true, reaction = "friendly" })
+    mock.group:add(friend)
+    expect(comm.unitOf("Member1")).toBe("party1")
+    expect(comm.unitOf("Stranger")).toBeNil()
+    expect(comm.unitOf(mock.secret("Member1"))).toBeNil()
+    expect(comm.membership("Member1")).toBe("member")
+    expect((comm.sendPrefix(OWNER, "ZZPFX", "REQ", "PARTY"))).toBe(true)
+    local out = mock.sentAddonMessages()
+    expect(out[#out].prefix).toBe("ZZPFX")
+    expect(out[#out].message).toBe("REQ")
+    expectNoErrors()
 end
 
 --------------------------------------------------------------------------------

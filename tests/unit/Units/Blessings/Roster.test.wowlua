@@ -1,0 +1,73 @@
+-- Units/Blessings/Roster: the group as blessing assignments read it: names
+-- as addon messages name them, classes and roles; whether you lead (alone,
+-- a party's leader, not a member); whether a sender leads; your ranks of
+-- blessings and auras, what you know, your Symbols of Kings.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as roster from "/Units/Blessings/Roster"
+import expectNoErrors from "../../../helpers"
+
+@afterEach
+local function cleanup()
+    mock.group:leave()
+    mock.setPlayer({ class = "WARRIOR" })
+    mock.setBag(0, nil)
+    expectNoErrors()
+end
+
+@test("alone: you, your class, leading yourself")
+local function alone()
+    local r = roster.read()
+    expect(r.group).toBe("solo")
+    expect(r.leads).toBe(true)
+    expect(#r.players).toBe(1)
+    local you = r.players[1]
+    expect(you.you).toBe(true)
+    expect(you.unit).toBe("player")
+    expect(you.name).toBe(assert(r.me))
+    expect(r.byName[you.name]).toBe(you)
+    expect(r.paladin).toBe(false)
+    mock.setPlayer({ class = "PALADIN" })
+    expect(roster.read().paladin).toBe(true)
+end
+
+@test("a party: its members by the game's whole name, their class and assigned role; the leader leads, a member doesn't")
+local function party()
+    local u = mock.spawnUnit({ name = "Brakka", lastName = "Stone", class = "DRUID", player = true, reaction = "friendly", role = "TANK" })
+    mock.group:add(u)
+    local r = roster.read()
+    expect(r.group).toBe("party")
+    expect(#r.players).toBe(2)
+    local b = assert(r.byName["Brakka Stone"])
+    expect(b.class).toBe("DRUID")
+    expect(b.role).toBe("TANK")
+    expect(b.unit).toBe("party1")
+    -- you made the party: you lead it
+    expect(r.leads).toBe(true)
+    expect(roster.senderLeads("Brakka Stone")).toBe(false)
+    C_PartyInfo.PromoteToLeader("party1")
+    mock.advanceTime(1)
+    expect(roster.youLead()).toBe(false)
+    expect(roster.senderLeads("Brakka Stone")).toBe(true)
+    expect(roster.senderLeads("Stranger")).toBe(false)
+end
+
+@test("what you know: blessing and aura ranks, normal and greater; Symbols of Kings in the bags")
+local function known()
+    mock.player:learn({ 19740, 19834, 20217, 465 }, { quiet = true })
+    local ranks = roster.blessingRanks()
+    expect(ranks[1]).toBe(0)
+    expect(ranks[2]).toBe(2)
+    expect(ranks[3]).toBe(1)
+    expect(ranks[4]).toBe(0)
+    expect(roster.auraRanks()[1]).toBe(1)
+    expect(roster.knows("kings", false)).toBe(true)
+    expect(roster.knows("kings", true)).toBe(false)
+    mock.player:learn(25898, { quiet = true })
+    expect(roster.knows("kings", true)).toBe(true)
+    mock.defineItem(21177, { name = "Symbol of Kings", stackCount = 100 })
+    mock.setBag(0, { slots = 4, items = { [2] = { id = 21177, count = 37 } } })
+    expect(roster.symbols()).toBe(37)
+    mock.player:unlearn({ 19740, 19834, 20217, 465, 25898 })
+end

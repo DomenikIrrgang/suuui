@@ -1,0 +1,289 @@
+-- Units/Blessings/Need.wowlua
+-- Who needs your blessings now (design board "the bar", option B): for
+-- each player you give something, whether your blessing of that kind is on
+-- them and how long it has left, and whether they are within your casting
+-- range; per class, how many have it of how many, the shortest time left,
+-- and whom the class button casts on; and what Auto buff casts next.
+--
+-- Out of combat only: in combat the game hides auras from addons ("Auras
+-- cannot be accessed when secret while tainted", IMPLEMENTATION_PLAN), so
+-- the bar keeps what was read before the pull. A value that comes secret
+-- counts as not known.
+--
+-- "Counts as missing": not on them, or less left than the setting's
+-- minutes. A player's exception is a normal blessing on them alone; the
+-- rest of a class gets the class's Greater, cast on one of them (it
+-- reaches everyone of the class within about 80 yards of that player).
+-- Without a Symbol of Kings, or the Greater not learnt, the class button
+-- and Auto buff cast normal blessings one player at a time.
+
+import * as secret from "wowlua:secret"
+import * as data from "./Data"
+import type BlessingKey from "./Data"
+import type Player from "./Roster"
+import type Store from "./Store"
+
+export type Target = {
+    player: Player,
+    key: BlessingKey,
+    exception: boolean,
+    -- your blessing of that kind is on them (nil: not known)
+    has: boolean?,
+    -- seconds left (nil: not known)
+    left: number?,
+    -- counts as missing (not on them, or ending soon)
+    needs: boolean,
+    -- within your casting range (nil: not known)
+    near: boolean?,
+}
+
+export type ClassNeed = {
+    class: string,
+    index: number,
+    -- your Greater on the class (nil: you give it only exceptions)
+    key: BlessingKey?,
+    targets: Target[],
+    have: number,
+    of: number,
+    shortest: number?,
+    tone: "all" | "some" | "none",
+    soon: boolean,
+    -- the left click's spell and unit, the right click's
+    greater: boolean,
+    leftSpell: string?,
+    leftUnit: string?,
+    rightSpell: string?,
+    rightUnit: string?,
+    -- someone of the class within your range (nil: not known)
+    anyNear: boolean?,
+}
+
+export type Next = { target: Target, greater: boolean, spell: string }
+
+export type NeedState = {
+    classes: ClassNeed[],
+    next: Next?,
+    -- how many count as missing, within your range (or not known)
+    toBless: number,
+    symbols: number,
+}
+
+-- What reaches the game, for tests: a unit's helpful auras of yours
+-- (spell ID and expiration, each maybe secret), its range for a spell,
+-- now, whether you know a spell.
+export type Reader = {
+    auras: (unit: string) -> { spellId: unknown, expirationTime: unknown }[]?,
+    inRange: (spell: string, unit: string) -> unknown,
+    now: () -> number,
+    knows: (key: BlessingKey, greater: boolean) -> boolean,
+}
+
+-- The game's own.
+export function gameReader(knows: (key: BlessingKey, greater: boolean) -> boolean): Reader
+    return {
+        auras = function(unit: string): { spellId: unknown, expirationTime: unknown }[]?
+            local out: { spellId: unknown, expirationTime: unknown }[] = {}
+            for i = 1, 40 do
+                local ok, a = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, "HELPFUL|PLAYER")
+                if not ok or secret.isSecret(a) then
+                    return nil
+                end
+                if not a then
+                    break
+                end
+                out[#out + 1] = { spellId = a.spellId, expirationTime = a.expirationTime }
+            end
+            return out
+        end,
+        inRange = function(spell: string, unit: string): unknown
+            local f = C_Spell and C_Spell.IsSpellInRange
+            if not f then
+                return nil
+            end
+            local ok, r = pcall(f, spell, unit)
+            return ok and r or nil
+        end,
+        now = GetTime,
+        knows = knows,
+    }
+end
+
+-- Your blessing `key` on a unit: on it, and seconds left.
+local function find(reader: Reader, unit: string, key: BlessingKey): (boolean?, number?)
+    local list = reader.auras(unit)
+    if not list then
+        return nil, nil
+    end
+    local set = data.spellSet(key)
+    for _, a in ipairs(list) do
+        local id = secret.asNumber(a.spellId)
+        if id and set[id] then
+            local exp = secret.asNumber(a.expirationTime)
+            if exp and exp > 0 then
+                return true, math.max(0, exp - reader.now())
+            end
+            return true, nil
+        end
+    end
+    return false, nil
+end
+
+local function near(reader: Reader, spell: string, unit: string): boolean?
+    local r = reader.inRange(spell, unit)
+    if secret.isSecret(r) then
+        return nil
+    end
+    if r == true or r == 1 then
+        return true
+    end
+    if r == false or r == 0 then
+        return false
+    end
+    return nil
+end
+
+-- Everything above, now. `me`: your name; `players`: the group;
+-- `missingUnder`: minutes; `symbols`: your Symbols of Kings.
+export function compute(store: Store, me: string, players: Player[], missingUnder: number, symbols: number, reader: Reader): NeedState
+    local state: NeedState = { classes = {}, next = nil, toBless = 0, symbols = symbols }
+    local mine = store:Get(me)
+    if not mine then
+        return state
+    end
+    local soonSeconds = missingUnder * 60
+    local byClass: { [number]: ClassNeed } = {}
+    for _, pl in ipairs(players) do
+        local key, exception = store:GivesTo(me, pl.name, pl.class)
+        local index = data.classIndex(pl.class)
+        if key and index then
+            local has, left = find(reader, pl.unit, key)
+            local t: Target = {
+                player = pl,
+                key = key,
+                exception = exception,
+                has = has,
+                left = left,
+                needs = has == false or (has == true and left ~= nil and left < soonSeconds),
+                near = near(reader, data.BLESSINGS[key].spell, pl.unit),
+            }
+            local c: ClassNeed? = byClass[index]
+            if not c then
+                local fresh: ClassNeed = {
+                    class = pl.class,
+                    index = index,
+                    key = mine.classes[index],
+                    targets = {},
+                    have = 0,
+                    of = 0,
+                    shortest = nil,
+                    tone = "all",
+                    soon = false,
+                    greater = false,
+                    leftSpell = nil,
+                    leftUnit = nil,
+                    rightSpell = nil,
+                    rightUnit = nil,
+                    anyNear = nil,
+                }
+                byClass[index] = fresh
+                c = fresh
+            end
+            c.targets[#c.targets + 1] = t
+            c.of += 1
+            if has ~= false then
+                c.have += 1
+            end
+            if left and (not c.shortest or left < (c.shortest :: number)) then
+                c.shortest = left
+            end
+            if t.near == true then
+                c.anyNear = true
+            elseif t.near == false and c.anyNear == nil then
+                c.anyNear = false
+            end
+            if t.needs and t.near ~= false then
+                state.toBless += 1
+            end
+        end
+    end
+    for i = 1, #data.CLASSES do
+        local c = byClass[i]
+        if c then
+            c.tone = c.have == c.of and "all" or (c.have == 0 and "none" or "some")
+            c.soon = c.shortest ~= nil and (c.shortest :: number) < soonSeconds
+            -- the class's Greater: on the first of the class (not an
+            -- exception) who needs it within range, else the first within
+            -- range, else the first
+            local key = c.key
+            local pick: Target? = nil
+            local pickNear: Target? = nil
+            local first: Target? = nil
+            for _, t in ipairs(c.targets) do
+                if not t.exception then
+                    first = first or t
+                    if t.near ~= false then
+                        pickNear = pickNear or t
+                        if t.needs then
+                            pick = pick or t
+                        end
+                    end
+                end
+            end
+            local chosen = pick or pickNear or first
+            if key and chosen then
+                local b = data.BLESSINGS[key]
+                c.greater = symbols > 0 and reader.knows(key, true)
+                c.leftSpell = c.greater and b.greater or b.spell
+                c.leftUnit = chosen.player.unit
+                c.rightSpell = b.spell
+                c.rightUnit = chosen.player.unit
+            elseif c.targets[1] then
+                -- only exceptions: their blessing on the first who needs it
+                local t = c.targets[1]
+                for _, x in ipairs(c.targets) do
+                    if x.needs and x.near ~= false then
+                        t = x
+                        break
+                    end
+                end
+                c.leftSpell = data.BLESSINGS[t.key].spell
+                c.leftUnit = t.player.unit
+                c.rightSpell = c.leftSpell
+                c.rightUnit = c.leftUnit
+            end
+            state.classes[#state.classes + 1] = c
+            -- Auto buff: an exception as a normal blessing on that player,
+            -- else the class's Greater (normal without a Symbol)
+            if not state.next then
+                for _, t in ipairs(c.targets) do
+                    if t.needs and t.near ~= false then
+                        local b = data.BLESSINGS[t.key]
+                        if t.exception then
+                            state.next = { target = t, greater = false, spell = b.spell }
+                        else
+                            local greater = symbols > 0 and reader.knows(t.key, true)
+                            state.next = { target = t, greater = greater, spell = greater and b.greater or b.spell }
+                        end
+                        break
+                    end
+                end
+            end
+        end
+    end
+    return state
+end
+
+-- Seconds as the bar writes them: "48m", "3:40", "12s".
+export function short(seconds: number?): string
+    if not seconds then
+        return ""
+    end
+    local s = math.max(0, math.floor(seconds))
+    if s >= 600 then
+        return math.floor(s / 60) .. "m"
+    end
+    if s >= 60 then
+        return ("%d:%02d"):format(math.floor(s / 60), s % 60)
+    end
+    return s .. "s"
+end

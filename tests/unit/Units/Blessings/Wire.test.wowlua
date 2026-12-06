@@ -1,0 +1,163 @@
+-- Units/Blessings/Wire: the blessing-assignment protocol ("PLPWR") read and
+-- written: every message both ways, the edge cases (spaces in names, "_"
+-- in NASSIGN, "n" and 0 for nothing, hex ranks, five exceptions a message,
+-- 255 bytes), and what is refused.
+
+import test, cases, expect, afterEach from "wowlua:test"
+import * as wire from "/Units/Blessings/Wire"
+import type Message from "/Units/Blessings/Wire"
+import expectNoErrors from "../../../helpers"
+
+@afterEach
+local function noErrors()
+    expectNoErrors()
+end
+
+local function read(text: string): Message
+    return (assert(wire.decode(text), text))
+end
+
+@test("REQ, CLEAR, CLEAR SKIP and COOLDOWNS")
+local function bare()
+    expect(read("REQ").verb).toBe("REQ")
+    local c = read("CLEAR")
+    expect(c.verb).toBe("CLEAR")
+    expect(c.skip).toBe(false)
+    expect(read("CLEAR SKIP").skip).toBe(true)
+    expect(read("COOLDOWNS:12:n").verb).toBe("COOLDOWNS")
+end
+
+@test("SELF: six rank pairs in hex (nn not known), nine classes (n none); written back the same")
+local function selfState()
+    local m = read("SELF 6070a0nnnnnn@333n3333n")
+    expect(m.verb).toBe("SELF")
+    local ranks = assert(m.ranks)
+    expect(ranks[1]).toBe(6)
+    expect(ranks[2]).toBe(7)
+    expect(ranks[3]).toBe(10)
+    expect(ranks[4]).toBe(0)
+    expect(ranks[6]).toBe(0)
+    local classes = assert(m.classes)
+    expect(#classes).toBe(9)
+    expect(classes[1]).toBe(3)
+    expect(classes[4]).toBe(0)
+    expect(classes[9]).toBe(0)
+    expect(wire.selfState({ 6, 7, 10 }, { 3, 3, 3, 0, 3, 3, 3, 3, 0 })).toBe("SELF 6070a0nnnnnn@333n3333n")
+    -- (nothing known, nothing given)
+    expect(wire.selfState({}, {})).toBe("SELF nnnnnnnnnnnn@nnnnnnnnn")
+end
+
+@test("ASELF: seven aura rank pairs and the aura, n or 0 for none")
+local function auraState()
+    local m = read("ASELF 7010nnnnnnnnnn@3")
+    expect(assert(m.ranks)[1]).toBe(7)
+    expect(assert(m.ranks)[2]).toBe(1)
+    expect(m.aura).toBe(3)
+    expect(read("ASELF nnnnnnnnnnnnnn@n").aura).toBe(0)
+    expect(read("ASELF nnnnnnnnnnnnnn@0").aura).toBe(0)
+    expect(read("ASELF nnnnnnnnnnnnnn@").aura).toBe(0)
+    expect(wire.auraState({ 7, 1 }, 3)).toBe("ASELF 7010nnnnnnnnnn@3")
+    expect(wire.auraState({}, 0)).toBe("ASELF nnnnnnnnnnnnnn@n")
+end
+
+@test("ASSIGN, MASSIGN, AASSIGN: a name with a space read from the end")
+local function assigns()
+    local a = read("ASSIGN Aldric Dawnward 3 2")
+    expect(a.paladin).toBe("Aldric Dawnward")
+    expect(a.class).toBe(3)
+    expect(a.blessing).toBe(2)
+    expect(wire.assign("Aldric Dawnward", 3, 2)).toBe("ASSIGN Aldric Dawnward 3 2")
+    local m = read("MASSIGN Seraphe 3")
+    expect(m.paladin).toBe("Seraphe")
+    expect(m.blessing).toBe(3)
+    expect(wire.massign("Seraphe", 0)).toBe("MASSIGN Seraphe 0")
+    local au = read("AASSIGN Seraphe Light 1")
+    expect(au.paladin).toBe("Seraphe Light")
+    expect(au.aura).toBe(1)
+    expect(wire.aassign("Seraphe Light", 1)).toBe("AASSIGN Seraphe Light 1")
+end
+
+@test("PASSIGN: all nine classes; n and 0 both nothing")
+local function passign()
+    local m = read("PASSIGN Aldric Dawnward@3333n3330")
+    expect(m.paladin).toBe("Aldric Dawnward")
+    local classes = assert(m.classes)
+    expect(classes[1]).toBe(3)
+    expect(classes[5]).toBe(0)
+    expect(classes[9]).toBe(0)
+    expect(wire.passign("Aldric Dawnward", { 1, 2, 3 })).toBe("PASSIGN Aldric Dawnward@123nnnnnn")
+end
+
+@test("NASSIGN: up to five entries joined by @, spaces as _; 0 clears")
+local function nassign()
+    local m = read("NASSIGN Seraphe_Dawnward 4 Brakka_Stone 2@Seraphe_Dawnward 9 Tulu 0")
+    local entries = assert(m.entries)
+    expect(#entries).toBe(2)
+    expect(entries[1].paladin).toBe("Seraphe Dawnward")
+    expect(entries[1].class).toBe(4)
+    expect(entries[1].target).toBe("Brakka Stone")
+    expect(entries[1].blessing).toBe(2)
+    expect(entries[2].target).toBe("Tulu")
+    expect(entries[2].blessing).toBe(0)
+    -- written: five a message
+    local list: wire.Exception[] = {}
+    for i = 1, 7 do
+        list[i] = { paladin = "Seraphe Dawnward", class = 4, target = "Player " .. i, blessing = 2 }
+    end
+    local out = wire.nassign(list)
+    expect(#out).toBe(2)
+    expect(out[1]).toBe(
+        "NASSIGN Seraphe_Dawnward 4 Player_1 2@Seraphe_Dawnward 4 Player_2 2@Seraphe_Dawnward 4 Player_3 2@Seraphe_Dawnward 4 Player_4 2@Seraphe_Dawnward 4 Player_5 2"
+    )
+    expect(#assert(read(out[2]).entries)).toBe(2)
+    for _, text in ipairs(out) do
+        expect(#text <= wire.MAX_BYTES).toBe(true)
+    end
+    expect(#wire.nassign({})).toBe(0)
+end
+
+@test("PPLEADER, FREEASSIGN, SYMCOUNT")
+local function small()
+    expect(read("PPLEADER Brannoc Hale").name).toBe("Brannoc Hale")
+    expect(read("FREEASSIGN YES").on).toBe(true)
+    expect(read("FREEASSIGN NO").on).toBe(false)
+    expect(read("SYMCOUNT 37").count).toBe(37)
+    expect(wire.freeAssign(true)).toBe("FREEASSIGN YES")
+    expect(wire.symCount(12.7)).toBe("SYMCOUNT 12")
+    expect(wire.clear(true)).toBe("CLEAR SKIP")
+end
+
+@test("refused: malformed, wrong lengths, escapes in names, out of range")
+@cases({
+    { "" },
+    { "HELLO there" },
+    { "SELF 6070@333" },
+    { "SELF 6070a0nnnnnn@333n3333" },
+    { "SELF zz70a0nnnnnn@333n3333n" },
+    { "ASELF 70@3" },
+    { "ASSIGN Aldric 10 2" },
+    { "ASSIGN Aldric 0 2" },
+    { "ASSIGN |cffff0000Aldric 3 2" },
+    { "ASSIGN Aldric x 2" },
+    { "PASSIGN Aldric@33" },
+    { "NASSIGN Seraphe 4 Brakka" },
+    { "NASSIGN a 1 b 1@a 1 b 1@a 1 b 1@a 1 b 1@a 1 b 1@a 1 b 1" },
+    { "FREEASSIGN MAYBE" },
+    { "SYMCOUNT -1" },
+    { "req" },
+})
+local function refused(text: string)
+    expect(wire.decode(text)).toBeNil()
+end
+
+@test("names: plain, at most 48 bytes")
+local function names()
+    expect(wire.cleanName("Aldric Dawnward")).toBe("Aldric Dawnward")
+    expect(wire.cleanName(string.rep("a", 49))).toBeNil()
+    expect(wire.cleanName("a\tb")).toBeNil()
+    expect(wire.cleanName(nil)).toBeNil()
+    expect(wire.toWire("A B C")).toBe("A_B_C")
+    expect(wire.fromWire("A_B")).toBe("A B")
+    -- too long a message
+    expect(wire.decode("PPLEADER " .. string.rep("a", 260))).toBeNil()
+end

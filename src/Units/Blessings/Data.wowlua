@@ -1,0 +1,210 @@
+-- Units/Blessings/Data.wowlua
+-- What there is to give (design page "Blessing assignments", 2026-12-06):
+-- on Forever exactly three blessings, Wisdom, Might and Kings, each with its
+-- Greater Blessing, and the paladin's auras. Each has its number in the
+-- blessing-assignment protocol other paladins' addons use (Blessings/Wire),
+-- and the classes are numbered there too (1 Warrior … 9 Shaman). Pure data
+-- and lookups, no game state.
+--
+-- Facts the probe settles (/suu probe blessings) are marked PROBE: change
+-- them here.
+
+-- the three blessings, by key
+export type BlessingKey = "wisdom" | "might" | "kings"
+
+export type Blessing = {
+    key: BlessingKey,
+    -- its number on the wire
+    id: number,
+    name: string,
+    spell: string,
+    greater: string,
+    -- the normal and greater ranks' spell IDs (Data/Trainer/PALADIN), for
+    -- reading who has it
+    ids: number[],
+    greaterIds: number[],
+    -- icons (the trainer's)
+    icon: number,
+    greaterIcon: number,
+}
+
+export type Blessings = { wisdom: Blessing, might: Blessing, kings: Blessing }
+
+export const BLESSINGS = {
+    wisdom = {
+        key = "wisdom",
+        id = 1,
+        name = "Wisdom",
+        spell = "Blessing of Wisdom",
+        greater = "Greater Blessing of Wisdom",
+        ids = { 19742, 19850, 19852, 19853, 19854, 25290 },
+        greaterIds = { 25894, 25918 },
+        icon = 135970,
+        greaterIcon = 135912,
+    },
+    might = {
+        key = "might",
+        id = 2,
+        name = "Might",
+        spell = "Blessing of Might",
+        greater = "Greater Blessing of Might",
+        ids = { 19740, 19834, 19835, 19836, 19837, 19838, 25291 },
+        greaterIds = { 25782, 25916 },
+        icon = 135906,
+        greaterIcon = 135908,
+    },
+    kings = {
+        key = "kings",
+        id = 3,
+        name = "Kings",
+        spell = "Blessing of Kings",
+        greater = "Greater Blessing of Kings",
+        ids = { 20217, 1213408 },
+        greaterIds = { 25898 },
+        icon = 135995,
+        greaterIcon = 135993,
+    },
+} :: Blessings
+
+-- in the window's and the menus' order
+export const BLESSING_ORDER: BlessingKey[] = { "kings", "might", "wisdom" }
+
+-- by wire number (4 Salvation, 5 Light, 6 Sanctuary, 7 Sacrifice, 8 Horn:
+-- none on Forever, read as nothing)
+local BY_ID: { [number]: BlessingKey } = {}
+BY_ID[1], BY_ID[2], BY_ID[3] = "wisdom", "might", "kings"
+
+export function blessingOfId(id: number?): BlessingKey?
+    return id and BY_ID[id] or nil
+end
+
+-- every rank of a blessing, normal and greater, as a set
+local SPELL_SETS: { [BlessingKey]: { [number]: boolean } } = {}
+-- what each blessing spell ID is
+local OF_SPELL: { [number]: BlessingKey } = {}
+for _, key in ipairs(BLESSING_ORDER) do
+    local b = BLESSINGS[key]
+    local set: { [number]: boolean } = {}
+    for _, id in ipairs(b.ids) do
+        set[id] = true
+        OF_SPELL[id] = key
+    end
+    for _, id in ipairs(b.greaterIds) do
+        set[id] = true
+        OF_SPELL[id] = key
+    end
+    SPELL_SETS[key] = set
+end
+
+export function spellSet(key: BlessingKey): { [number]: boolean }
+    return assert(SPELL_SETS[key])
+end
+
+export function blessingOfSpell(id: number): BlessingKey?
+    return OF_SPELL[id]
+end
+
+-- every rank's ID of a blessing, normal and greater
+export function allIds(key: BlessingKey): number[]
+    local b = BLESSINGS[key]
+    local out: number[] = {}
+    for _, id in ipairs(b.ids) do
+        out[#out + 1] = id
+    end
+    for _, id in ipairs(b.greaterIds) do
+        out[#out + 1] = id
+    end
+    return out
+end
+
+-- The auras, by wire number (1 Devotion … 8 Crusader). Forever has the
+-- first six (Data/Trainer/PALADIN); Sanctity and Crusader are shown when
+-- another paladin's addon says so.
+-- `ids`: its ranks' spell IDs, lowest first (Data/Trainer/PALADIN's
+-- ranks; the rank told is the highest known).
+export type Aura = { id: number, name: string, short: string, icon: number, ids: number[] }
+export const AURAS: Aura[] = {
+    { id = 1, name = "Devotion Aura", short = "Devotion", icon = 135893, ids = { 465, 10290, 643, 10291, 1032, 10292, 10293 } },
+    { id = 2, name = "Retribution Aura", short = "Retribution", icon = 135873, ids = { 7294, 10298, 10299, 10300, 10301 } },
+    { id = 3, name = "Concentration Aura", short = "Concentration", icon = 135933, ids = { 19746 } },
+    { id = 4, name = "Shadow Resistance Aura", short = "Shadow", icon = 136192, ids = { 19876, 19895, 19896 } },
+    { id = 5, name = "Frost Resistance Aura", short = "Frost", icon = 135865, ids = { 19888, 19897, 19898 } },
+    { id = 6, name = "Fire Resistance Aura", short = "Fire", icon = 135824, ids = { 19891, 19899, 19900 } },
+    { id = 7, name = "Sanctity Aura", short = "Sanctity", icon = 135934, ids = { 20218 } },
+    { id = 8, name = "Crusader Aura", short = "Crusader", icon = 135890, ids = {} },
+}
+-- the ones a menu offers (Forever's)
+export const AURA_CHOICES = 6
+-- how many aura ranks ASELF sends
+export const AURA_SLOTS = 7
+-- auto-assign's order: one per paladin, each reaching the whole raid
+export const AUTO_AURAS: number[] = { 1, 3, 2, 6, 5, 4 }
+
+export function auraOf(id: number?): Aura?
+    if not id then
+        return nil
+    end
+    return AURAS[id]
+end
+
+-- The classes in the protocol's order (1 Warrior … 9 Shaman).
+export const CLASSES: string[] = {
+    "WARRIOR",
+    "ROGUE",
+    "PRIEST",
+    "DRUID",
+    "PALADIN",
+    "HUNTER",
+    "MAGE",
+    "WARLOCK",
+    "SHAMAN",
+}
+local CLASS_INDEX: { [string]: number } = {}
+for i, c in ipairs(CLASSES) do
+    CLASS_INDEX[c] = i
+end
+
+export function classIndex(class: string?): number?
+    return class and CLASS_INDEX[class] or nil
+end
+
+export const PLURAL: { [string]: string } = {
+    WARRIOR = "Warriors",
+    ROGUE = "Rogues",
+    PRIEST = "Priests",
+    DRUID = "Druids",
+    PALADIN = "Paladins",
+    HUNTER = "Hunters",
+    MAGE = "Mages",
+    WARLOCK = "Warlocks",
+    SHAMAN = "Shamans",
+}
+
+-- PROBE: the Symbol of Kings item (the reagent of every Greater Blessing);
+-- the other addons count 21177.
+export const SYMBOL_ITEM = 21177
+-- a blessing's duration on Forever, the Greater too
+export const DURATION = 3600
+-- the casting range of a blessing, normal and greater
+export const RANGE = 30
+
+-- Who needs which by role, for auto-assign with two paladins: Might for
+-- tanks and melee, Wisdom for healers, casters and hunters. Someone
+-- without a role counts as Damage; a damage dealer of these classes is
+-- melee (the design's raid: a damage shaman, druid or paladin gets Might).
+local MELEE: { [string]: boolean } = { WARRIOR = true, ROGUE = true, PALADIN = true, DRUID = true, SHAMAN = true }
+
+export function needOf(class: string, role: string?): BlessingKey
+    if role == "TANK" then
+        return "might"
+    end
+    if role == "HEALER" then
+        return "wisdom"
+    end
+    return MELEE[class] and "might" or "wisdom"
+end
+
+-- A class nobody of the group plays: what it would most likely need.
+export function classDefault(class: string): BlessingKey
+    return (class == "WARRIOR" or class == "ROGUE") and "might" or "wisdom"
+end

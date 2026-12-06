@@ -21,6 +21,7 @@ import internal ownOf from "/Core/Modules"
 import * as visibility from "/UI/Visibility"
 import * as frames from "wowlua:frames"
 import internal M as Ledger from "/Units/Ledger"
+import internal M as Blessings from "/Units/Blessings"
 import * as priceStore from "./../Core/Prices/PricesHelpers"
 import migrations as settingMigrations from "/Core/Settings"
 
@@ -440,6 +441,62 @@ local function ledgerMigration()
     -- (the order is the menu's own: after Bags)
     M:Set("buttons", { "character", "bags", "menu", "ledger" })
     expect(keys()).toEqual({ "character", "bags", "ledger", "menu" })
+end
+
+@test("Blessing assignments' button: after Group Finder for a paladin only, by its module's setting; never in a non-paladin's list or chips")
+local function blessingsButton()
+    local function has(key: string): boolean
+        for _, k in ipairs(keys()) do
+            if k == key then
+                return true
+            end
+        end
+        return false
+    end
+    local function chipped(): boolean
+        for _, k in ipairs(M:Get("buttons")) do
+            if k == "blessings" then
+                return true
+            end
+        end
+        return false
+    end
+    -- a warrior: no button, nothing in the saved list
+    expect(has("blessings")).toBe(false)
+    expect(chipped()).toBe(false)
+    mock.setPlayer({ class = "PALADIN" })
+    Blessings:ReadRoster()
+    mock.advanceFrames(2)
+    expect(has("blessings")).toBe(true)
+    -- (not one of the buttons chosen here: the list stays as it was)
+    expect(chipped()).toBe(false)
+    local list = keys()
+    for i, k in ipairs(list) do
+        if k == "blessings" then
+            expect(list[i - 1]).toBe("groupfinder")
+        end
+    end
+    local b = button("blessings")
+    expect(b.item.bind).toBe("SUUUI_BLESSINGS")
+    mock.click(b)
+    expect(Blessings:Shown()).toBe(true)
+    mock.click(b)
+    expect(Blessings:Shown()).toBe(false)
+    settings.set("blessings", "microButton", false)
+    mock.advanceFrames(2)
+    expect(has("blessings")).toBe(false)
+    settings.set("blessings", "microButton", true)
+    -- a leader who isn't a paladin: none either
+    mock.setPlayer({ class = "WARRIOR" })
+    local mate = mock.spawnUnit({ name = "Seraphe", lastName = "Dawnward", class = "PALADIN", player = true, reaction = "friendly" })
+    mock.group:add(mate)
+    Blessings:ReadRoster()
+    mock.advanceFrames(2)
+    expect(Blessings.roster.leads).toBe(true)
+    expect(has("blessings")).toBe(false)
+    mock.group:leave()
+    Blessings:ReadRoster()
+    expectNoErrors()
 end
 
 @test("SuuUI's own Talents and Collections windows when those modules are on")
