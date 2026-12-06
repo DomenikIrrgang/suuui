@@ -1,0 +1,147 @@
+-- Units/Blessings/Keys.wowlua
+-- The ways in (design board "Settings · Blessing assignments"):
+--   - Key Bindings › SuuUI › Blessing assignments (Shift-B suggested):
+--     opens and closes the window;
+--   - Key Bindings › SuuUI › Blessing Auto buff (Shift-F suggested): Auto
+--     buff's next cast. Its keys click the bar's secure Auto buff button
+--     (SuuUIBlessingAuto) through an override binding, set out of combat,
+--     so the key casts in a fight too (what was prepared before the pull);
+--     with the bar off the key only says why;
+--   - /suu blessings.
+-- The suggested keys are bound once per character, for a paladin, only
+-- when the action has no key yet and the key is free (nothing of the
+-- player's is ever replaced); the settings' key fields change them.
+
+import SuuUI from "/Core/API"
+import binding from "wowlua:bindings"
+import type BlessingsModule from "../Blessings"
+
+export const WINDOW_BINDING = "SUUUI_BLESSINGS"
+export const AUTO_BINDING = "SUUUI_BLESSING_AUTO"
+export const AUTO_BUTTON = "SuuUIBlessingAuto"
+-- the suggested keys
+export const WINDOW_KEY = "SHIFT-B"
+export const AUTO_KEY = "SHIFT-F"
+
+local BLESSINGS = SuuUI.Services.BLESSINGS
+
+-- the frame that owns the Auto buff key's override bindings
+local owner: Frame? = nil
+
+-- The window opened or closed, or why not.
+export function toggleOrSay()
+    local svc = SuuUI.UseService(BLESSINGS)
+    local fn = svc and svc.Toggle
+    if fn then
+        fn()
+        return
+    end
+    print("|cffa39b8bBlessing assignments:|r", "Off: turn it on in Settings › Modules.")
+end
+
+-- The keys bound to an action ("" none), as the game names them.
+export function keysOf(action: string): string[]
+    local out: string[] = {}
+    for _, key in ipairs({ GetBindingKey(action) }) do
+        if type(key) == "string" and key ~= "" then
+            out[#out + 1] = key
+        end
+    end
+    return out
+end
+
+-- An action bound to `key` (the old keys of the action go), saved.
+export function bind(action: string, key: string?): boolean
+    if InCombatLockdown() then
+        return false
+    end
+    for _, old in ipairs(keysOf(action)) do
+        SetBinding(old)
+    end
+    if key and key ~= "" then
+        SetBinding(key, action)
+    end
+    SaveBindings(GetCurrentBindingSet())
+    return true
+end
+
+-- The suggested keys, once per character: only free keys for unbound
+-- actions.
+export function offer(m: BlessingsModule)
+    local cd = m:CharData()
+    if cd.keysOffered or not m:IsPaladin() or InCombatLockdown() then
+        return
+    end
+    cd.keysOffered = true
+    local changed = false
+    for _, pair in ipairs({ { WINDOW_BINDING, WINDOW_KEY }, { AUTO_BINDING, AUTO_KEY } }) do
+        local action, key = pair[1], pair[2]
+        local taken = GetBindingAction(key)
+        if #keysOf(action) == 0 and (taken == nil or taken == "") then
+            SetBinding(key, action)
+            changed = true
+        end
+    end
+    if changed then
+        SaveBindings(GetCurrentBindingSet())
+    end
+end
+
+-- The Auto buff keys onto the bar's secure button (out of combat; again
+-- after combat when asked in one).
+export function bindAuto(m: BlessingsModule)
+    if InCombatLockdown() then
+        m:RunOutOfCombat("autokeys", function()
+            bindAuto(m)
+        end)
+        return
+    end
+    local o = owner
+    if not o then
+        o = CreateFrame("Frame", "SuuUIBlessingKeys", UIParent)
+        owner = o
+    end
+    ClearOverrideBindings(o)
+    local bar = m.bar
+    if not m:IsEnabled() or not bar or not bar:AutoReady() then
+        return
+    end
+    for _, key in ipairs(keysOf(AUTO_BINDING)) do
+        SetOverrideBindingClick(o, false, key, AUTO_BUTTON, "LeftButton")
+    end
+end
+
+export function unbindAuto()
+    local o = owner
+    if o and not InCombatLockdown() then
+        ClearOverrideBindings(o)
+    end
+end
+
+export function enable(m: BlessingsModule)
+    m:RegisterCommand("blessings", "Blessing assignments: who gives which blessing and aura.", function()
+        toggleOrSay()
+    end)
+    m:OnGameEvent("UPDATE_BINDINGS", function()
+        bindAuto(m)
+    end)
+    offer(m)
+end
+
+--------------------------------------------------------------------------------
+-- The key bindings (the game's own, made when SuuUI loads)
+--------------------------------------------------------------------------------
+
+
+
+@binding("SUUUI_BLESSINGS", { label = "Blessing assignments", header = "SUUUI" })
+local function windowKey()
+    toggleOrSay()
+end
+
+-- (while the bar's Auto buff is ready, its keys click it instead: this
+-- runs only when it isn't)
+@binding("SUUUI_BLESSING_AUTO", { label = "Blessing Auto buff", header = "SUUUI" })
+local function autoKey()
+    print("|cffa39b8bBlessing assignments:|r", "Auto buff works with the blessing bar on, for a paladin.")
+end

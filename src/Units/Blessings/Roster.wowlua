@@ -1,0 +1,190 @@
+-- Units/Blessings/Roster.wowlua
+-- The group as blessing assignments read it, out of combat: each player's
+-- name as the game writes it in addon messages ("First Last" on Forever:
+-- GetUnitName(unit, true), /suu probe all 2026-11-15), unit, class and
+-- role (SuuUI's: your own from SuuUI.Role, the others' assigned role);
+-- whether you lead for this (the raid's leader or an assistant, a party's
+-- leader; nobody in an instance or group finder group); and what you know:
+-- your blessing and aura ranks, your Symbols of Kings.
+--
+-- Read again on roster and role changes, never in combat (names and
+-- classes of the group are readable out of combat; a value that comes
+-- secret is left out).
+
+import SuuUI from "/Core/API"
+import * as secret from "wowlua:secret"
+import * as data from "./Data"
+import type BlessingKey from "./Data"
+
+export type Player = { name: string, unit: string, class: string, role: string?, you: boolean }
+
+export type Roster = {
+    -- your name as the game writes it (nil: not readable)
+    me?: string,
+    paladin: boolean,
+    -- the group, you too, in the game's order
+    players: Player[],
+    byName: { [string]: Player },
+    group: "solo" | "party" | "raid",
+    instanceGroup: boolean,
+    -- you lead for this: the raid's leader or an assistant, a party's
+    -- leader, or alone
+    leads: boolean,
+}
+
+local function plain(v: unknown): string?
+    if secret.isSecret(v) or type(v) ~= "string" or v == "" then
+        return nil
+    end
+    return v
+end
+
+-- A unit's name as addon messages name it.
+export function nameOf(unit: string): string?
+    return plain(GetUnitName(unit, true))
+end
+
+local function classOf(unit: string): string?
+    local _, token = UnitClass(unit)
+    return plain(token)
+end
+
+local function roleOf(unit: string, you: boolean): string?
+    if you then
+        local role = SuuUI.Role()
+        return role
+    end
+    local r = plain(UnitGroupRolesAssigned(unit))
+    if r == "NONE" then
+        return nil
+    end
+    return r
+end
+
+local function inInstanceGroup(): boolean
+    return LE_PARTY_CATEGORY_INSTANCE ~= nil and secret.flag(IsInGroup(LE_PARTY_CATEGORY_INSTANCE))
+end
+
+-- Whether you lead for blessing assignments now.
+export function youLead(): boolean
+    if inInstanceGroup() then
+        return false
+    end
+    if secret.flag(IsInRaid()) then
+        return secret.flag(UnitIsGroupLeader("player")) or secret.flag(UnitIsGroupAssistant("player"))
+    end
+    if secret.flag(IsInGroup()) then
+        return secret.flag(UnitIsGroupLeader("player"))
+    end
+    return true
+end
+
+-- Whether a sender leads for blessing assignments (their own messages
+-- named them): the raid's leader or an assistant, a party's leader;
+-- nobody in an instance group.
+export function senderLeads(sender: string): boolean
+    if inInstanceGroup() then
+        return false
+    end
+    local is = SuuUI.Comm.Membership(sender)
+    if is == "lead" then
+        return true
+    end
+    return is == "assist" and secret.flag(IsInRaid())
+end
+
+export function read(): Roster
+    local me = nameOf("player")
+    local _, myClass = UnitClass("player")
+    local roster: Roster = {
+        me = me,
+        paladin = plain(myClass) == "PALADIN",
+        players = {},
+        byName = {},
+        group = secret.flag(IsInRaid()) and "raid" or (secret.flag(IsInGroup()) and "party" or "solo"),
+        instanceGroup = inInstanceGroup(),
+        leads = youLead(),
+    }
+    local function add(unit: string, you: boolean)
+        local name, class = nameOf(unit), classOf(unit)
+        if name and class and not roster.byName[name] then
+            local p: Player = { name = name, unit = unit, class = class, role = roleOf(unit, you), you = you }
+            roster.players[#roster.players + 1] = p
+            roster.byName[name] = p
+        end
+    end
+    if roster.group == "raid" then
+        for i = 1, 40 do
+            local unit = "raid" .. i
+            if secret.flag(UnitExists(unit)) then
+                add(unit, secret.flag(UnitIsUnit(unit, "player")))
+            end
+        end
+    else
+        add("player", true)
+        if roster.group == "party" then
+            for i = 1, 4 do
+                local unit = "party" .. i
+                if secret.flag(UnitExists(unit)) then
+                    add(unit, false)
+                end
+            end
+        end
+    end
+    return roster
+end
+
+-- Your Symbols of Kings (nil: not readable).
+export function symbols(): number?
+    local ok, n = pcall(C_Item.GetItemCount, data.SYMBOL_ITEM)
+    if not ok then
+        return nil
+    end
+    return secret.asNumber(n)
+end
+
+local function known(id: number): boolean
+    local ok, r = pcall(IsPlayerSpell, id)
+    return ok and r == true
+end
+
+-- The highest rank known of a list of ranks' IDs (0: none).
+local function rankOf(ids: number[]): number
+    for i = #ids, 1, -1 do
+        if known(ids[i]) then
+            return i
+        end
+    end
+    return 0
+end
+
+-- Your rank of each blessing slot 1-6 (Wisdom, Might, Kings; the rest 0).
+export function blessingRanks(): number[]
+    local out: number[] = { 0, 0, 0, 0, 0, 0 }
+    for _, key in ipairs(data.BLESSING_ORDER) do
+        local b = data.BLESSINGS[key]
+        out[b.id] = rankOf(b.ids)
+    end
+    return out
+end
+
+-- Your rank of each aura slot 1-7.
+export function auraRanks(): number[]
+    local out: number[] = {}
+    for i = 1, data.AURA_SLOTS do
+        local a = data.AURAS[i]
+        out[i] = a and rankOf(a.ids) or 0
+    end
+    return out
+end
+
+-- Whether you know a blessing, or its Greater.
+export function knows(key: BlessingKey, greater: boolean): boolean
+    local b = data.BLESSINGS[key]
+    for _, id in ipairs(greater and b.greaterIds or b.ids) do
+        if known(id) then
+            return true
+        end
+    end
+    return false
+end

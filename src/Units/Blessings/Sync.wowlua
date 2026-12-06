@@ -1,0 +1,549 @@
+-- Units/Blessings/Sync.wowlua
+-- Blessing assignments shared with the group, both ways, over the
+-- blessing-assignment protocol other paladins' addons use (prefix "PLPWR",
+-- Blessings/Wire): paladins on SuuUI and on another blessing addon see and
+-- set each other's blessings and auras (design board "Paladins using
+-- another blessing addon").
+--
+-- Channels: the group's (an instance group's, the raid's or the party's;
+-- SuuUI.Comm.GroupChannel), nothing while alone. Answers to REQ go by
+-- whisper to whoever asked, except in an instance raid (the group's
+-- channel there). Received on the group's channels and WHISPER.
+--
+-- Who may change whom (Blessings/Store's mayChange): a change about
+-- paladin X is taken from X, from the leader or an assistant (a party's
+-- leader; nobody in an instance group), from someone the leader named
+-- (PPLEADER), or from anyone while X's Free assignment is on (X's own, as
+-- X told it: FREEASSIGN). CLEAR from someone leading clears everyone's,
+-- from anyone else only their own.
+--
+-- In combat nothing changes: what arrives waits for the end of combat (the
+-- bar keeps casting what was set before the pull), and nothing is sent
+-- (Comm refuses addon messages then anyway): what waits is sent after.
+--
+-- SuuUI says hello on its own prefix too ("BLESS\t1", with every answer),
+-- so the window can tell a paladin on SuuUI from one on another blessing
+-- addon (only the protocol) and one no addon answered from.
+--
+-- Quiet: another blessing addon on this character speaks the protocol
+-- (its prefix was registered before SuuUI looked, a second after the
+-- module started; or a message on it came from this character that SuuUI
+-- didn't send). SuuUI then listens and shows, read only, and sends
+-- nothing; the bar and the change notes are off.
+
+import SuuUI from "/Core/API"
+import * as wire from "./Wire"
+import type Message from "./Wire"
+import * as data from "./Data"
+import type BlessingKey from "./Data"
+import * as store from "./Store"
+import * as roster from "./Roster"
+import type BlessingsModule from "../Blessings"
+
+-- the verb of SuuUI's hello on its own prefix
+export const HELLO = "BLESS"
+-- answers to REQ at most once per this many seconds
+local REPLY_EVERY = 2
+-- REQ at most once per this many seconds
+local ASK_EVERY = 5
+-- a group message of SuuUI's own comes back: expected for this long
+local ECHO_SECONDS = 30
+-- what waits to be sent or applied, at most
+local MAX_WAITING = 200
+-- a remote change's note waits for the rest of the same change this long
+local NOTE_AFTER = 0.6
+
+-- the session's own registration of the prefix (it outlives the module:
+-- turned off and on, SuuUI must not take its own for another addon's)
+local registeredHere = false
+
+type Waiting = { text: string, sender: string, channel: string, own: boolean }
+type Outgoing = { text: string, channel: string?, target: string? }
+-- a remote change of your assignments being gathered for its note
+type Pending = {
+    by: string,
+    before: string,
+    beforeText: string,
+    beforeAll: string,
+    beforeAura: number,
+    paladins: { [string]: boolean },
+}
+
+-- A change of your assignments by someone else, for its note: who, whether
+-- it touched several paladins (auto-assign), whether only your aura
+-- changed, what you give now and before (in words), your aura now and
+-- before.
+export type ChangeNote = {
+    by: string,
+    auto: boolean,
+    onlyAura: boolean,
+    now: string,
+    before: string,
+    aura: number,
+    beforeAura: number,
+}
+
+export class Sync
+    m: BlessingsModule
+    -- senders who said hello on SuuUI's prefix
+    hello: { [string]: boolean } = {}
+    -- received in combat, applied after
+    incoming: Waiting[] = {}
+    -- to send once nothing stops it
+    outbox: Outgoing[] = {}
+    -- texts SuuUI sent to the group lately, how many of each (their echo)
+    echoes: { [string]: { n: number, at: number } } = {}
+    askedAt: number = -1000
+    repliedAt: number = -1000
+    started: boolean = false
+    pending: Pending? = nil
+    symbolsSent: number? = nil
+
+    constructor(m: BlessingsModule)
+        self.m = m
+    end
+
+    ----------------------------------------------------------------------------
+    -- Starting: quiet or not, listening
+    ----------------------------------------------------------------------------
+
+    function Start()
+        if self.started then
+            return
+        end
+        self.started = true
+        local m = self.m
+        if not registeredHere and SuuUI.Comm.IsRegistered(wire.PREFIX) then
+            m:SetQuiet(true)
+        end
+        m:OnPrefixMessage(wire.PREFIX, {
+            channels = { "PARTY", "RAID", "INSTANCE_CHAT", "WHISPER" },
+            own = true,
+            register = not m.quiet and not registeredHere,
+            rate = { count = 40, seconds = 5 },
+        }, function(text: string, sender: string, channel: string, own: boolean)
+            self:Receive(text, sender, channel, own)
+        end)
+        if not m.quiet then
+            registeredHere = true
+        end
+        m:OnAddonMessage(HELLO, { channels = { "PARTY", "RAID", "INSTANCE_CHAT", "WHISPER" }, maxLength = 8 }, function(_, sender: string)
+            local name = self:NameOf(sender)
+            if not self.hello[name] then
+                self.hello[name] = true
+                local p = m.store:Get(name)
+                if p and not p.you then
+                    p.source = "suuui"
+                    m:Changed("state")
+                end
+            end
+        end)
+        self:Ask()
+    end
+
+    function Stop()
+        self.started = false
+        self.incoming = {}
+        self.outbox = {}
+        self.echoes = {}
+        self.pending = nil
+    end
+
+    -- A sender as the store keys them: the game's name, a realm suffix off.
+    function NameOf(sender: string): string
+        return (sender:gsub("%-[^%- ]*$", ""))
+    end
+
+    ----------------------------------------------------------------------------
+    -- Receiving
+    ----------------------------------------------------------------------------
+
+    function Receive(text: string, sender: string, channel: string, own: boolean)
+        local m = self.m
+        if own and not m.quiet then
+            local e = self.echoes[text]
+            if e and e.n > 0 and m:Now() - e.at < ECHO_SECONDS then
+                e.n -= 1
+                return
+            end
+            -- this character, not SuuUI: another blessing addon here
+            m:SetQuiet(true)
+        end
+        if m:Fighting() then
+            if #self.incoming < MAX_WAITING then
+                self.incoming[#self.incoming + 1] = { text = text, sender = sender, channel = channel, own = own }
+            end
+            return
+        end
+        local msg = wire.decode(text)
+        if msg then
+            self:Apply(msg, self:NameOf(sender), channel)
+        end
+    end
+
+    -- Whether `sender` leads for this: the group's ranks, or named by the
+    -- leader.
+    function Leads(sender: string): boolean
+        local m = self.m
+        if sender == m:Me() then
+            return m.roster.leads
+        end
+        return roster.senderLeads(sender) or m.store.named[sender] == true
+    end
+
+    -- Whether `sender` may change `paladin`'s assignments.
+    function May(sender: string, paladin: string): boolean
+        local m = self.m
+        local p = m.store:Get(paladin)
+        if not p then
+            -- (a paladin not in the group: nothing to change)
+            return false
+        end
+        return store.mayChange(sender, self:Leads(sender), p)
+    end
+
+    -- A paladin heard from: when, and from which addon.
+    function Heard(name: string)
+        local m = self.m
+        local p = m.store:Get(name)
+        if not p then
+            return
+        end
+        p.heardAt = m:Now()
+        if not p.you then
+            p.source = self.hello[name] and "suuui" or "other"
+        end
+    end
+
+    -- Your assignments before a change from someone else: kept for the
+    -- note, which is told once the change is over.
+    function Before(by: string, paladin: string)
+        local m = self.m
+        local me = m:Me()
+        local mine = me and m.store:Get(me)
+        if not mine or by == me then
+            return
+        end
+        local p = self.pending
+        if not p then
+            p = {
+                by = by,
+                before = store.signature(mine),
+                beforeText = store.describe(mine, m:PresentClasses()),
+                beforeAll = store.describe(mine, nil),
+                beforeAura = mine.aura,
+                paladins = {},
+            }
+            self.pending = p
+            m:After(NOTE_AFTER, function()
+                self:Told()
+            end)
+        end
+        p.paladins[paladin] = true
+    end
+
+    -- The change gathered: a note when yours differs.
+    function Told()
+        local p = self.pending
+        self.pending = nil
+        local m = self.m
+        local me = m:Me()
+        local mine = me and m.store:Get(me)
+        if not p or not mine or store.signature(mine) == p.before then
+            return
+        end
+        local many = 0
+        for _ in pairs(p.paladins) do
+            many += 1
+        end
+        -- in words for the group's classes; for all nine when the change was
+        -- to a class nobody plays
+        local now, before = store.describe(mine, m:PresentClasses()), p.beforeText
+        local all = store.describe(mine, nil)
+        if now == before and all ~= p.beforeAll then
+            now, before = all, p.beforeAll
+        end
+        m:NoteChange({
+            by = p.by,
+            auto = many > 1,
+            onlyAura = mine.aura ~= p.beforeAura and all == p.beforeAll,
+            now = now,
+            before = before,
+            aura = mine.aura,
+            beforeAura = p.beforeAura,
+        })
+    end
+
+    function Apply(msg: Message, sender: string, channel: string)
+        local m = self.m
+        local s = m.store
+        local verb = msg.verb
+        local changed = false
+        if verb == "REQ" then
+            self:Reply(sender, channel)
+            return
+        elseif verb == "SELF" then
+            if not s:Get(sender) then
+                return
+            end
+            self:Heard(sender)
+            local p = assert(s:Get(sender))
+            p.ranks = msg.ranks or {}
+            local list: { [number]: BlessingKey } = {}
+            for i, b in ipairs(msg.classes or {}) do
+                local key = data.blessingOfId(b)
+                if key then
+                    list[i] = key
+                end
+            end
+            changed = s:SetClasses(sender, list)
+        elseif verb == "ASELF" then
+            if not s:Get(sender) then
+                return
+            end
+            self:Heard(sender)
+            local p = assert(s:Get(sender))
+            p.auraRanks = msg.ranks or {}
+            changed = s:SetAura(sender, msg.aura or 0)
+        elseif verb == "SYMCOUNT" then
+            local p = s:Get(sender)
+            if p and not p.you then
+                self:Heard(sender)
+                p.symbols = msg.count
+                changed = true
+            end
+        elseif verb == "FREEASSIGN" then
+            local p = s:Get(sender)
+            if p and not p.you then
+                self:Heard(sender)
+                p.free = msg.on == true
+                changed = true
+            end
+        elseif verb == "COOLDOWNS" then
+            self:Heard(sender)
+        elseif verb == "ASSIGN" or verb == "PASSIGN" or verb == "MASSIGN" or verb == "AASSIGN" then
+            local paladin = assert(msg.paladin)
+            if not self:May(sender, paladin) then
+                return
+            end
+            self:Before(sender, paladin)
+            if verb == "ASSIGN" then
+                changed = s:SetClass(paladin, assert(msg.class), data.blessingOfId(msg.blessing))
+            elseif verb == "PASSIGN" then
+                local list: { [number]: BlessingKey } = {}
+                for i, b in ipairs(msg.classes or {}) do
+                    local key = data.blessingOfId(b)
+                    if key then
+                        list[i] = key
+                    end
+                end
+                changed = s:SetClasses(paladin, list)
+            elseif verb == "MASSIGN" then
+                changed = s:SetEvery(paladin, data.blessingOfId(msg.blessing))
+            else
+                changed = s:SetAura(paladin, msg.aura or 0)
+            end
+        elseif verb == "NASSIGN" then
+            for _, e in ipairs(msg.entries or {}) do
+                if self:May(sender, e.paladin) then
+                    self:Before(sender, e.paladin)
+                    if s:SetException(e.paladin, e.target, e.class, data.blessingOfId(e.blessing)) then
+                        changed = true
+                    end
+                end
+            end
+        elseif verb == "CLEAR" then
+            local skip = msg.skip == true
+            if self:Leads(sender) then
+                for _, p in ipairs(s:List()) do
+                    self:Before(sender, p.name)
+                end
+                changed = s:ClearAll(skip)
+            elseif s:Get(sender) then
+                self:Before(sender, sender)
+                changed = s:Clear(sender, skip)
+            end
+        elseif verb == "PPLEADER" then
+            if roster.senderLeads(sender) and SuuUI.Comm.Membership(sender) == "lead" then
+                s.named = {}
+                s.named[assert(msg.name)] = true
+            end
+        end
+        if changed then
+            m:Changed("assign")
+        end
+    end
+
+    -- What waited for the end of combat: applied, then sent.
+    function Flush()
+        local waiting = self.incoming
+        self.incoming = {}
+        for _, w in ipairs(waiting) do
+            self:Receive(w.text, w.sender, w.channel, w.own)
+        end
+        local out = self.outbox
+        self.outbox = {}
+        for _, o in ipairs(out) do
+            self:Send(o.text, o.channel, o.target)
+        end
+    end
+
+    ----------------------------------------------------------------------------
+    -- Sending
+    ----------------------------------------------------------------------------
+
+    -- Whether SuuUI sends now at all: not quiet, in a group.
+    function Speaks(): boolean
+        local m = self.m
+        return not m.quiet and m.roster.group ~= "solo" and SuuUI.Comm.GroupChannel() ~= nil
+    end
+
+    -- A text to the group (or `target` by `channel`); kept for later when
+    -- the game refuses it now (combat, the chat lockdown).
+    function Send(text: string, channel: string?, target: string?)
+        local m = self.m
+        if not self:Speaks() then
+            return
+        end
+        local ch = channel or SuuUI.Comm.GroupChannel()
+        local ok, why = m:SendPrefixMessage(wire.PREFIX, text, ch, target)
+        if ok then
+            if ch ~= "WHISPER" then
+                local e = self.echoes[text]
+                if e and m:Now() - e.at < ECHO_SECONDS then
+                    e.n += 1
+                    e.at = m:Now()
+                else
+                    self.echoes[text] = { n = 1, at = m:Now() }
+                end
+            end
+        elseif why == "lockdown" and #self.outbox < MAX_WAITING then
+            self.outbox[#self.outbox + 1] = { text = text, channel = channel, target = target }
+        end
+    end
+
+    function SendHello(channel: string?, target: string?)
+        if not self:Speaks() then
+            return
+        end
+        self.m:SendAddonMessage(HELLO, "1", channel or SuuUI.Comm.GroupChannel(), target)
+    end
+
+    -- Everyone's state asked for, and yours told (at most every 5 seconds).
+    function Ask()
+        local m = self.m
+        if not self:Speaks() or m:Now() - self.askedAt < ASK_EVERY then
+            return
+        end
+        self.askedAt = m:Now()
+        self:Send(wire.req())
+        self:SendState()
+    end
+
+    -- An answer to REQ: by whisper to whoever asked, in an instance raid on
+    -- the group's channel.
+    function Reply(sender: string, _channel: string)
+        local m = self.m
+        if m:Now() - self.repliedAt < REPLY_EVERY then
+            return
+        end
+        self.repliedAt = m:Now()
+        local _, kind = IsInInstance()
+        if kind == "raid" and m.roster.group == "raid" then
+            self:SendState()
+        else
+            self:SendState("WHISPER", sender)
+        end
+    end
+
+    -- Your own state: ranks and Greater per class, aura, Symbols, Free
+    -- assignment, your exceptions; and the hello. (A leader who isn't a
+    -- paladin has none: only the hello.)
+    function SendState(channel: string?, target: string?)
+        local m = self.m
+        self:SendHello(channel, target)
+        local me = m:Me()
+        local mine = me and m.store:Get(me)
+        if not mine or not m.roster.paladin then
+            return
+        end
+        local classes: number[] = {}
+        for i = 1, #data.CLASSES do
+            local key = mine.classes[i]
+            classes[i] = key and data.BLESSINGS[key].id or 0
+        end
+        self:Send(wire.selfState(roster.blessingRanks(), classes), channel, target)
+        self:Send(wire.auraState(roster.auraRanks(), mine.aura), channel, target)
+        self:Send(wire.symCount(roster.symbols() or 0), channel, target)
+        self:Send(wire.freeAssign(m:Get("freeAssign") == true), channel, target)
+        local entries: wire.Exception[] = {}
+        for targetName, e in pairs(mine.exceptions) do
+            entries[#entries + 1] = { paladin = mine.name, class = e.class, target = targetName, blessing = data.BLESSINGS[e.blessing].id }
+        end
+        table.sort(entries, function(a: wire.Exception, b: wire.Exception): boolean
+            return a.target < b.target
+        end)
+        for _, text in ipairs(wire.nassign(entries)) do
+            self:Send(text, channel, target)
+        end
+    end
+
+    function SendClass(paladin: string, class: number, key: BlessingKey?)
+        self:Send(wire.assign(paladin, class, key and data.BLESSINGS[key].id or 0))
+    end
+
+    -- A paladin's nine at once, and their exceptions (Auto-assign): the
+    -- exceptions gone sent as cleared.
+    function SendAll(paladin: string, goneExceptions: { [string]: number })
+        local m = self.m
+        local p = m.store:Get(paladin)
+        if not p then
+            return
+        end
+        local classes: number[] = {}
+        for i = 1, #data.CLASSES do
+            local key = p.classes[i]
+            classes[i] = key and data.BLESSINGS[key].id or 0
+        end
+        self:Send(wire.passign(paladin, classes))
+        local entries: wire.Exception[] = {}
+        for target, class in pairs(goneExceptions) do
+            entries[#entries + 1] = { paladin = paladin, class = class, target = target, blessing = 0 }
+        end
+        for target, e in pairs(p.exceptions) do
+            entries[#entries + 1] = { paladin = paladin, class = e.class, target = target, blessing = data.BLESSINGS[e.blessing].id }
+        end
+        for _, text in ipairs(wire.nassign(entries)) do
+            self:Send(text)
+        end
+        self:Send(wire.aassign(paladin, p.aura))
+    end
+
+    function SendException(paladin: string, target: string, class: number, key: BlessingKey?)
+        local entry: wire.Exception = { paladin = paladin, class = class, target = target, blessing = key and data.BLESSINGS[key].id or 0 }
+        for _, text in ipairs(wire.nassign({ entry })) do
+            self:Send(text)
+        end
+    end
+
+    function SendAura(paladin: string, aura: number)
+        self:Send(wire.aassign(paladin, aura))
+    end
+
+    function SendClear()
+        self:Send(wire.clear(false))
+    end
+
+    function SendFree(on: boolean)
+        self:Send(wire.freeAssign(on))
+    end
+
+    -- Your Symbols of Kings when their number changed.
+    function SendSymbols(n: number)
+        if n == self.symbolsSent then
+            return
+        end
+        self.symbolsSent = n
+        self:Send(wire.symCount(n))
+    end
+end

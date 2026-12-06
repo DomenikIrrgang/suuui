@@ -1,0 +1,114 @@
+-- Units/Blessings/KeyField.wowlua
+-- A key binding's field in the settings (design board "Settings ·
+-- Blessing assignments": the window's Key and the Auto buff key): a
+-- 160px button with the key ("Shift-B", "Not bound"); a click waits for a
+-- key ("Press a key…"): the key pressed (with Shift, Ctrl, Alt) binds it,
+-- Escape leaves it as it was, Backspace or Delete unbinds. Out of combat
+-- only (the game's bindings can't change in a fight). The row's onChange
+-- writes it (Blessings/Keys.bind through the row's set).
+
+import SuuUI from "/Core/API"
+import type SuuButton from "/Core/API"
+
+local UI = SuuUI.UI
+
+export const WIDTH = 160
+
+-- The game's key name as shown: "SHIFT-B" → "Shift-B".
+export function label(key: string?): string
+    if not key or key == "" then
+        return "Not bound"
+    end
+    local out = key:gsub("SHIFT%-", "Shift-"):gsub("CTRL%-", "Ctrl-"):gsub("ALT%-", "Alt-"):gsub("META%-", "Meta-")
+    return out
+end
+
+-- The binding a key press makes, with its modifiers ("SHIFT-F"); nil for a
+-- modifier alone.
+export function chord(key: string, shift: boolean, ctrl: boolean, alt: boolean): string?
+    if key == "LSHIFT" or key == "RSHIFT" or key == "LCTRL" or key == "RCTRL" or key == "LALT" or key == "RALT" then
+        return nil
+    end
+    local out = key
+    if shift then
+        out = "SHIFT-" .. out
+    end
+    if ctrl then
+        out = "CTRL-" .. out
+    end
+    if alt then
+        out = "ALT-" .. out
+    end
+    return out
+end
+
+export class KeyField extends Frame
+    readonly button: SuuButton
+    value: string? = nil
+    listening: boolean = false
+    onChange: (value: unknown) -> ()
+
+    constructor(parent: Frame, onChange: (value: unknown) -> ())
+        super(nil, parent)
+        self.onChange = onChange
+        self:SetSize(WIDTH, 30)
+        self.button = UI.Button(self, {
+            text = label(nil),
+            width = WIDTH,
+            onClick = function()
+                self:Listen(not self.listening)
+            end,
+            tooltip = function(): { title: string, description: string }
+                return {
+                    title = "Key",
+                    description = "Click, then press the key. Escape leaves it as it is; Backspace unbinds.",
+                }
+            end,
+        })
+        self.button:SetPoint("LEFT")
+        self.button:SetScript("OnKeyDown", function(_, key: string)
+            self:Pressed(key)
+        end)
+        self.button:SetScript("OnHide", function()
+            self:Listen(false)
+        end)
+    end
+
+    function Listen(on: boolean)
+        if on and InCombatLockdown() then
+            return
+        end
+        self.listening = on
+        self.button:EnableKeyboard(on)
+        self.button:SetLabel(on and "Press a key\226\128\166" or label(self.value))
+    end
+
+    function Pressed(key: string)
+        if not self.listening then
+            return
+        end
+        if key == "ESCAPE" then
+            self:Listen(false)
+            return
+        end
+        if key == "BACKSPACE" or key == "DELETE" then
+            self:Listen(false)
+            self.onChange("")
+            return
+        end
+        local c = chord(key, IsShiftKeyDown(), IsControlKeyDown(), IsAltKeyDown())
+        if not c then
+            return
+        end
+        self:Listen(false)
+        self.onChange(c)
+    end
+
+    -- The setting shown (the row: a key, or "" / nil for none).
+    function SetValue(v: unknown)
+        self.value = type(v) == "string" and v ~= "" and v or nil
+        if not self.listening then
+            self.button:SetLabel(label(self.value))
+        end
+    end
+end

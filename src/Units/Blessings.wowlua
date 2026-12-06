@@ -1,0 +1,590 @@
+-- Units/Blessings.wowlua
+-- Blessing assignments (asked 2026-12-06; design page "Blessing
+-- assignments", window option C "By player", bar option B "Icons"): who
+-- gives which blessing and aura, for paladins and for the leader and
+-- assistants of any class. Active alone, in a party and in a raid. On
+-- Forever exactly Wisdom, Might and Kings, each with its Greater Blessing
+-- (it needs a Symbol of Kings and reaches everyone of the class within
+-- about 80 yards of the player it is cast on, from 30 yards); blessings
+-- last 60 minutes, the Greater too; one aura per paladin reaches the whole
+-- raid. Your own seal, Righteous Fury and aura reminders stay in the
+-- Cooldown Manager.
+--
+-- Shared both ways with paladins on SuuUI and on another blessing addon
+-- (Blessings/Sync over the protocol of Blessings/Wire). When another
+-- blessing addon runs on this character SuuUI stays quiet: it listens and
+-- shows, read only, sends nothing, and its bar and notes are off.
+--
+-- The entry file: the module, its state, its lifecycle; the parts in
+-- Units/Blessings/:
+--   Data      what there is to give, the protocol's numbers
+--   Wire      the protocol, read and written
+--   Store     who gives what, who may change it, in words
+--   Auto      auto-assign by the design's rule
+--   Roster    the group as read out of combat; your ranks and Symbols
+--   Sync      the addon messages, quiet mode, waiting out combat
+--   Need      who needs your blessings now; Auto buff's next cast
+--   Window    the window (C: by player, class rows collapsible)
+--   Bar       the bar (B: icons), secure buttons prepared out of combat
+--   Markers   "missing your blessing" on party and raid frames
+--   Notify    the note when someone else changes what you give
+--   Settings  Settings › Frames › Blessing assignments
+--   Keys      the key bindings and /suu blessings
+--
+-- Assignments change only out of combat (yours by your own clicks, others'
+-- by their messages, which wait for the end of a fight). The service
+-- (SuuUI.Services.BLESSINGS) opens the window for the micro menu.
+
+import SuuUI, Module from "/Core/API"
+import type Position from "/Core/API"
+import type BlessingKey from "./Blessings/Data"
+import Store from "./Blessings/Store"
+import * as store from "./Blessings/Store"
+import type Paladin from "./Blessings/Store"
+import * as auto from "./Blessings/Auto"
+import * as roster from "./Blessings/Roster"
+import type Roster, Player from "./Blessings/Roster"
+import Sync from "./Blessings/Sync"
+import type ChangeNote from "./Blessings/Sync"
+import * as need from "./Blessings/Need"
+import type NeedState from "./Blessings/Need"
+import BlessingWindow from "./Blessings/Window"
+import BlessingBar from "./Blessings/Bar"
+import * as markers from "./Blessings/Markers"
+import * as notify from "./Blessings/Notify"
+import * as settingsPart from "./Blessings/Settings"
+import * as keys from "./Blessings/Keys"
+
+local BLESSINGS = SuuUI.Services.BLESSINGS
+
+export const DEFAULTS = {
+    -- the window's micro menu button
+    microButton = true,
+    -- any paladin may change your blessings and aura
+    freeAssign = false,
+    -- the bar: "always", "group" (in a group), "off"
+    barShow = "always",
+    -- a blessing with less left counts as missing (minutes)
+    missingUnder = 5,
+    -- frame markers: on, their look, where, how big
+    markers = true,
+    markerLook = "icon",
+    markerPoint = "CENTER",
+    markerSize = 14,
+    -- a note when someone else changes what you give
+    notify = true,
+    -- the bar's place (edit mode)
+    position = { point = "BOTTOM", x = 0, y = 300 } :: Position,
+}
+
+local EMPTY_ROSTER: Roster = {
+    me = nil,
+    paladin = false,
+    players = {},
+    byName = {},
+    group = "solo",
+    instanceGroup = false,
+    leads = true,
+}
+
+export class BlessingsModule extends Module<typeof(DEFAULTS)>
+    store: Store = Store.new()
+    roster: Roster = EMPTY_ROSTER
+    -- another blessing addon runs on this character: listen, show, send nothing
+    quiet: boolean = false
+    -- between PLAYER_REGEN_DISABLED and _ENABLED
+    fighting: boolean = false
+    sync: Sync
+    window: BlessingWindow? = nil
+    bar: BlessingBar? = nil
+    -- what was read of your blessings on the group (out of combat)
+    needState: NeedState? = nil
+    -- SUUUI_BLESSINGS_CHANGED waiting to be told, by what
+    pendingChanges: { [string]: boolean } = {}
+    -- the classes' rows open in the window (a view: never shared)
+    openRows: { [number]: boolean } = {}
+    -- a roster read waits for the end of combat
+    rosterAfterFight: boolean = false
+    -- your blessings read again on the next frame
+    needQueued: boolean = false
+
+    constructor()
+        super({
+            id = "blessings",
+            name = "Blessing assignments",
+            description = "Who gives which blessing and aura: a window for paladins and the raid's leaders, a bar of class buttons with Auto buff, markers on group frames. Shared with paladins using SuuUI or another blessing addon.",
+            api = "0.51",
+            defaults = DEFAULTS,
+        })
+        self.sync = Sync.new(self)
+    end
+
+    ----------------------------------------------------------------------------
+    -- State
+    ----------------------------------------------------------------------------
+
+    function Now(): number
+        return GetTime()
+    end
+
+    function Me(): string?
+        return self.roster.me
+    end
+
+    function IsPaladin(): boolean
+        return self.roster.paladin
+    end
+
+    function Fighting(): boolean
+        return self.fighting or InCombatLockdown()
+    end
+
+    -- Whether this character may see the window's controls at all: a
+    -- paladin, or leading.
+    function Available(): boolean
+        return self:IsEnabled() and (self.roster.paladin or (self.roster.group ~= "solo" and self.roster.leads))
+    end
+
+    -- SUUUI_BLESSINGS_CHANGED(what), once a frame for any number of changes.
+    function Changed(what: string)
+        if self.pendingChanges[what] then
+            return
+        end
+        self.pendingChanges[what] = true
+        self:After(0, function()
+            self.pendingChanges[what] = nil
+            self:Emit("SUUUI_BLESSINGS_CHANGED", what)
+        end)
+    end
+
+    function SetQuiet(on: boolean)
+        if self.quiet == on then
+            return
+        end
+        self.quiet = on
+        self:Changed("state")
+        local bar = self.bar
+        if bar then
+            bar:Apply()
+        end
+    end
+
+    -- The classes in the group (indices, the protocol's order).
+    function PresentClasses(): number[]
+        local list: auto.AutoPlayer[] = {}
+        for _, p in ipairs(self.roster.players) do
+            list[#list + 1] = { name = p.name, class = p.class, role = p.role }
+        end
+        return auto.presentClasses(list)
+    end
+
+    function Players(): Player[]
+        return self.roster.players
+    end
+
+    function Paladins(): Paladin[]
+        return self.store:List()
+    end
+
+    -- The group read again (out of combat): its paladins in the store, you
+    -- among them; the others gone. New paladins asked for their state.
+    function ReadRoster()
+        if self:Fighting() then
+            self.rosterAfterFight = true
+            return
+        end
+        local before = self.roster
+        local r = roster.read()
+        self.roster = r
+        local keep: { [string]: boolean } = {}
+        local fresh = false
+        for _, p in ipairs(r.players) do
+            if p.class == "PALADIN" then
+                keep[p.name] = true
+                if not self.store:Get(p.name) then
+                    fresh = true
+                end
+                local pal = self.store:Ensure(p.name, p.you)
+                if p.you then
+                    pal.free = self:Get("freeAssign") == true
+                    pal.symbols = roster.symbols()
+                end
+            end
+        end
+        self.store:Keep(keep)
+        -- (you, renamed from nothing: a paladin whose name wasn't read yet)
+        for name, p in pairs(self.store.paladins) do
+            if p.you and not keep[name] then
+                self.store:Remove(name)
+            end
+        end
+        if before.group ~= r.group or before.leads ~= r.leads or before.paladin ~= r.paladin then
+            self:Changed("access")
+        end
+        self:Changed("roster")
+        if fresh or (before.group == "solo" and r.group ~= "solo") then
+            self.sync:Ask()
+        end
+        self:ReadNeed()
+    end
+
+    -- Your blessings on the group read again (out of combat).
+    function ReadNeed()
+        if self:Fighting() then
+            return
+        end
+        local me = self:Me()
+        if not me or not self.roster.paladin then
+            self.needState = nil
+        else
+            self.needState = need.compute(
+                self.store,
+                me,
+                self.roster.players,
+                self:Get("missingUnder"),
+                roster.symbols() or 0,
+                need.gameReader(roster.knows)
+            )
+        end
+        self:Changed("auras")
+    end
+
+    ----------------------------------------------------------------------------
+    -- Who may change what
+    ----------------------------------------------------------------------------
+
+    -- Nothing changes now, and why: a fight, or quiet.
+    function Locked(): (boolean, string?)
+        if self:Fighting() then
+            return true, "Not in combat"
+        end
+        if self.quiet then
+            return true, "Another blessing addon does this on this character"
+        end
+        return false, nil
+    end
+
+    -- Whether you may change `paladin`'s assignments now, and why not.
+    function CanEdit(paladin: string): (boolean, string?)
+        local locked, why = self:Locked()
+        if locked then
+            return false, why
+        end
+        local me = self:Me()
+        if not me then
+            return false, "Your name isn't known yet"
+        end
+        if store.mayChange(me, self.roster.leads, self.store:Get(paladin)) then
+            return true, nil
+        end
+        return false, ("Free assignment is off: only %s, the leader or an assistant can change this."):format(paladin)
+    end
+
+    function CanAutoAssign(): (boolean, string?)
+        local locked, why = self:Locked()
+        if locked then
+            return false, why
+        end
+        if not self.roster.leads then
+            return false, "Only the leader or an assistant can auto-assign everyone"
+        end
+        if self.store:Count() == 0 then
+            return false, "No paladin in the group"
+        end
+        return true, nil
+    end
+
+    ----------------------------------------------------------------------------
+    -- Changes (out of combat, with the rights; sent to the group)
+    ----------------------------------------------------------------------------
+
+    function SetClass(paladin: string, class: number, key: BlessingKey?): boolean
+        if not self:CanEdit(paladin) then
+            return false
+        end
+        if not self.store:SetClass(paladin, class, key) then
+            return false
+        end
+        self.sync:SendClass(paladin, class, key)
+        self:Edited()
+        return true
+    end
+
+    function SetException(paladin: string, target: string, class: number, key: BlessingKey?): boolean
+        if not self:CanEdit(paladin) then
+            return false
+        end
+        if not self.store:SetException(paladin, target, class, key) then
+            return false
+        end
+        self.sync:SendException(paladin, target, class, key)
+        self:Edited()
+        return true
+    end
+
+    function SetAura(paladin: string, aura: number): boolean
+        if not self:CanEdit(paladin) then
+            return false
+        end
+        if not self.store:SetAura(paladin, aura) then
+            return false
+        end
+        self.sync:SendAura(paladin, aura)
+        self:Edited()
+        return true
+    end
+
+    -- Every paladin's blessings and aura by the design's rule (the leader
+    -- or an assistant).
+    function AutoAssign(): boolean
+        if not self:CanAutoAssign() then
+            return false
+        end
+        local pals: auto.AutoPaladin[] = {}
+        for _, p in ipairs(self.store:List()) do
+            pals[#pals + 1] = { name = p.name, symbols = p.symbols }
+        end
+        local players: auto.AutoPlayer[] = {}
+        for _, p in ipairs(self.roster.players) do
+            players[#players + 1] = { name = p.name, class = p.class, role = p.role }
+        end
+        for name, a in pairs(auto.assign(pals, players)) do
+            local p = self.store:Get(name)
+            if p then
+                local gone: { [string]: number } = {}
+                for target, e in pairs(p.exceptions) do
+                    if not a.exceptions[target] then
+                        gone[target] = e.class
+                    end
+                end
+                self.store:SetClasses(name, a.classes)
+                self.store:SetExceptions(name, a.exceptions)
+                self.store:SetAura(name, a.aura)
+                self.sync:SendAll(name, gone)
+            end
+        end
+        self:Edited()
+        return true
+    end
+
+    -- Everyone's (leading) or your own blessings and aura cleared.
+    function ClearAssignments(): boolean
+        local locked = self:Locked()
+        local me = self:Me()
+        if locked or not me then
+            return false
+        end
+        if self.roster.leads then
+            self.store:ClearAll(false)
+        else
+            self.store:Clear(me, false)
+        end
+        self.sync:SendClear()
+        self:Edited()
+        return true
+    end
+
+    function Edited()
+        self:Changed("assign")
+        self:ReadNeed()
+    end
+
+    -- Someone else changed what you give (Blessings/Sync): a note.
+    function NoteChange(note: ChangeNote)
+        if self:Get("notify") and not self.quiet then
+            notify.change(self, note)
+        end
+    end
+
+    ----------------------------------------------------------------------------
+    -- The window and the bar
+    ----------------------------------------------------------------------------
+
+    function Window(): BlessingWindow
+        local w = self.window
+        if not w then
+            w = BlessingWindow.new(self)
+            self.window = w
+        end
+        return w
+    end
+
+    function Shown(): boolean
+        local w = self.window
+        return w ~= nil and w.frame:IsShown()
+    end
+
+    function Open()
+        if not self:IsEnabled() then
+            return
+        end
+        self:Window():Open()
+        self.sync:Ask()
+    end
+
+    function Toggle()
+        if self:Shown() then
+            self:Window().frame:Hide()
+            return
+        end
+        self:Open()
+    end
+
+    ----------------------------------------------------------------------------
+    -- On and off
+    ----------------------------------------------------------------------------
+
+    override function OnEnable()
+        self:RegisterSettings(settingsPart.section(self))
+        settingsPart.enable(self)
+        self.fighting = InCombatLockdown()
+        self:ReadRoster()
+        for _, e in ipairs({ "GROUP_ROSTER_UPDATE", "PARTY_LEADER_CHANGED", "PLAYER_ROLES_ASSIGNED", "PLAYER_ENTERING_WORLD" }) do
+            self:OnGameEvent(e, function()
+                self:ReadRoster()
+            end)
+        end
+        self:On("SUUUI_ROLE_CHANGED", function()
+            self:ReadRoster()
+        end)
+        self:OnGameEvent("PLAYER_REGEN_DISABLED", function()
+            self.fighting = true
+            self:Changed("state")
+            local bar = self.bar
+            if bar then
+                bar:Combat(true)
+            end
+        end)
+        self:OnGameEvent("PLAYER_REGEN_ENABLED", function()
+            self.fighting = false
+            self.sync:Flush()
+            if self.rosterAfterFight then
+                self.rosterAfterFight = false
+                self:ReadRoster()
+            else
+                self:ReadNeed()
+            end
+            self:Changed("state")
+            local bar = self.bar
+            if bar then
+                bar:Combat(false)
+            end
+        end)
+        -- your blessings landing or running out (out of combat)
+        self:OnGameEvent("UNIT_AURA", function(_, unit)
+            if not self:Fighting() and self.roster.paladin and type(unit) == "string" and
+                (unit == "player" or unit:find("^party%d") or unit:find("^raid%d")) then
+                self:NeedSoon()
+            end
+        end)
+        self:OnGameEvent("SPELLS_CHANGED", function()
+            self:NeedSoon()
+        end)
+        self:OnGameEvent("BAG_UPDATE_DELAYED", function()
+            local n = roster.symbols()
+            local me = self:Me()
+            local mine = me and self.store:Get(me)
+            if mine and n ~= mine.symbols then
+                mine.symbols = n
+                self.sync:SendSymbols(n or 0)
+                self:NeedSoon()
+            end
+        end)
+        -- the times left: once a few seconds while out of combat
+        self:Every(5, function()
+            if not self:Fighting() and self.roster.paladin then
+                self:ReadNeed()
+            end
+        end)
+        self:Watch("freeAssign", function(v)
+            local me = self:Me()
+            local mine = me and self.store:Get(me)
+            if mine then
+                mine.free = v == true
+            end
+            self.sync:SendFree(v == true)
+        end)
+        self:Watch("missingUnder", function()
+            self:ReadNeed()
+        end)
+        self:WatchAll({ "microButton" }, function()
+            self:Changed("access")
+        end)
+        self:ProvideService(BLESSINGS, {
+            Toggle = function()
+                self:Toggle()
+            end,
+            Open = function()
+                self:Open()
+            end,
+            IsShown = function(): boolean
+                return self:Shown()
+            end,
+            Available = function(): boolean
+                return self:Available() and self:Get("microButton") == true
+            end,
+        })
+        -- the window and the bar follow what changed
+        self:On("SUUUI_BLESSINGS_CHANGED", function(_, what)
+            local w = self.window
+            if w then
+                w:Changed(what)
+            end
+            local bar = self.bar
+            if bar then
+                bar:Changed(what)
+            end
+            markers.changed(self, what)
+        end)
+        self:On("SUUUI_THEME_CHANGED", function()
+            local w = self.window
+            if w then
+                w:Changed("theme")
+            end
+            local bar = self.bar
+            if bar then
+                bar:Changed("theme")
+            end
+        end)
+        keys.enable(self)
+        markers.enable(self)
+        local bar = self.bar or BlessingBar.new(self)
+        self.bar = bar
+        bar:Enable()
+        -- (a second on: another blessing addon's prefix registered by then)
+        self:After(1, function()
+            self.sync:Start()
+        end)
+        self:Changed("access")
+    end
+
+    -- Your blessings read again on the next frame (many auras at once).
+    function NeedSoon()
+        if self.needQueued then
+            return
+        end
+        self.needQueued = true
+        self:After(0, function()
+            self.needQueued = false
+            self:ReadNeed()
+        end)
+    end
+
+    override function OnDisable()
+        self.sync:Stop()
+        self.pendingChanges = {}
+        self.needQueued = false
+        markers.disable(self)
+        local bar = self.bar
+        if bar then
+            bar:Disable()
+        end
+        local w = self.window
+        if w then
+            w.frame:Hide()
+        end
+        self:Emit("SUUUI_BLESSINGS_CHANGED", "access")
+    end
+end
+
+export local M = SuuUI.AddModule(BlessingsModule.new())
