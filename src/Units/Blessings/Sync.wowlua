@@ -15,7 +15,13 @@
 -- leader; nobody in an instance group), from someone the leader named
 -- (PPLEADER), or from anyone while X's Free assignment is on (X's own, as
 -- X told it: FREEASSIGN). CLEAR from someone leading clears everyone's,
--- from anyone else only their own.
+-- from anyone else their own and those of paladins whose Free assignment
+-- is on (the other addon's paladins clear their own on it). SuuUI's own
+-- "Clear mine" goes out as your cleared assignments instead (SendMine),
+-- so it clears nobody else's there.
+--
+-- Someone leading tells it with their state (PPLEADER, their own name),
+-- as the other addon does: its members then leave auto-assign to them.
 --
 -- In combat nothing changes: what arrives waits for the end of combat (the
 -- bar keeps casting what was set before the pull), and nothing is sent
@@ -175,9 +181,9 @@ export class Sync
             end
             return
         end
-        local msg = wire.decode(text)
-        if msg then
-            self:Apply(msg, self:NameOf(sender), channel)
+        local name = self:NameOf(sender)
+        for _, msg in ipairs(wire.decodeAll(text)) do
+            self:Apply(msg, name, channel)
         end
     end
 
@@ -359,9 +365,15 @@ export class Sync
                     self:Before(sender, p.name)
                 end
                 changed = s:ClearAll(skip)
-            elseif s:Get(sender) then
-                self:Before(sender, sender)
-                changed = s:Clear(sender, skip)
+            else
+                for _, p in ipairs(s:List()) do
+                    if self:May(sender, p.name) then
+                        self:Before(sender, p.name)
+                        if s:Clear(p.name, skip) then
+                            changed = true
+                        end
+                    end
+                end
             end
         elseif verb == "PPLEADER" then
             if roster.senderLeads(sender) and SuuUI.Comm.Membership(sender) == "lead" then
@@ -463,12 +475,15 @@ export class Sync
     end
 
     -- Your own state: ranks and Greater per class, aura, Symbols, Free
-    -- assignment, your exceptions; and the hello. (A leader who isn't a
-    -- paladin has none: only the hello.)
+    -- assignment, your exceptions; and the hello, and PPLEADER while you
+    -- lead. (A leader who isn't a paladin has none: only those two.)
     function SendState(channel: string?, target: string?)
         local m = self.m
         self:SendHello(channel, target)
         local me = m:Me()
+        if me and m.roster.leads then
+            self:Send(wire.ppleader(me), channel, target)
+        end
         local mine = me and m.store:Get(me)
         if not mine or not m.roster.paladin then
             return
@@ -538,6 +553,16 @@ export class Sync
 
     function SendClear()
         self:Send(wire.clear(false))
+    end
+
+    -- Your assignments after "Clear mine": a member's CLEAR would make the
+    -- other addon's paladins with Free assignment clear their own and leave
+    -- yours, so your nine, the exceptions gone and your aura go instead.
+    function SendMine(goneExceptions: { [string]: number })
+        local me = self.m:Me()
+        if me then
+            self:SendAll(me, goneExceptions)
+        end
     end
 
     function SendFree(on: boolean)

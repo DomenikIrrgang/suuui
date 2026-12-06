@@ -27,14 +27,21 @@
 --                               spaces (only here)
 --   AASSIGN <paladin> <a>       a paladin's aura
 --   CLEAR / CLEAR SKIP          clear (SKIP: the auras stay)
---   PPLEADER <name>             the leader names someone who may assign
---   FREEASSIGN YES|NO           the sender's Free assignment
+--   PPLEADER <name>             someone leading (the leader, in a raid an
+--                               assistant too) names themselves: a leader
+--                               on a blessing addon is there (SuuUI reads
+--                               it as the leader naming who may assign)
+--   FREEASSIGN YES / NO         the sender's Free assignment
 --   SYMCOUNT <n>                the sender's Symbols of Kings
---   COOLDOWNS:…                 two of the sender's cooldowns (SuuUI
---                               ignores them and sends none: their format
---                               is not certain, and a reader that can't
---                               read SuuUI's would break)
+--   COOLDOWNS:<d>:<r>:<d>:<r>   two of the sender's cooldowns, duration
+--                               and time left ("n": none; SuuUI ignores
+--                               them and sends none)
 -- Talents are always 0 on Forever.
+--
+-- The other addon sends the last three as one text, " | " between them
+-- ("FREEASSIGN YES | SYMCOUNT 3 | COOLDOWNS:n:n:n:n"), and its reader
+-- finds each anywhere in a text; decodeAll reads such a text as its parts
+-- (SuuUI sends them one by one, which that reader takes too).
 
 export const PREFIX = "PLPWR"
 export const MAX_BYTES = 255
@@ -151,7 +158,7 @@ export function decode(text: string): Message?
     if text == "CLEAR SKIP" then
         return { verb = "CLEAR", skip = true }
     end
-    if text:match("^COOLDOWNS") then
+    if text == "COOLDOWNS" or text:match("^COOLDOWNS:[%w%.:%-%+]*$") then
         return { verb = "COOLDOWNS" }
     end
     local verb, rest = text:match("^(%u+) (.+)$")
@@ -242,6 +249,39 @@ export function decode(text: string): Message?
     return nil
 end
 
+-- What a text joined by "|" may carry: the sender's own state.
+local JOINED: { [string]: boolean } = { FREEASSIGN = true, SYMCOUNT = true, COOLDOWNS = true }
+
+-- Every message in one text: one, as decode reads it, or the parts of a
+-- text joined by "|" (spaces around it optional). A joined text carries
+-- only the sender's Free assignment, Symbols and cooldowns: a part that is
+-- anything else, or malformed, is left out and the rest still read. ("|"
+-- is in no other message: names refuse it.)
+export function decodeAll(text: string): Message[]
+    local out: Message[] = {}
+    if #text > MAX_BYTES then
+        return out
+    end
+    if not text:find("|", 1, true) then
+        local one = decode(text)
+        if one then
+            out[1] = one
+        end
+        return out
+    end
+    for part in (text .. "|"):gmatch("([^|]*)|") do
+        local trimmed = part:match("^%s*(.-)%s*$") or ""
+        local m: Message? = nil
+        if trimmed ~= "" then
+            m = decode(trimmed)
+        end
+        if m and JOINED[m.verb] then
+            out[#out + 1] = m
+        end
+    end
+    return out
+end
+
 --------------------------------------------------------------------------------
 -- Writing
 --------------------------------------------------------------------------------
@@ -304,6 +344,11 @@ end
 
 export function freeAssign(on: boolean): string
     return on and "FREEASSIGN YES" or "FREEASSIGN NO"
+end
+
+-- PPLEADER: you lead (sent with your own name, as the other addon does).
+export function ppleader(name: string): string
+    return "PPLEADER " .. name
 end
 
 export function symCount(n: number): string
