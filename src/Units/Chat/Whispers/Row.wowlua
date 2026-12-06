@@ -1,0 +1,196 @@
+-- Units/Chat/Whispers/Row.wowlua
+-- A conversation's row (Units/Chat/Whispers): in the Whispers window's
+-- list and in the chat button's list alike (design: Whisper windows, B).
+-- The mark (a class diamond, a Battle.net friend's people glyph), the name
+-- in class colour (a BattleTag's number in ink-faint), at the right the
+-- time and the unread count (arcane); under it the newest line, or the
+-- line a search found with the match in ink. Unread rows in ink, the open
+-- one on arcane-soft, hover on surface-raised; a cross on hover takes the
+-- conversation off the list (`onRemove`). Also the "Earlier" heading.
+
+import SuuUI from "/Core/API"
+import type Text from "/Core/API"
+import type Conversation, Entry from "./Store"
+import * as store from "./Store"
+
+local UI, T = SuuUI.UI, SuuUI.Tokens
+local S = T.space
+
+export const ROW_H = 40
+export const HEAD_H = 20
+
+-- The time a row shows: "21:24" today, "Yesterday", else the date.
+export function whenText(at: number, now: number): string
+    if at <= 0 then
+        return ""
+    end
+    local today = date("%Y-%m-%d", now)
+    if date("%Y-%m-%d", at) == today then
+        return date("%H:%M", at)
+    end
+    if date("%Y-%m-%d", at) == date("%Y-%m-%d", now - 86400) then
+        return "Yesterday"
+    end
+    return date("%d %b", at)
+end
+
+-- The text with the first match of `q` in ink (the rest keeps its colour).
+export function marked(text: string, q: string?, ink: string): string
+    if not q or q == "" then
+        return text
+    end
+    local i = text:lower():find(q:lower(), 1, true)
+    if not i then
+        return text
+    end
+    return text:sub(1, i - 1) .. "|cff" .. ink .. text:sub(i, i + #q - 1) .. "|r" .. text:sub(i + #q)
+end
+
+export class Row extends Button
+    readonly bg: Texture
+    readonly dia: Texture
+    readonly bn: Texture
+    readonly name: Text
+    readonly tag: Text
+    readonly when: Text
+    readonly countBg: Texture
+    readonly count: Text
+    readonly prev: Text
+    readonly remove: Button
+    conv: Conversation? = nil
+    on: boolean = false
+    hover: boolean = false
+    onPick: ((c: Conversation) -> ())? = nil
+    onRemove: ((c: Conversation) -> ())? = nil
+
+    constructor(parent: Frame)
+        super(nil, parent)
+        self:SetHeight(ROW_H)
+        self:RegisterForClicks("LeftButtonUp")
+        self.bg = UI.Fill(self, "arcane-soft")
+        self.bg:SetAllPoints()
+        self.bg:Hide()
+        self.dia = UI.Diamond(self, 7, "ink-muted", "ARTWORK")
+        self.dia:SetPoint("CENTER", self, "TOPLEFT", S["space-4"] + 6, -13)
+        self.bn = self:CreateTexture(nil, "ARTWORK")
+        self.bn:SetSize(13, 13)
+        self.bn:SetPoint("CENTER", self.dia, "CENTER")
+        UI.Glyph(self.bn, "people")
+        UI.Paint(self.bn, "arcane")
+        self.name = UI.Text(self, "label", "ink")
+        self.name:SetPoint("TOPLEFT", S["space-4"] + 12 + S["space-3"], -5)
+        self.name:SetJustifyH("LEFT")
+        self.name:SetWordWrap(false)
+        self.tag = UI.Text(self, "label", "ink-faint")
+        self.tag:SetPoint("LEFT", self.name, "RIGHT", S["space-2"], 0)
+        self.countBg = UI.Fill(self, "arcane", "ARTWORK")
+        self.countBg:SetSize(14, 14)
+        self.countBg:SetPoint("TOPRIGHT", -S["space-4"], -5)
+        self.count = UI.Text(self, "micro", "on-signal", "OVERLAY")
+        self.count:SetPoint("CENTER", self.countBg, "CENTER", 0, 0)
+        self.when = UI.Text(self, "caption", "ink-muted")
+        self.when:SetPoint("TOPRIGHT", -S["space-4"], -5)
+        self.prev = UI.Text(self, "caption", "ink-muted")
+        self.prev:SetPoint("TOPLEFT", self.name, "BOTTOMLEFT", 0, -1)
+        self.prev:SetPoint("RIGHT", -S["space-4"], 0)
+        self.prev:SetJustifyH("LEFT")
+        self.prev:SetWordWrap(false)
+        self.name:SetPoint("RIGHT", self.when, "LEFT", -S["space-6"], 0)
+        self.remove = UI.CloseButton(self, function()
+            local c = self.conv
+            if c and self.onRemove then
+                self.onRemove(c)
+            end
+        end)
+        self.remove:SetSize(16, 16)
+        self.remove:SetPoint("RIGHT", -2, 0)
+        self.remove:Hide()
+        self.remove:HookScript("OnLeave", function()
+            if not self:IsMouseOver() then
+                self:SetHover(false)
+            end
+        end)
+        self:SetScript("OnEnter", function()
+            self:SetHover(true)
+        end)
+        self:SetScript("OnLeave", function()
+            if not self.remove:IsMouseOver() then
+                self:SetHover(false)
+            end
+        end)
+        self:SetScript("OnClick", function()
+            local c = self.conv
+            if c and self.onPick then
+                self.onPick(c)
+            end
+        end)
+    end
+
+    function SetHover(on: boolean)
+        self.hover = on
+        self.remove:SetShown(on and self.onRemove ~= nil)
+        self:Ground()
+    end
+
+    function Ground()
+        if self.on then
+            self.bg:Show()
+            UI.PaintFill(self.bg, "arcane-soft")
+        elseif self.hover then
+            self.bg:Show()
+            UI.PaintFill(self.bg, "surface-raised")
+        else
+            self.bg:Hide()
+        end
+    end
+
+    -- The conversation: chosen (`on`), the line a search found (`hit`) and
+    -- the words to mark (`q`).
+    function SetConversation(c: Conversation, on: boolean, hit: Entry?, q: string?, now: number)
+        self.conv, self.on = c, on
+        local bnet = c.bnet ~= nil
+        self.bn:SetShown(bnet)
+        self.dia:SetShown(not bnet)
+        local token = c.class and ("class-" .. c.class:lower()) or nil
+        local colored = token ~= nil and UI.IsColor(token)
+        UI.Paint(self.dia, colored and token :: string or "ink-muted")
+        self.name:SetValue(c.name)
+        self.name:SetColor(bnet and "ink" or (colored and token :: string or "ink"))
+        self.tag:SetValue(c.tag or "")
+        local unread = c.unread
+        self.count:SetValue(unread > 0 and tostring(unread) or "")
+        self.countBg:SetShown(unread > 0)
+        self.countBg:SetWidth(math.max(14, (unread > 9 and 20 or 14)))
+        local at = hit and hit.at or c.lastAt
+        self.when:ClearAllPoints()
+        if unread > 0 then
+            self.when:SetPoint("RIGHT", self.countBg, "LEFT", -S["space-3"], 0)
+        else
+            self.when:SetPoint("TOPRIGHT", -S["space-4"], -5)
+        end
+        self.when:SetValue(whenText(at, now))
+        local text = hit and store.previewOf(hit) or store.preview(c)
+        self.prev:SetValue(marked(text, q, T.color.ink.hex))
+        self.prev:SetColor(unread > 0 and "ink" or "ink-muted")
+        self:Ground()
+        self:Show()
+    end
+end
+
+-- The "Earlier" heading over the conversations kept from an earlier
+-- session ("Today" over this session's in the chat button's list).
+export class Heading extends Frame
+    readonly label: Text
+    readonly rule: Frame
+
+    constructor(parent: Frame, label: string)
+        super(nil, parent)
+        self:SetHeight(HEAD_H)
+        self.label = UI.Text(self, "caption", "ink-muted")
+        self.label:SetPoint("LEFT", S["space-4"], -2)
+        self.label:SetValue(label)
+        self.rule = UI.Hairline(self, "gilt-faint")
+        self.rule:SetPoint("LEFT", self.label, "RIGHT", S["space-3"], 0)
+        self.rule:SetPoint("RIGHT", -S["space-4"], -2)
+    end
+end

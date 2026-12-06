@@ -1,0 +1,252 @@
+-- Units/Chat/Whispers: Whisper windows (Settings › Chat › Whisper windows,
+-- off by default). On: no whisper tabs, the Whispers button on the chat,
+-- a new whisper opens the Whispers window (or a note, with Open on a new
+-- whisper off), and the lines still show in the chat. In a fight the window
+-- hides and opens again after it; whispers in it count on the button. A
+-- name's Whisper opens the window (the chat line in a fight); the box sends.
+
+import test, expect, beforeEach, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as secret from "wowlua:secret"
+import internal M from "/Units/Chat"
+import expectNoErrors, captureMenus, choose, aimedChat, clearAim from "../../../helpers"
+import ready, mirror, frameOf, findTab, chatEvent, resetChat from "./ChatHelpers"
+
+local CF1 = ChatFrame1
+
+@beforeEach
+local function start()
+    ready()
+    M.whispers = {}
+end
+
+@afterEach
+local function cleanup()
+    clearAim()
+    resetChat()
+    expectNoErrors()
+end
+
+local function whispers()
+    return M:Whispers()
+end
+
+local function turnOn()
+    M:Set("whisperWindows", true)
+    expect(whispers().on).toBe(true)
+end
+
+-- A whisper from another player the world has (their class by GUID).
+local function otherGuid(): string
+    local other = mock.spawnUnit({ name = "Otherplayer", player = true, class = "MAGE", reaction = "friendly" })
+    mock.player:target(other)
+    local guid = assert(secret.asString(UnitGUID("target")))
+    mock.player:target(nil)
+    return guid
+end
+
+local function whisperFrom(text: string, guid: string?)
+    chatEvent("CHAT_MSG_WHISPER", text, "Otherplayer", guid or "", 5)
+    mock.advanceFrames(1)
+end
+
+local function lastLineText(): string
+    local m = mirror(CF1)
+    return secret.asString(m.lines[#m.lines].text) or ""
+end
+
+@test("off by default: whisper tabs as before; on: no whisper tabs and the button; off again: the tab is back")
+local function onOff()
+    expect(M:Get("whisperWindows")).toBe(false)
+    M:OpenWhisperWindow("Tamsin")
+    mock.advanceTime(0.1)
+    expect(findTab("Tamsin")).never.toBeNil()
+    turnOn()
+    mock.advanceTime(0.1)
+    expect(findTab("Tamsin")).toBeNil()
+    local b = assert(whispers().button)
+    expect(b:IsVisible()).toBe(true)
+    M:Set("whisperWindows", false)
+    mock.advanceTime(0.1)
+    expect(findTab("Tamsin")).never.toBeNil()
+    expect(b:IsShown()).toBe(false)
+end
+
+@test("a new whisper opens the window on it; the line still shows in the chat; its class from the GUID")
+local function opensOnWhisper()
+    turnOn()
+    local guid = otherGuid()
+    whisperFrom("hello there", guid)
+    local w = assert(whispers().window)
+    expect(w:IsShown()).toBe(true)
+    local c = assert(w.selected)
+    expect(c.name).toBe("Otherplayer")
+    expect(c.class).toBe("MAGE")
+    expect(c.entries[#c.entries].text).toBe("hello there")
+    -- read: nothing unread
+    expect(whispers().store:Unread()).toBe(0)
+    -- the chat keeps it (the user's rule)
+    expect(lastLineText():find("hello there", 1, true)).never.toBeNil()
+    -- the window is no protected frame: it may hide in a fight
+    expect((w.frame:IsProtected())).toBe(false)
+end
+
+@test("Open on a new whisper off: a note, the count on the button; opened from the button on the oldest unread")
+local function noteInstead()
+    turnOn()
+    M:Set("whisperAutoOpen", false)
+    local notes: { [string]: unknown }[] = {}
+    mock.stub(SuuUI, "Notify", function(def: { [string]: unknown }): string?
+        notes[#notes + 1] = def
+        return nil
+    end)
+    whisperFrom("are you there?")
+    local w = whispers().window
+    expect(w == nil or not w:IsShown()).toBe(true)
+    expect(#notes).toBe(1)
+    expect(notes[1].title).toBe("Otherplayer")
+    expect(notes[1].body).toBe("are you there?")
+    local b = assert(whispers().button)
+    expect(b.count:GetText()).toBe("1")
+    mock.click(b)
+    expect(b.drop:IsShown()).toBe(true)
+    mock.click(b.openAll)
+    local opened = assert(whispers().window)
+    expect(opened:IsShown()).toBe(true)
+    expect(assert(opened.selected).name).toBe("Otherplayer")
+    expect(b.count:GetText()).toBe("")
+end
+
+@test("in a fight the window hides and opens again after it; a whisper in it only counts until then")
+local function fight()
+    turnOn()
+    whisperFrom("first")
+    local w = assert(whispers().window)
+    expect(w:IsShown()).toBe(true)
+    mock.player:enterCombat()
+    expect(w:IsShown()).toBe(false)
+    whisperFrom("in the fight")
+    expect(w:IsShown()).toBe(false)
+    -- shown in the chat all the same
+    expect(lastLineText():find("in the fight", 1, true)).never.toBeNil()
+    expect(assert(whispers().button).count:GetText()).toBe("1")
+    mock.player:leaveCombat()
+    expect(w:IsShown()).toBe(true)
+end
+
+@test("closed before a fight: a whisper in it opens the window after; with opening off, a note sums it up")
+local function afterFight()
+    turnOn()
+    local notes: { [string]: unknown }[] = {}
+    mock.stub(SuuUI, "Notify", function(def: { [string]: unknown }): string?
+        notes[#notes + 1] = def
+        return nil
+    end)
+    mock.player:enterCombat()
+    whisperFrom("during")
+    expect(whispers().window == nil or not assert(whispers().window):IsShown()).toBe(true)
+    mock.player:leaveCombat()
+    local w = assert(whispers().window)
+    expect(w:IsShown()).toBe(true)
+    w.frame:Hide()
+    M:Set("whisperAutoOpen", false)
+    mock.player:enterCombat()
+    whisperFrom("again")
+    whisperFrom("and again")
+    mock.player:leaveCombat()
+    expect(w:IsShown()).toBe(false)
+    local last = notes[#notes]
+    expect(last.title).toBe("2 whispers during the fight")
+end
+
+@test("a name's Whisper opens the window on them, the box focused; in a fight it sets the chat line")
+local function nameMenu()
+    turnOn()
+    local menu = captureMenus()
+    mock.script(frameOf(CF1), "OnHyperlinkClick", "player:Tamsin:5", "[Tamsin]", "RightButton")
+    expect(menu["Whisper window"]).toBeNil()
+    choose(menu, "Whisper")
+    local w = assert(whispers().window)
+    expect(w:IsShown()).toBe(true)
+    expect(assert(w.selected).name).toBe("Tamsin")
+    expect(w.box.edit:HasFocus()).toBe(true)
+    w.frame:Hide()
+    mock.player:enterCombat()
+    -- a left click on the name, in a fight: the chat line, as before
+    mock.script(frameOf(CF1), "OnHyperlinkClick", "player:Tamsin:5", "[Tamsin]", "LeftButton")
+    expect(w:IsShown()).toBe(false)
+    expect(aimedChat()).toBe("WHISPER Tamsin")
+end
+
+@test("the box sends from SuuUI's own box: your line in the conversation; a name nobody has: the game's line, offline")
+local function sendFromBox()
+    turnOn()
+    local me = assert(secret.asString(GetUnitName("player", true)))
+    M:Whispers():OpenWith(me)
+    local w = assert(whispers().window)
+    mock.typeText(w.box.edit, "note to self")
+    mock.pressKey("ENTER")
+    mock.advanceFrames(2)
+    local c = assert(w.selected)
+    local outs = 0
+    for _, e in ipairs(c.entries) do
+        if e.dir == "out" and e.text == "note to self" then
+            outs = outs + 1
+        end
+    end
+    expect(outs).toBe(1)
+    expect(w.box.edit:GetText()).toBe("")
+    -- Up brings it back
+    mock.script(w.box.edit, "OnArrowPressed", "UP")
+    expect(w.box.edit:GetText()).toBe("note to self")
+    w.box.edit:SetText("")
+    -- a name the world doesn't have
+    M:Whispers():OpenWith("Nobodyhere")
+    mock.typeText(w.box.edit, "hello?")
+    mock.pressKey("ENTER")
+    mock.advanceFrames(2)
+    local n = assert(whispers().store:Get("nobodyhere"))
+    expect(n.offline).toBe(true)
+    expect(n.entries[#n.entries].dir).toBe("sys")
+    expect(w.box.disabled).toBe(true)
+end
+
+@test("a whisper the game hides (secret text) stays in the chat only; earlier whispers come from kept chat")
+local function secretAndKept()
+    M.whispers = {
+        { who = "tamsin", text = "|Hplayer:Tamsin|h[Tamsin]|h whispers: from last week", at = time() - 7 * 86400, old = true },
+    }
+    turnOn()
+    local t = assert(whispers().store:Get("tamsin"))
+    expect(t.earlier).toBe(true)
+    expect(t.entries[1].old).toBe(true)
+    expect(t.entries[1].text).toBe("from last week")
+    chatEvent("CHAT_MSG_WHISPER", mock.secret("hidden") :: any, "Otherplayer", "", 6)
+    mock.advanceFrames(1)
+    expect(whispers().store:Get("otherplayer")).toBeNil()
+end
+
+@test("the Target button: a secure button over it out of combat, never parented to the window; gone in a fight")
+local function target()
+    turnOn()
+    whisperFrom("target me", otherGuid())
+    local w = assert(whispers().window)
+    local t = assert(w.target)
+    expect(t:IsShown()).toBe(true)
+    expect(t:GetParent()).toBe(UIParent)
+    expect(t:GetAttribute("macrotext1")).toBe("/targetexact Otherplayer")
+    mock.player:enterCombat()
+    expect(t:IsShown()).toBe(false)
+    expect(w:IsShown()).toBe(false)
+end
+
+@test("the settings' preview: the window at real size with a placeholder conversation")
+local function preview()
+    local f = M:Whispers():Preview(UIParent)
+    expect(f:GetWidth()).toBe(640)
+    local pw = assert(whispers().previewWindow)
+    expect(assert(pw.selected).name).toBe("Brannoc")
+    M:Set("whisperTextSize", 15)
+    expect(select(2, pw.log:GetFont())).toBeCloseTo(15)
+    f:Hide()
+end

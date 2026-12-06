@@ -1,0 +1,86 @@
+-- Units/Chat/Whispers/Store: the conversations as data (newest first,
+-- earlier ones last, unread and where it starts, taken off the list), the
+-- search (names first, then words), kept chat's whisper lines read back.
+
+import test, expect, afterEach from "wowlua:test"
+import Store, keyOf, bnetKey, parseKept, preview from "/Units/Chat/Whispers/Store"
+import expectNoErrors from "../../../../helpers"
+
+@afterEach
+local function cleanup()
+    expectNoErrors()
+end
+
+local GET, INFORM = "%s whispers: ", "To %s: "
+
+@test("keys: a name in lower case without a realm; a Battle.net friend by account")
+local function keys()
+    expect(keyOf("Tamsin")).toBe("tamsin")
+    expect(keyOf("Tamsin-Realm")).toBe("tamsin")
+    expect(keyOf("Tamsin Ashford")).toBe("tamsin ashford")
+    expect(bnetKey(42)).toBe("bn:42")
+end
+
+@test("lines in, unread counted from the first; newest first, earlier ones last; read and removed")
+local function conversations()
+    local s = Store.new()
+    s:AddEarlier("otherplayer", "Otherplayer", "in", "long ago", 100)
+    local t, fresh = s:Add("tamsin", "Tamsin", "in", "hi", 1000, true)
+    expect(fresh).toBe(true)
+    s:Add("tamsin", "Tamsin", "out", "hello", 1001)
+    s:Add("tamsin", "Tamsin", "in", "how are you?", 1002, true)
+    expect(t.unread).toBe(2)
+    expect(t.firstUnread).toBe(1)
+    s:Add("player", "Player", "in", "later", 2000, true)
+    local order = s:Ordered()
+    expect(order[1].name).toBe("Player")
+    expect(order[2].name).toBe("Tamsin")
+    expect(order[3].name).toBe("Otherplayer")
+    expect(order[3].earlier).toBe(true)
+    expect(s:Unread()).toBe(3)
+    expect(assert(s:OldestUnread()).name).toBe("Tamsin")
+    s:MarkRead(t)
+    expect(t.unread).toBe(0)
+    expect(t.firstUnread).toBeNil()
+    expect(preview(t)).toBe("how are you?")
+    s:Add("tamsin", "Tamsin", "out", "fine", 1003)
+    expect(preview(t)).toBe("You: fine")
+    -- an earlier line goes before this session's
+    s:AddEarlier("tamsin", "Tamsin", "in", "last week", 50)
+    expect(t.entries[1].text).toBe("last week")
+    expect(t.entries[1].old).toBe(true)
+    s:Remove(t)
+    expect(s:Get("tamsin")).toBeNil()
+    expect(#s:Ordered()).toBe(2)
+end
+
+@test("the search: names first, then the conversations with the words (their newest such line)")
+local function search()
+    local s = Store.new()
+    s:Add("tamsin", "Tamsin", "in", "Deadmines tonight?", 10)
+    s:Add("tamsin", "Tamsin", "out", "sure", 11)
+    s:Add("deadeye", "Deadeye", "in", "hello", 12)
+    s:Add("player", "Player", "in", "nothing", 13)
+    local hits = s:Search("dead")
+    expect(#hits).toBe(2)
+    expect(hits[1].conv.name).toBe("Deadeye")
+    expect(hits[1].entry).toBeNil()
+    expect(hits[2].conv.name).toBe("Tamsin")
+    expect(assert(hits[2].entry).text).toBe("Deadmines tonight?")
+    expect(#s:Search("")).toBe(3)
+    expect(#s:Search("zzz")).toBe(0)
+end
+
+@test("kept chat's whisper lines read back: theirs, yours, with a timestamp and colours; others not")
+local function kept()
+    local dir, name, text = parseKept("|Hplayer:Tamsin:3:WHISPER|h[Tamsin]|h whispers: see you", GET, INFORM)
+    expect(dir).toBe("in")
+    expect(name).toBe("Tamsin")
+    expect(text).toBe("see you")
+    dir, name, text = parseKept("12:00 To |Hplayer:Tamsin|h[|cff3fc7ebTamsin|r]|h: on my way", GET, INFORM)
+    expect(dir).toBe("out")
+    expect(name).toBe("Tamsin")
+    expect(text).toBe("on my way")
+    expect((parseKept("|Hplayer:Tamsin|h[Tamsin]|h says: hi", GET, INFORM))).toBeNil()
+    expect((parseKept("no link here", GET, INFORM))).toBeNil()
+end

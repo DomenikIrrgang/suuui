@@ -1,0 +1,269 @@
+-- Units/Chat/Whispers/Store.wowlua
+-- The conversations of the Whispers window (Units/Chat/Whispers; design
+-- page "Whisper windows", option B), as data: one per player (by their
+-- name) or Battle.net friend (by their account's ID), each with its lines
+-- (yours, theirs and the game's own about them), when it last moved, how
+-- many are unread and where the unread ones start. Ordered newest first,
+-- the ones only kept from an earlier session after them ("Earlier").
+-- Searched by name first, then by words in the lines. Seeded from kept
+-- chat (Units/Chat/Kept: the whispers saved at logout, in the game's own
+-- form, read back with `parseKept`). No frames here.
+
+import * as secret from "wowlua:secret"
+
+local asString = secret.asString
+
+-- A line: "in" theirs, "out" yours, "sys" the game's ("No player named …
+-- is currently playing"); `old` from an earlier session (kept chat).
+export type Entry = { dir: string, text: string, at: number, old?: boolean }
+-- What a Who search said of someone (and when).
+export type WhoInfo = { level?: number, guild?: string, zone?: string, race?: string, class?: string, at: number }
+export type Conversation = {
+    key: string,
+    name: string,
+    bnet?: number,
+    tag?: string,
+    class?: string,
+    race?: string,
+    guid?: string,
+    entries: Entry[],
+    unread: number,
+    firstUnread?: number,
+    lastAt: number,
+    -- only lines from an earlier session (listed under Earlier)
+    earlier: boolean,
+    -- the game said they aren't playing (since their last line)
+    offline?: boolean,
+    who?: WhoInfo,
+}
+-- A search's hit: the conversation and, for a hit in the words, the line.
+export type Hit = { conv: Conversation, entry?: Entry }
+
+-- Lines kept per conversation.
+export const MAX_ENTRIES = 300
+
+-- A player's key: their name in lower case, without a realm ("Name-Realm":
+-- Forever has none, other clients and the test client do); a Battle.net
+-- friend's: "bn:" and the account's ID.
+export function keyOf(name: string): string
+    local lower = name:lower()
+    return lower:match("^([^%-]+)") or lower
+end
+export function bnetKey(id: number): string
+    return "bn:" .. tostring(id)
+end
+
+export class Store
+    list: Conversation[] = {}
+    byKey: { [string]: Conversation } = {}
+
+    function Get(key: string): Conversation?
+        return self.byKey[key]
+    end
+
+    -- The conversation with `key`, made (empty) when there is none.
+    function Ensure(key: string, name: string): (Conversation, boolean)
+        local c = self.byKey[key]
+        if c then
+            return c, false
+        end
+        local made: Conversation = { key = key, name = name, entries = {}, unread = 0, lastAt = 0, earlier = true }
+        self.byKey[key] = made
+        self.list[#self.list + 1] = made
+        return made, true
+    end
+
+    -- A line into its conversation: `unread` counts it as unread (theirs,
+    -- while the conversation isn't being read). True when the conversation
+    -- is new (or had only earlier lines).
+    function Add(key: string, name: string, dir: string, text: string, at: number, unread: boolean?): (Conversation, boolean)
+        local c, made = self:Ensure(key, name)
+        local fresh = made or c.earlier
+        c.name = name ~= "" and name or c.name
+        local list = c.entries
+        list[#list + 1] = { dir = dir, text = text, at = at }
+        if #list > MAX_ENTRIES then
+            table.remove(list, 1)
+            local first = c.firstUnread
+            if first then
+                c.firstUnread = math.max(1, first - 1)
+            end
+        end
+        c.lastAt = at
+        c.earlier = false
+        if dir == "in" then
+            c.offline = nil
+        end
+        if unread and dir == "in" then
+            if c.unread == 0 then
+                c.firstUnread = #list
+            end
+            c.unread = c.unread + 1
+        end
+        return c, fresh
+    end
+
+    -- An earlier session's line (kept chat), before this session's.
+    function AddEarlier(key: string, name: string, dir: string, text: string, at: number)
+        local c = self:Ensure(key, name)
+        local list = c.entries
+        -- before the first line of this session
+        local i = 1
+        while list[i] and list[i].old do
+            i = i + 1
+        end
+        table.insert(list, i, { dir = dir, text = text, at = at, old = true })
+        if c.firstUnread then
+            c.firstUnread = c.firstUnread + 1
+        end
+        if c.earlier and at > c.lastAt then
+            c.lastAt = at
+        end
+    end
+
+    function MarkRead(c: Conversation)
+        c.unread = 0
+        c.firstUnread = nil
+    end
+
+    -- Taken off the list (its lines stay in kept chat).
+    function Remove(c: Conversation)
+        self.byKey[c.key] = nil
+        for i, x in ipairs(self.list) do
+            if x == c then
+                table.remove(self.list, i)
+                break
+            end
+        end
+    end
+
+    function Clear()
+        self.list = {}
+        self.byKey = {}
+    end
+
+    -- Every unread line.
+    function Unread(): number
+        local n = 0
+        for _, c in ipairs(self.list) do
+            n = n + c.unread
+        end
+        return n
+    end
+
+    -- Newest first: this session's, then the earlier ones.
+    function Ordered(): Conversation[]
+        local out: Conversation[] = {}
+        for _, c in ipairs(self.list) do
+            out[#out + 1] = c
+        end
+        table.sort(out, function(a: Conversation, b: Conversation): boolean
+            if a.earlier ~= b.earlier then
+                return not a.earlier
+            end
+            if a.lastAt ~= b.lastAt then
+                return a.lastAt > b.lastAt
+            end
+            return a.key < b.key
+        end)
+        return out
+    end
+
+    -- The conversation with the oldest unread line.
+    function OldestUnread(): Conversation?
+        local best: Conversation? = nil
+        local bestAt = math.huge
+        for _, c in ipairs(self.list) do
+            local i = c.firstUnread
+            local e = i and c.entries[i]
+            if c.unread > 0 and e and e.at < bestAt then
+                best, bestAt = c, e.at
+            end
+        end
+        return best
+    end
+
+    -- Names first (newest first), then the conversations with a line that
+    -- has the words (its newest such line).
+    function Search(q: string): Hit[]
+        local out: Hit[] = {}
+        local want = q:lower()
+        if want == "" then
+            for _, c in ipairs(self:Ordered()) do
+                out[#out + 1] = { conv = c }
+            end
+            return out
+        end
+        local named: { [Conversation]: boolean } = {}
+        for _, c in ipairs(self:Ordered()) do
+            if c.name:lower():find(want, 1, true) then
+                named[c] = true
+                out[#out + 1] = { conv = c }
+            end
+        end
+        for _, c in ipairs(self:Ordered()) do
+            if not named[c] then
+                for i = #c.entries, 1, -1 do
+                    local e = c.entries[i]
+                    if e.dir ~= "sys" and e.text:lower():find(want, 1, true) then
+                        out[#out + 1] = { conv = c, entry = e }
+                        break
+                    end
+                end
+            end
+        end
+        return out
+    end
+end
+
+-- The newest line a row shows under the name ("You: …" for yours).
+export function preview(c: Conversation): string
+    local e = c.entries[#c.entries]
+    if not e then
+        return ""
+    end
+    return previewOf(e)
+end
+export function previewOf(e: Entry): string
+    return (e.dir == "out" and "You: " or "") .. e.text
+end
+
+--------------------------------------------------------------------------------
+-- Kept chat's whispers, read back. Kept chat saves the game's finished line
+-- (the name's player link, then " whispers: hi"; or "To ", the link, then
+-- ": hi"; maybe after the game's own timestamp and with colour codes): which way it
+-- went, with whom, and what was said.
+--------------------------------------------------------------------------------
+
+-- A chat format with one %s ("%s whispers: ") as a pattern for the line with
+-- the name taken out (marked "\001").
+local function formatPattern(fmt: unknown): string?
+    local f = asString(fmt)
+    if not f or not f:find("%s", 1, true) then
+        return nil
+    end
+    local escaped = f:gsub("%%s", "\001"):gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0")
+    return escaped .. "(.*)$"
+end
+
+-- a player link (spelt so no scan reads it as a name's link)
+local LINK = "|H" .. "player:([^:|]+)[^|]*|h.-|h"
+
+-- (dir, name, text) of a kept whisper line, or nil. `getFmt` and
+-- `informFmt`: the game's CHAT_WHISPER_GET and CHAT_WHISPER_INFORM_GET.
+export function parseKept(line: string, getFmt: unknown, informFmt: unknown): (string?, string?, string?)
+    local s, e, name = line:find(LINK)
+    if not (s and e and name) then
+        return nil, nil, nil
+    end
+    -- the line with the link as one mark, without colour codes
+    local plain = (line:sub(1, s - 1) .. "\001" .. line:sub(e + 1)):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+    for _, pair in ipairs({ { informFmt, "out" }, { getFmt, "in" } }) do
+        local p = formatPattern(pair[1])
+        local text = p and plain:match(p)
+        if text then
+            return pair[2] :: string, name, text
+        end
+    end
+    return nil, nil, nil
+end

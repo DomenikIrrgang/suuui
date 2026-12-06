@@ -1,0 +1,99 @@
+-- Units/Chat/Whispers/Window: the Whispers window (B): the list and its
+-- search, the header, the actions by who it is, the lines (earlier ones
+-- dimmed above the divider, a New rule), the box, the head's meta.
+
+import test, expect, beforeEach, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import internal M from "/Units/Chat"
+import * as window from "/Units/Chat/Whispers/Window"
+import type Person from "/Units/Chat/Whispers/Person"
+import expectNoErrors, newParent from "../../../../helpers"
+import ready, resetChat from "../ChatHelpers"
+
+@beforeEach
+local function start()
+    ready()
+    M.whispers = {}
+    M:Set("whisperWindows", true)
+end
+
+@afterEach
+local function cleanup()
+    resetChat()
+    expectNoErrors()
+end
+
+local function someone(more: { [string]: any }?): Person
+    local p: { [string]: any } = { name = "Tamsin", bnet = false, friend = false, guildmate = false, stranger = true }
+    for k, v in pairs(more or {}) do
+        p[k] = v
+    end
+    return p :: Person
+end
+
+@test("the actions by who it is: a friend has no Add friend; a Battle.net friend no Ignore or Who; offline greys Invite")
+local function actions()
+    expect(window.actionState("friend", someone(), "Add friend").shown).toBe(true)
+    expect(window.actionState("friend", someone({ friend = true }), "Add friend").shown).toBe(false)
+    local bn = someone({ bnet = true, character = "Otherchar" })
+    expect(window.actionState("ignore", bn, "Ignore").shown).toBe(false)
+    expect(window.actionState("who", bn, "Who").shown).toBe(false)
+    expect(window.actionState("invite", bn, "Invite").label).toBe("Invite Otherchar")
+    local off = window.actionState("invite", someone({ presence = "offline" }), "Invite")
+    expect(off.why).toBe("Tamsin is offline")
+    expect(window.actionState("who", someone({ whoAt = 1 }), "Who").label).toBe("Who again")
+end
+
+@test("a conversation in the window: list, header, lines with the time; the search narrows the list")
+local function shows()
+    local w = M:Whispers()
+    local s = w.store
+    s:AddEarlier("tamsin", "Tamsin", "in", "last week", time() - 7 * 86400)
+    s:Add("tamsin", "Tamsin", "in", "hello", time(), true)
+    s:Add("otherplayer", "Otherplayer", "in", "Deadmines?", time())
+    w:OpenWindow(s:Get("tamsin"))
+    local win = assert(w.window)
+    expect(win:IsShown()).toBe(true)
+    expect(win.name:GetText()).toBe("Tamsin")
+    expect(win.rows[1]:IsShown()).toBe(true)
+    expect(win.rows[2]:IsShown()).toBe(true)
+    -- the lines: a day heading, the earlier line, the divider, the New rule, today's
+    local n = win.log:GetNumMessages()
+    expect(n >= 4).toBe(true)
+    local last = win.log:GetMessageInfo(n)
+    expect(tostring(last):find("Tamsin: hello", 1, true)).never.toBeNil()
+    local found = false
+    for i = 1, n do
+        found = found or tostring((win.log:GetMessageInfo(i))):find("New", 1, true) ~= nil
+    end
+    expect(found).toBe(true)
+    -- the list's search
+    mock.typeText(win.search.edit, "dead")
+    expect(assert(win.rows[1].conv).name).toBe("Otherplayer")
+    expect(win.rows[2]:IsShown()).toBe(false)
+    expect(win.frame.meta and win.frame.meta:GetText()).toBe("1 of 2 conversations")
+    win.search.edit:ClearFocus()
+end
+
+@test("Show earlier conversation off: the earlier lines left out")
+local function noEarlier()
+    local w = M:Whispers()
+    w.store:AddEarlier("tamsin", "Tamsin", "in", "last week", time() - 7 * 86400)
+    w.store:Add("tamsin", "Tamsin", "in", "hello", time())
+    M:Set("whisperEarlier", false)
+    w:OpenWindow(w.store:Get("tamsin"))
+    local win = assert(w.window)
+    for i = 1, win.log:GetNumMessages() do
+        expect(tostring((win.log:GetMessageInfo(i))):find("last week", 1, true)).toBeNil()
+    end
+end
+
+@test("the background setting: the window's ground")
+local function background()
+    M:Set("whisperBackground", 50)
+    local w = M:Whispers()
+    w:OpenWindow(w:StartConversation("Tamsin", true))
+    local win = assert(w.window)
+    expect(win.frame.bg:GetAlpha()).toBeCloseTo(0.5)
+    local _ = newParent
+end

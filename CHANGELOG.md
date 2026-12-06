@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### New
+
+- Chat: Whisper windows (Settings › Chat › Whisper windows, off by default). One Whispers window holds every conversation, players' and Battle.net friends': a list with its own search, and the open one with who it is (class, level, race, guild, zone, online, Friend and Guild badges; a stranger's after Who), Invite, Add friend, Ignore, Who and Target, your earlier conversation from kept chat, the time of each line, and a box to write in (Enter sends, Up brings back what you sent). A Whispers button at the right end of the chat's tabs shows how many are unread and lists your conversations with a search. While it's on there are no whisper tabs; whispers still show in the chat as before. A new whisper opens the window (or, with Open on a new whisper off, a note says who wrote). In a fight the window hides and opens again afterwards; whispers that came in the fight wait on the button until it ends. Whisper on a name opens the window on that player (in a fight it sets your chat line, as before).
+
 ### Fixed
 
 - Unit frames: target of target shows a player's class colour again in dungeons (health bar, class diamond and name). It showed the plain health colour there, as the game hides who the target's target is. A class colour the game hid during a fight is also read again once it can be.

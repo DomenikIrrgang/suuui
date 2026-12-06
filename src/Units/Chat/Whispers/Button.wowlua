@@ -1,0 +1,274 @@
+-- Units/Chat/Whispers/Button.wowlua
+-- The Whispers button on the chat (design: Whisper windows, B, "The button
+-- on the chat"): at the right end of the chat's tab row, where the whisper
+-- tabs were; the chat glyph and "Whispers", the unread count after the word
+-- (arcane), ink while something is unread. A click opens its list upward
+-- over the chat (300 wide): the search on top ("Search names and words":
+-- names first, then words in the kept whispers, the match in ink; Enter
+-- opens the first, Esc clears, then closes), today's conversations newest
+-- first, then Earlier from kept chat; a row opens the Whispers window on
+-- it; the foot says how many and has Open Whispers. Nothing found: it says
+-- so and offers to whisper that name (nothing is sent until you write).
+
+import SuuUI from "/Core/API"
+import type Text, TextField, SuuButton, ScrollArea, Border from "/Core/API"
+import type WhisperWindows from "../Whispers"
+import type Conversation from "./Store"
+import Row, Heading, ROW_H, HEAD_H from "./Row"
+
+local UI, T = SuuUI.UI, SuuUI.Tokens
+local S = T.space
+
+export const DROP_W = 300
+local LIST_MAX = 6
+
+export class WhisperButton extends Button
+    readonly ctl: WhisperWindows
+    readonly glyph: Texture
+    readonly word: Text
+    readonly countBg: Texture
+    readonly count: Text
+    readonly ground: Texture
+    readonly edge: Border
+    readonly drop: Frame
+    readonly search: TextField
+    readonly area: ScrollArea
+    readonly rows: Row[] = {}
+    readonly heads: Heading[] = {}
+    readonly none: Text
+    readonly startNew: SuuButton
+    readonly foot: Text
+    readonly openAll: SuuButton
+    query: string = ""
+    hover: boolean = false
+
+    constructor(ctl: WhisperWindows, parent: Frame)
+        super(nil, parent)
+        self.ctl = ctl
+        self:SetHeight(22)
+        self:SetFrameStrata("MEDIUM")
+        self:RegisterForClicks("LeftButtonUp")
+        -- hover and open: the raised ground and the gilt-line edge (on the
+        -- button itself, under its glyph and word)
+        self.ground = UI.Fill(self, "surface-raised", "BACKGROUND")
+        self.ground:SetAllPoints()
+        self.ground:Hide()
+        self.edge = UI.Border(self, "gilt-line")
+        self.edge:SetShown(false)
+        self.glyph = self:CreateTexture(nil, "ARTWORK")
+        self.glyph:SetSize(14, 14)
+        self.glyph:SetPoint("LEFT", S["space-3"], 0)
+        UI.Glyph(self.glyph, "chat")
+        self.word = UI.Text(self, "caption", "ink-muted")
+        self.word:SetPoint("LEFT", self.glyph, "RIGHT", S["space-2"], 0)
+        self.word:SetValue("Whispers")
+        self.countBg = UI.Fill(self, "arcane", "ARTWORK")
+        self.countBg:SetSize(14, 14)
+        self.countBg:SetPoint("LEFT", self.word, "RIGHT", S["space-2"], 0)
+        self.count = UI.Text(self, "micro", "on-signal", "OVERLAY")
+        self.count:SetPoint("CENTER", self.countBg, "CENTER", 0, 0)
+        self:SetScript("OnEnter", function()
+            self.hover = true
+            self:Look()
+        end)
+        self:SetScript("OnLeave", function()
+            self.hover = false
+            self:Look()
+        end)
+        self:SetScript("OnClick", function()
+            self:Toggle()
+        end)
+
+        -- the list, upward over the chat
+        local drop = UI.Panel(SuuUI.Root, { solid = true, width = DROP_W, height = 200 })
+        self.drop = drop
+        drop:SetFrameStrata("DIALOG")
+        drop:Hide()
+        self.search = UI.TextField(drop, {
+            width = DROP_W - 2 * S["space-4"],
+            placeholder = "Search names and words",
+            onTextChanged = function(text: string)
+                self.query = text
+                self:Refresh()
+            end,
+        })
+        self.search:SetHeight(26)
+        self.search:SetPoint("TOPLEFT", S["space-4"], -S["space-4"])
+        self.search.edit:SetScript("OnEscapePressed", function(e: EditBox)
+            if e:GetText() ~= "" then
+                self.search:SetValue("")
+                self.query = ""
+                self:Refresh()
+            else
+                e:ClearFocus()
+                drop:Hide()
+            end
+        end)
+        self.search.edit:SetScript("OnEnterPressed", function(e: EditBox)
+            e:ClearFocus()
+            local first = self.rows[1]
+            local c = first and first:IsShown() and first.conv
+            if c then
+                self:Pick(c)
+            elseif self.query ~= "" then
+                self:StartNew()
+            end
+        end)
+        self.area = UI.ScrollArea(drop, 4)
+        self.area:SetPoint("TOPLEFT", S["space-3"], -(26 + S["space-4"] + S["space-3"]))
+        self.area:SetPoint("RIGHT", -S["space-3"], 0)
+        self.none = UI.Text(drop, "caption", "ink-muted")
+        self.none:SetPoint("TOPLEFT", S["space-4"], -(26 + S["space-4"] + S["space-4"]))
+        self.none:SetPoint("RIGHT", -S["space-4"], 0)
+        self.none:SetJustifyH("LEFT")
+        self.startNew = UI.Button(drop, {
+            text = "Whisper",
+            icon = "chat",
+            onClick = function()
+                self:StartNew()
+            end,
+        })
+        self.startNew:SetPoint("TOPLEFT", self.none, "BOTTOMLEFT", 0, -S["space-4"])
+        self.foot = UI.Text(drop, "caption", "ink-faint")
+        self.foot:SetPoint("BOTTOMLEFT", S["space-4"], S["space-4"] + 4)
+        self.openAll = UI.Button(drop, {
+            text = "Open Whispers",
+            onClick = function()
+                drop:Hide()
+                self.ctl:OpenWindow()
+            end,
+        })
+        self.openAll:SetPoint("BOTTOMRIGHT", -S["space-4"], S["space-3"])
+        UI.Dismissable(drop, { outside = "pass", inside = { self } })
+        drop:HookScript("OnHide", function()
+            self:Look()
+        end)
+        self:Look()
+    end
+
+    -- The unread count after the word; ink while there is one.
+    function Look()
+        local n = self.ctl.store:Unread()
+        self.countBg:SetShown(n > 0)
+        self.count:SetValue(n > 0 and tostring(n) or "")
+        self.countBg:SetWidth(n > 9 and 20 or 14)
+        local on = self.drop:IsShown()
+        self.edge:SetShown(on or self.hover)
+        self.ground:SetShown(on)
+        local ink = (n > 0 or on or self.hover) and "ink" or "ink-muted"
+        self.word:SetColor(ink)
+        UI.Paint(self.glyph, ink)
+        local w = S["space-3"] * 2 + 14 + S["space-2"] + UI.MeasureText("caption", "Whispers")
+        if n > 0 then
+            w = w + S["space-2"] + (n > 9 and 20 or 14)
+        end
+        self:SetWidth(w)
+    end
+
+    function Toggle()
+        if self.drop:IsShown() then
+            self.drop:Hide()
+        else
+            self:OpenList()
+        end
+    end
+
+    function OpenList()
+        self.search:SetValue("")
+        self.query = ""
+        self.drop:ClearAllPoints()
+        self.drop:SetPoint("BOTTOMRIGHT", self, "TOPRIGHT", 6, S["space-2"])
+        self.drop:Show()
+        self:Refresh()
+        self:Look()
+    end
+
+    function Pick(c: Conversation)
+        self.drop:Hide()
+        self.ctl:OpenWindow(c)
+    end
+
+    function StartNew()
+        local name = strtrim(self.query)
+        self.drop:Hide()
+        if name ~= "" then
+            self.ctl:StartConversation(name)
+        end
+    end
+
+    function Refresh()
+        local s = self.ctl.store
+        local hits = s:Search(self.query)
+        local q = self.query ~= "" and self.query or nil
+        local child = self.area.child
+        local width = DROP_W - 2 * S["space-3"] - 6
+        child:SetWidth(width)
+        for _, r in ipairs(self.rows) do
+            r:Hide()
+        end
+        for _, h in ipairs(self.heads) do
+            h:Hide()
+        end
+        local y = 0
+        local heads = 0
+        local now = time()
+        local lastEarlier: boolean? = nil
+        for i, hit in ipairs(hits) do
+            local earlier = hit.conv.earlier
+            if not q and earlier ~= lastEarlier then
+                lastEarlier = earlier
+                heads = heads + 1
+                local h = self.heads[heads] or Heading.new(child, "")
+                self.heads[heads] = h
+                h.label:SetValue(earlier and "Earlier" or "Today")
+                h:ClearAllPoints()
+                h:SetPoint("TOPLEFT", 0, -y)
+                h:SetWidth(width)
+                h:Show()
+                y = y + HEAD_H
+            end
+            local r = self.rows[i]
+            if not r then
+                local made = Row.new(child)
+                made.onPick = function(c: Conversation)
+                    self:Pick(c)
+                end
+                self.rows[i] = made
+                r = made
+            end
+            r:ClearAllPoints()
+            r:SetPoint("TOPLEFT", 0, -y)
+            r:SetWidth(width)
+            r:SetConversation(hit.conv, false, hit.entry, q, now)
+            y = y + ROW_H + 1
+        end
+        child:SetHeight(math.max(1, y))
+        local nothing = q ~= nil and #hits == 0
+        self.none:SetShown(nothing)
+        self.startNew:SetShown(nothing)
+        self.area:SetShown(not nothing)
+        local top = 26 + S["space-4"] + S["space-3"]
+        local listH = math.min(y, LIST_MAX * (ROW_H + 1) + 2 * HEAD_H)
+        local footH = 24 + 2 * S["space-3"]
+        local total = #s.list
+        self.foot:SetShown(not nothing)
+        self.openAll:SetShown(not nothing)
+        if nothing then
+            local name = strtrim(self.query)
+            self.none:SetValue("No conversation with \226\128\156" .. name .. "\226\128\157, and no line with it.")
+            self.startNew:SetLabel("Whisper " .. name)
+            self.startNew:Remeasure()
+            self.drop:SetHeight(top + 2 * 16 + S["space-4"] + 26 + S["space-4"])
+            return
+        end
+        if total == 0 then
+            self.foot:SetValue("No conversations yet")
+        elseif q then
+            self.foot:SetValue(("%d found"):format(#hits))
+        else
+            self.foot:SetValue(("%d conversation%s"):format(total, total == 1 and "" or "s"))
+        end
+        self.area:SetHeight(math.max(1, listH))
+        self.drop:SetHeight(top + listH + S["space-3"] + footH)
+    end
+end

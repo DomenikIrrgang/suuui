@@ -1,0 +1,71 @@
+-- Units/Chat/Whispers/Button: the Whispers button on the chat (the unread
+-- count) and its list (Today, Earlier, the search, nothing found offers to
+-- whisper that name, a row opens the window).
+
+import test, expect, beforeEach, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import internal M from "/Units/Chat"
+import expectNoErrors from "../../../../helpers"
+import ready, resetChat from "../ChatHelpers"
+
+@beforeEach
+local function start()
+    ready()
+    M.whispers = {}
+    M:Set("whisperWindows", true)
+end
+
+@afterEach
+local function cleanup()
+    resetChat()
+    expectNoErrors()
+end
+
+@test("the count; the list with Today and Earlier; a row opens the window on it")
+local function list()
+    local w = M:Whispers()
+    w.store:AddEarlier("otherplayer", "Otherplayer", "in", "long ago", time() - 86400 * 3)
+    w.store:Add("tamsin", "Tamsin", "in", "hi", time(), true)
+    local b = assert(w.button)
+    b:Look()
+    expect(b.count:GetText()).toBe("1")
+    expect(b:IsVisible()).toBe(true)
+    mock.click(b)
+    expect(b.drop:IsShown()).toBe(true)
+    expect(b.heads[1].label:GetText()).toBe("Today")
+    expect(b.heads[2].label:GetText()).toBe("Earlier")
+    expect(b.foot:GetText()).toBe("2 conversations")
+    mock.click(b.rows[1])
+    expect(b.drop:IsShown()).toBe(false)
+    local win = assert(w.window)
+    expect(win:IsShown()).toBe(true)
+    expect(assert(win.selected).name).toBe("Tamsin")
+    expect(b.count:GetText()).toBe("")
+end
+
+@test("the search: names, then words; nothing found offers to whisper that name, Esc clears then closes")
+local function search()
+    local w = M:Whispers()
+    w.store:Add("tamsin", "Tamsin", "in", "Deadmines tonight?", time())
+    local b = assert(w.button)
+    mock.click(b)
+    mock.typeText(b.search.edit, "dead")
+    expect(b.rows[1]:IsShown()).toBe(true)
+    expect(b.foot:GetText()).toBe("1 found")
+    b.search.edit:SetText("")
+    mock.typeText(b.search.edit, "Nobodyhere")
+    expect(b.none:IsShown()).toBe(true)
+    expect(b.startNew:IsShown()).toBe(true)
+    mock.click(b.startNew)
+    local win = assert(w.window)
+    expect(win:IsShown()).toBe(true)
+    expect(assert(win.selected).name).toBe("Nobodyhere")
+    expect(#assert(win.selected).entries).toBe(0)
+    win.box.edit:ClearFocus()
+    mock.click(b)
+    mock.typeText(b.search.edit, "x")
+    mock.script(b.search.edit, "OnEscapePressed")
+    expect(b.search:GetValue()).toBe("")
+    mock.script(b.search.edit, "OnEscapePressed")
+    expect(b.drop:IsShown()).toBe(false)
+end

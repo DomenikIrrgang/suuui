@@ -1,0 +1,177 @@
+-- Diagnostics/WhispersProbe: "/suu probe whispers" records, per whisper,
+-- what the client lets SuuUI read of it (sender, line ID, GUID, the
+-- player behind it, a Battle.net friend's account) without names; and a
+-- whisper sent from an addon's own box: the call, its echo, the blocked
+-- actions and the chat's taint.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import field from "wowlua:table"
+import * as frames from "wowlua:frames"
+import * as DB from "/Core/DB"
+import * as fault from "/Core/Fault"
+import * as probe from "/Diagnostics/WhispersProbe"
+import type Store, Sample from "/Diagnostics/WhispersProbe"
+import expectNoErrors from "../../helpers"
+
+local function store(): Store
+    return (field(DB.probe, "whispers") or { recent = {}, sends = {}, blocked = {}, counts = {} }) :: Store
+end
+
+local function last(): Sample
+    local recent = store().recent
+    return recent[#recent]
+end
+
+-- A message that isn't from Discord.
+local NO_DISCORD = {
+    userID = 0,
+    globalName = "",
+    lastOnlineGUID = "",
+    lastOnlineName = "",
+    hasAttachment = false,
+    hasPoll = false,
+    hasEmbed = false,
+    hasSticker = false,
+    hasEmoji = false,
+    hasError = false,
+    hasForwardedMessage = false,
+    forwardedMessage = "",
+    fromDiscord = false,
+}
+
+local function whisperEvent(event: string, text: unknown, sender: unknown, guid: unknown, lineID: unknown, bnID: number?)
+    mock.fireEvent(event, text, sender, "", "", "", "", 0, 0, "", 0, lineID, guid, bnID or 0, false, false, false, false, NO_DISCORD)
+end
+
+@afterEach
+local function cleanup()
+    probe.disarm()
+    probe.command("reset")
+    if InCombatLockdown() then
+        mock.player:leaveCombat()
+    end
+    expectNoErrors()
+end
+
+@test("a whisper from another player: readable, the sender masked, the class and race by GUID; no name kept")
+local function fromPlayer()
+    local other = mock.spawnUnit({ name = "Otherplayer", player = true, class = "MAGE", race = "Gnome", reaction = "friendly" })
+    mock.player:target(other)
+    local guid = assert(UnitGUID("target"))
+    mock.player:target(nil)
+    probe.command("")
+    expect(probe.isArmed()).toBe(true)
+    whisperEvent("CHAT_MSG_WHISPER", "hello there", "Otherplayer", guid, 7)
+    mock.advanceFrames(1)
+    local smp = last()
+    expect(smp.event).toBe("CHAT_MSG_WHISPER")
+    local a = smp.answers
+    expect(a.text).toBe("readable (11 chars)")
+    expect(a.sender).toBe("readable: " .. probe.mask("Otherplayer"))
+    expect((a.sender or ""):find("Otherplayer", 1, true)).toBeNil()
+    expect(a.guid).toBe("readable: Player")
+    expect(a.lineID).toBe("readable: number")
+    expect(a.byGuidClassToken).toBe("readable: MAGE")
+    expect(a.byGuidName).toBe("readable")
+    expect(smp.context.combat).toBe("false")
+    expect(smp.context.instance).toBe("none")
+    -- the masked name is the same for the same player, in any case
+    expect(probe.mask("otherplayer")).toBe(probe.mask("Otherplayer"))
+    expect(store().counts["CHAT_MSG_WHISPER · open world · out of combat"]).toBe(1)
+end
+
+@test("secret text, GUID and line ID read as secret, in a fight; a secret name is never masked")
+local function secretParts()
+    probe.command("")
+    mock.player:enterCombat()
+    -- (a secret sender, GUID or line ID breaks the emulated chat's own link
+    -- code: those asked of the reading alone)
+    whisperEvent("CHAT_MSG_WHISPER", mock.secret("psst"), "Otherplayer", "", 3)
+    local a = last().answers
+    expect(a.text).toBe("secret")
+    expect(probe.guidKind(mock.secret("Player-1-0001"))).toBe("secret")
+    expect(probe.guidKind("Player-1-0001")).toBe("readable: Player")
+    expect(last().context.combat).toBe("true")
+    expect(store().counts["CHAT_MSG_WHISPER · open world · in combat"]).toBe(1)
+    expect(probe.maskedName(mock.secret("Otherplayer"))).toBe("secret")
+    expect(probe.maskedName(nil)).toBe("nil")
+end
+
+@test("a Battle.net whisper: the account's fields by presence, its line judged as kept chat would")
+local function bnet()
+    mock.fake("C_BattleNet.GetAccountInfoByID", function(id: number): unknown
+        return {
+            bnetAccountID = id,
+            accountName = "|Kq1|k",
+            battleTag = "Somebody#1234",
+            isAFK = false,
+            isDND = false,
+            gameAccountInfo = {
+                characterName = "Otherchar",
+                className = "Priest",
+                raceName = "Human",
+                characterLevel = 60,
+                areaName = "Ironforge",
+                isOnline = true,
+                clientProgram = "WoW",
+            },
+        }
+    end)
+    probe.command("")
+    whisperEvent("CHAT_MSG_BN_WHISPER", "hey", "|Kq1|k", "", 9, 42)
+    ChatFrame1:AddMessage("|HBNplayer:|Kq1|k:42:9:BN_WHISPER:|h[|Kq1|k]|h whispers: hey", 0, 1, 1)
+    mock.advanceFrames(1)
+    local a = last().answers
+    expect(a.bnSenderID).toBe("readable: number")
+    expect(a.battleTag).toBe("readable")
+    expect(a.bnetCharacter).toBe("readable")
+    expect(a.bnetClass).toBe("readable: Priest")
+    expect(a.bnetLevel).toBe("readable: 60")
+    expect(a.lineBnetLink).toBe("true")
+    expect(a.lineK).toBe("true")
+    expect(a.keptByKeptChat).toBe("no")
+end
+
+@test("send: the box whispers yourself on Enter; the call, the echo and the chat's taint are recorded")
+local function sendSelf()
+    probe.command("send")
+    mock.typeText(frames.asEditBox(GetCurrentKeyBoardFocus()), "probe line")
+    mock.pressKey("ENTER")
+    mock.advanceTime(3)
+    local stored = store()
+    local s = stored.sends[#stored.sends]
+    expect(s).never.toBeNil()
+    expect(s.kind).toBe("player")
+    expect(s.call).toBe("ok")
+    expect(s.echo:match("^CHAT_MSG_WHISPER_INFORM")).never.toBeNil()
+    expect(#s.blocked).toBe(0)
+    expect(s.taintAfter).never.toBeNil()
+    -- the echo and the whisper to yourself were recorded too
+    expect(stored.counts["CHAT_MSG_WHISPER_INFORM · open world · out of combat"]).toBe(1)
+end
+
+@test("send bnet: refused without a Battle.net friend who whispered; SuuUI's blocked actions are kept, others' not")
+local function bnetNone()
+    probe.command("send bnet")
+    local said = mock.printed()
+    expect(said[#said]:find("no Battle.net friend", 1, true)).never.toBeNil()
+    fault.expectRefusal(function()
+        mock.fireEvent("ADDON_ACTION_BLOCKED", "SuuUI", "SendChatMessage()")
+    end)
+    mock.fireEvent("ADDON_ACTION_BLOCKED", "Other", "CastSpellByName()")
+    local blocked = store().blocked
+    expect(#blocked).toBe(1)
+    expect(blocked[1]:find("SendChatMessage()", 1, true)).never.toBeNil()
+end
+
+@test("the offline line is counted; off stops recording")
+local function offline()
+    probe.command("")
+    mock.systemMessage(ERR_CHAT_PLAYER_NOT_FOUND_S:format("Nobody"))
+    expect(store().counts["offline line · readable · open world · out of combat"]).toBe(1)
+    probe.command("off")
+    expect(probe.isArmed()).toBe(false)
+    whisperEvent("CHAT_MSG_WHISPER", "late", "Otherplayer", "", 1)
+    expect(#store().recent).toBe(0)
+end

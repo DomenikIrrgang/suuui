@@ -1,0 +1,814 @@
+-- Units/Chat/Whispers/Window.wowlua
+-- The Whispers window (design page "Whisper windows", option B: one window,
+-- a list of conversations): a WindowFrame 640 x 420, the chat glyph,
+-- "Whispers", "5 conversations · 2 unread". Left, 212 wide on the sunk
+-- ground: the list's own search ("Search names and words": names first,
+-- then words, the match in ink) over the conversations, newest first, the
+-- ones kept from an earlier session under "Earlier". Right, the open
+-- conversation: who it is (the class icon, the name in class colour, a
+-- BattleTag's number, level, race and class, guild and zone, online, away
+-- or offline, the Friend, Guild and Battle.net badges; for a stranger what
+-- the whisper said and "Who: level, guild, zone"), the worded actions
+-- (Invite, Add friend, Ignore, Who, Target), the lines (the time, the
+-- class diamond and the name or You, the whole line in the game's whisper
+-- colour, Battle.net's own for a Battle.net friend; earlier sessions' lines
+-- dimmed above the Earlier divider, day headings, a New rule where the
+-- unread lines start) and the box to write in (Enter sends, Esc leaves it,
+-- Up and Down bring back what you sent; offline: locked with the reason).
+--
+-- Target targets by name, which only a secure button may do: one secure
+-- button over the Target button, placed by screen position out of combat
+-- and never anchored to the window (a secure frame anchored to it or
+-- parented to it would make the window protected, and hiding it in a fight
+-- would be refused). It hides as a fight starts, with the window.
+
+import SuuUI from "/Core/API"
+import type WindowFrame, Text, TextField, SuuButton, ScrollArea from "/Core/API"
+import type WhisperWindows from "../Whispers"
+import type Conversation, Entry from "./Store"
+import Store from "./Store"
+import type Person from "./Person"
+import * as person from "./Person"
+import Row, Heading, ROW_H, HEAD_H from "./Row"
+import * as send from "./Send"
+import links from "../Panel"
+import * as chatLines from "../Lines"
+import * as secret from "wowlua:secret"
+import * as tbl from "wowlua:table"
+
+local UI, T = SuuUI.UI, SuuUI.Tokens
+local S = T.space
+local field, asNumber = tbl.field, secret.asNumber
+
+export const WIDTH = 640
+export const HEIGHT = 420
+local LIST_W = 212
+local ICON = 30
+local DIM = T.opacity["opacity-ooc"]
+
+-- The actions, in their order: key, label, glyph.
+export const ACTIONS: { key: string, label: string, glyph: string }[] = {
+    { key = "invite", label = "Invite", glyph = "plus" },
+    { key = "friend", label = "Add friend", glyph = "userPlus" },
+    { key = "ignore", label = "Ignore", glyph = "hide" },
+    { key = "who", label = "Who", glyph = "search" },
+    { key = "target", label = "Target", glyph = "person" },
+}
+
+-- What each action does for this person: shown, its label, why it's off.
+export type ActionState = { shown: boolean, label: string, why?: string }
+export function actionState(key: string, p: Person, label: string): ActionState
+    local off = p.presence == "offline"
+    if key == "invite" then
+        return { shown = true, label = p.character and ("Invite " .. p.character) or label, why = off and (p.name .. " is offline") or nil }
+    elseif key == "friend" then
+        return { shown = not p.friend and not p.bnet, label = label }
+    elseif key == "ignore" or key == "who" then
+        return { shown = not p.bnet, label = key == "who" and p.whoAt and "Who again" or label }
+    elseif key == "target" then
+        local why = off and (p.name .. " is offline") or nil
+        if not why and InCombatLockdown() then
+            why = "Not in combat: targeting by name needs a button set up before the fight"
+        end
+        if not why and p.bnet and not p.character then
+            why = p.name .. " isn't playing WoW"
+        end
+        return { shown = true, label = p.character and ("Target " .. p.character) or label, why = why }
+    end
+    return { shown = false, label = label }
+end
+
+local function hex(token: string): string
+    return T.color[token] and T.color[token].hex or "ffffff"
+end
+
+-- The game's colour for a chat type, as r, g, b.
+local function chatColor(kind: string): (number, number, number)
+    local info = field(ChatTypeInfo, kind)
+    return asNumber(field(info, "r")) or 1, asNumber(field(info, "g")) or 0.5, asNumber(field(info, "b")) or 1
+end
+
+-- One of the conversation's lines as the log shows it (without its colour).
+export function lineText(e: Entry, c: Conversation, myClass: string?): string
+    local time = "|cff" .. hex("ink-muted") .. date("%H:%M", e.at) .. "|r  "
+    if e.dir == "sys" then
+        return time .. e.text
+    end
+    local who: string
+    if e.dir == "out" then
+        who = chatLines.chip(myClass) .. "You"
+    else
+        who = (c.bnet and "" or chatLines.chip(c.class)) .. c.name
+    end
+    return time .. who .. ": " .. e.text
+end
+
+-- A day's heading ("Yesterday", "Tue 2 Dec") when the day changes.
+local function dayOf(at: number, now: number): string
+    local d = date("%Y-%m-%d", at)
+    if d == date("%Y-%m-%d", now) then
+        return "Today"
+    elseif d == date("%Y-%m-%d", now - 86400) then
+        return "Yesterday"
+    end
+    return date("%a %d %b", at)
+end
+
+export class WhisperWindow
+    readonly ctl: WhisperWindows
+    readonly frame: WindowFrame
+    readonly content: Frame
+    readonly listBg: Frame
+    readonly search: TextField
+    readonly rowsArea: ScrollArea
+    readonly rows: Row[] = {}
+    readonly heads: Heading[] = {}
+    readonly pane: Frame
+    readonly icon: Texture
+    readonly iconFrame: Frame
+    readonly name: Text
+    readonly tag: Text
+    readonly line1: Text
+    readonly line2: Text
+    readonly line3: Text
+    readonly whoLink: Button
+    readonly whoText: Text
+    readonly presDia: Texture
+    readonly presWord: Text
+    readonly badges: Frame[] = {}
+    readonly acts: { [string]: SuuButton } = {}
+    readonly log: ScrollingMessageFrameMixin & Frame
+    readonly box: TextField
+    readonly hint: Text
+    readonly empty: Text
+    readonly rule: Texture
+    target: Button? = nil
+    store: Store
+    selected: Conversation? = nil
+    -- where the New rule goes while this conversation shows
+    newFrom: number? = nil
+    query: string = ""
+    sent: string[] = {}
+    recall: number = 0
+    preview: boolean = false
+    actionsWidth: number = 0
+
+    constructor(ctl: WhisperWindows, s: Store, preview: boolean?)
+        self.ctl, self.store, self.preview = ctl, s, preview == true
+        local w = UI.WindowFrame(preview and UIParent or SuuUI.Root, {
+            name = not preview and "SuuUIWhispersWindow" or nil,
+            title = "Whispers",
+            glyph = "chat",
+            meta = "",
+            width = WIDTH,
+            height = HEIGHT,
+            onClose = function(win: Frame)
+                win:Hide()
+            end,
+        })
+        self.frame = w
+        w:Hide()
+        w.scroll:Hide()
+        local content = CreateFrame("Frame", nil, w)
+        self.content = content
+        content:SetPoint("TOPLEFT", w.body, "TOPLEFT", -S["space-5"] + 1, S["space-2"])
+        content:SetPoint("BOTTOMRIGHT", w, "BOTTOMRIGHT", -1, 1)
+
+        -- the list
+        local list = CreateFrame("Frame", nil, content)
+        self.listBg = list
+        list:SetPoint("TOPLEFT")
+        list:SetPoint("BOTTOMLEFT")
+        list:SetWidth(LIST_W)
+        UI.Fill(list, "surface-sunk"):SetAllPoints()
+        local edge = UI.Fill(list, "gilt-faint", "BORDER")
+        edge:SetPoint("TOPRIGHT")
+        edge:SetPoint("BOTTOMRIGHT")
+        edge:SetWidth(1)
+        self.search = UI.TextField(list, {
+            width = LIST_W - 2 * S["space-4"],
+            placeholder = "Search names and words",
+            onTextChanged = function(text: string)
+                self.query = text
+                self:RefreshList()
+            end,
+        })
+        self.search:SetHeight(26)
+        self.search:SetPoint("TOPLEFT", S["space-4"], -S["space-4"])
+        self.search.edit:SetScript("OnEscapePressed", function(e: EditBox)
+            if e:GetText() ~= "" then
+                self.search:SetValue("")
+                self.query = ""
+                self:RefreshList()
+            else
+                e:ClearFocus()
+            end
+        end)
+        self.search.edit:SetScript("OnEnterPressed", function(e: EditBox)
+            e:ClearFocus()
+            local first = self.rows[1]
+            local c = first and first:IsShown() and first.conv
+            if c then
+                self:Select(c)
+            end
+        end)
+        local rule = UI.Fill(list, "gilt-faint", "BORDER")
+        rule:SetPoint("TOPLEFT", 0, -(26 + 2 * S["space-4"]))
+        rule:SetPoint("RIGHT", -1, 0)
+        rule:SetHeight(1)
+        self.rowsArea = UI.ScrollArea(list, 4)
+        self.rowsArea:SetPoint("TOPLEFT", S["space-2"], -(26 + 2 * S["space-4"] + S["space-2"]))
+        self.rowsArea:SetPoint("BOTTOMRIGHT", -S["space-2"] - 1, S["space-2"])
+
+        -- the open conversation
+        local pane = CreateFrame("Frame", nil, content)
+        self.pane = pane
+        pane:SetPoint("TOPLEFT", list, "TOPRIGHT", 0, 0)
+        pane:SetPoint("BOTTOMRIGHT")
+        local pad = S["space-5"]
+        local iconFrame = CreateFrame("Frame", nil, pane)
+        self.iconFrame = iconFrame
+        iconFrame:SetSize(ICON, ICON)
+        iconFrame:SetPoint("TOPLEFT", pad, -pad)
+        UI.Fill(iconFrame, "surface-sunk"):SetAllPoints()
+        UI.Border(iconFrame, "gilt-hairline")
+        self.icon = iconFrame:CreateTexture(nil, "ARTWORK")
+        self.icon:SetPoint("TOPLEFT", 1, -1)
+        self.icon:SetPoint("BOTTOMRIGHT", -1, 1)
+        self.name = UI.Text(pane, "unit-name", "ink")
+        self.name:SetPoint("TOPLEFT", iconFrame, "TOPRIGHT", S["space-4"], 1)
+        self.name:SetJustifyH("LEFT")
+        self.tag = UI.Text(pane, "unit-name", "ink-faint")
+        self.tag:SetPoint("LEFT", self.name, "RIGHT", S["space-2"], 0)
+        self.line1 = UI.Text(pane, "caption", "ink")
+        self.line1:SetPoint("TOPLEFT", self.name, "BOTTOMLEFT", 0, -2)
+        self.line1:SetJustifyH("LEFT")
+        self.line2 = UI.Text(pane, "caption", "ink-muted")
+        self.line2:SetPoint("TOPLEFT", self.line1, "BOTTOMLEFT", 0, -1)
+        self.line2:SetJustifyH("LEFT")
+        self.line3 = UI.Text(pane, "caption", "ink-faint")
+        self.line3:SetPoint("TOPLEFT", self.line2, "BOTTOMLEFT", 0, -1)
+        self.line3:SetJustifyH("LEFT")
+        -- a stranger's "Who: level, guild, zone"
+        local whoLink = CreateFrame("Button", nil, pane)
+        self.whoLink = whoLink
+        whoLink:SetHeight(16)
+        whoLink:SetPoint("TOPLEFT", self.line1, "BOTTOMLEFT", 0, -1)
+        local whoGlyph = whoLink:CreateTexture(nil, "ARTWORK")
+        whoGlyph:SetSize(12, 12)
+        whoGlyph:SetPoint("LEFT")
+        UI.Glyph(whoGlyph, "search")
+        UI.Paint(whoGlyph, "arcane")
+        self.whoText = UI.Text(whoLink, "caption", "arcane")
+        self.whoText:SetPoint("LEFT", whoGlyph, "RIGHT", S["space-2"], 0)
+        self.whoText:SetValue("Who: level, guild, zone")
+        whoLink:SetWidth(12 + S["space-2"] + UI.MeasureText("caption", "Who: level, guild, zone"))
+        whoLink:SetScript("OnClick", function()
+            local c = self.selected
+            if c and not self.preview then
+                self.ctl:Action(c, "who")
+            end
+        end)
+        whoLink:SetScript("OnEnter", function()
+            self.whoText:SetColor("ink")
+        end)
+        whoLink:SetScript("OnLeave", function()
+            self.whoText:SetColor("arcane")
+        end)
+        -- online, away, offline; the badges under it
+        self.presWord = UI.Text(pane, "caption", "ink-muted")
+        self.presWord:SetPoint("TOPRIGHT", -pad, -pad)
+        self.presDia = UI.Diamond(pane, 6, "arcane", "ARTWORK")
+        self.presDia:SetPoint("RIGHT", self.presWord, "LEFT", -S["space-3"], 0)
+        -- the actions
+        local x = pad
+        for _, a in ipairs(ACTIONS) do
+            local b = UI.Button(pane, {
+                text = a.label,
+                icon = a.glyph,
+                onClick = function()
+                    local c = self.selected
+                    if c and not self.preview then
+                        self.ctl:Action(c, a.key)
+                    end
+                end,
+            })
+            b:SetHeight(24)
+            self.acts[a.key] = b
+            b:SetPoint("TOPLEFT", x, -(pad + ICON + 2 * 16 + S["space-4"]))
+            x = x + b:GetWidth() + S["space-2"]
+        end
+        local actsBottom = pad + ICON + 2 * 16 + S["space-4"] + 24 + S["space-4"]
+        self.rule = UI.Fill(pane, "gilt-faint", "BORDER")
+        self.rule:SetPoint("TOPLEFT", 0, -actsBottom)
+        self.rule:SetPoint("RIGHT")
+        self.rule:SetHeight(1)
+        -- the box, and a quiet line over it
+        self.box = UI.TextField(pane, { width = 200, placeholder = "" })
+        self.box:SetPoint("BOTTOMLEFT", pad, pad)
+        self.box:SetPoint("BOTTOMRIGHT", -pad, pad)
+        local edit = self.box.edit
+        edit:SetMaxLetters(send.MAX_LETTERS)
+        edit:SetAltArrowKeyMode(false)
+        edit:SetScript("OnEnterPressed", function(e: EditBox)
+            self:Submit(e:GetText())
+        end)
+        edit:SetScript("OnEscapePressed", function(e: EditBox)
+            e:ClearFocus()
+        end)
+        edit:SetScript("OnArrowPressed", function(e: EditBox, key: string)
+            self:Recall(e, key)
+        end)
+        self.hint = UI.Text(pane, "caption", "ink-muted")
+        self.hint:SetPoint("BOTTOMLEFT", self.box, "TOPLEFT", 0, S["space-2"])
+        self.hint:SetPoint("RIGHT", -pad, 0)
+        self.hint:SetJustifyH("LEFT")
+        self.hint:Hide()
+        -- the lines
+        local log = CreateFrame("ScrollingMessageFrame", nil, pane)
+        self.log = log
+        log:SetPoint("TOPLEFT", pad, -(actsBottom + S["space-4"]))
+        log:SetPoint("BOTTOMRIGHT", -pad, pad + 30 + S["space-3"] + 16)
+        log:SetJustifyH("LEFT")
+        log:SetFading(false)
+        log:SetMaxLines(400)
+        log:SetIndentedWordWrap(true)
+        log:EnableMouseWheel(true)
+        log:SetScript("OnMouseWheel", function(_, delta: number)
+            if delta > 0 then
+                log:ScrollUp()
+            else
+                log:ScrollDown()
+            end
+        end)
+        if not preview then
+            links(ctl.m, log)
+        end
+        self.empty = UI.Text(pane, "caption", "ink-muted")
+        self.empty:SetPoint("CENTER")
+        self.empty:SetValue("No whispers yet. A new whisper opens here.")
+        self.empty:Hide()
+
+        w:HookScript("OnShow", function()
+            self:Refresh()
+        end)
+        w:HookScript("OnHide", function()
+            self:HideTarget()
+            self.box.edit:ClearFocus()
+            if not self.preview then
+                self.ctl:WindowHidden()
+            end
+        end)
+        w:HookScript("OnDragStop", function()
+            if not self.preview then
+                self.ctl:Moved()
+                self:PlaceTarget()
+            end
+        end)
+        self:ApplyLook()
+    end
+
+    -- The text size and the ground's opacity (Settings › Chat › Whisper windows).
+    function ApplyLook()
+        local size = self.ctl:TextSize()
+        self.log:SetFont(SuuUI.Fonts.File("body"), size, "")
+        self.log:SetShadowOffset(1, -1)
+        self.log:SetShadowColor(0, 0, 0, 0.8)
+        self.box.edit:SetFont(SuuUI.Fonts.File("body"), size, "")
+        self.frame.bg:SetAlpha(self.ctl:Background() / 100)
+        if self.frame:IsShown() then
+            self:ShowConversation()
+        end
+    end
+
+    function IsShown(): boolean
+        return self.frame:IsShown()
+    end
+
+    -- Shown on `c` (else the one open, the newest).
+    function Open(c: Conversation?)
+        local pick = c or self.selected or self.store:Ordered()[1]
+        self.selected = pick
+        self:TakeUnread(pick)
+        self.frame:Show()
+        self.frame:Raise()
+        self:Refresh()
+    end
+
+    -- The conversation chosen in the list.
+    function Select(c: Conversation)
+        self.selected = c
+        self:TakeUnread(c)
+        self.sent, self.recall = self.sent, 0
+        self.box:SetValue("")
+        self.hint:Hide()
+        self:Refresh()
+    end
+
+    -- Its unread lines read now: the New rule before the first of them.
+    function TakeUnread(c: Conversation?)
+        if not c then
+            self.newFrom = nil
+            return
+        end
+        self.newFrom = c.unread > 0 and c.firstUnread or nil
+        if not self.preview then
+            self.store:MarkRead(c)
+        end
+    end
+
+    function Refresh()
+        if self.selected and not self.store:Get(self.selected.key) then
+            self.selected = nil
+        end
+        self.selected = self.selected or self.store:Ordered()[1]
+        self:RefreshList()
+        self:ShowConversation()
+    end
+
+    -- The list (the search's hits while it has words) and the head's meta.
+    function RefreshList()
+        local hits = self.store:Search(self.query)
+        local child = self.rowsArea.child
+        local width = LIST_W - 2 * S["space-2"] - 6
+        child:SetWidth(width)
+        for _, r in ipairs(self.rows) do
+            r:Hide()
+        end
+        for _, h in ipairs(self.heads) do
+            h:Hide()
+        end
+        local y = 0
+        local now = time()
+        local shownEarlier = false
+        local q = self.query ~= "" and self.query or nil
+        for i, hit in ipairs(hits) do
+            if hit.conv.earlier and not shownEarlier and not q then
+                shownEarlier = true
+                local h = self.heads[1] or Heading.new(child, "Earlier")
+                self.heads[1] = h
+                h:ClearAllPoints()
+                h:SetPoint("TOPLEFT", 0, -y)
+                h:SetWidth(width)
+                h:Show()
+                y = y + HEAD_H
+            end
+            local r = self.rows[i]
+            if not r then
+                local made = Row.new(child)
+                made.onPick = function(c: Conversation)
+                    self:Select(c)
+                end
+                if not self.preview then
+                    made.onRemove = function(c: Conversation)
+                        self.ctl:Remove(c)
+                    end
+                end
+                self.rows[i] = made
+                r = made
+            end
+            r:ClearAllPoints()
+            r:SetPoint("TOPLEFT", 0, -y)
+            r:SetWidth(width)
+            r:SetConversation(hit.conv, hit.conv == self.selected, hit.entry, q, now)
+            y = y + ROW_H + 1
+        end
+        child:SetHeight(math.max(1, y))
+        local total = #self.store.list
+        local unread = self.store:Unread()
+        local meta: string
+        if q then
+            meta = ("%d of %d conversation%s"):format(#hits, total, total == 1 and "" or "s")
+        else
+            meta = ("%d conversation%s"):format(total, total == 1 and "" or "s") ..
+                (unread > 0 and (" \194\183 %d unread"):format(unread) or "")
+        end
+        self.frame:SetTitle("Whispers", meta)
+    end
+
+    -- The pane: who, the actions, the lines, the box.
+    function ShowConversation()
+        local c = self.selected
+        local has = c ~= nil
+        for _, region in ipairs({
+            self.iconFrame, self.name, self.tag, self.line1, self.line2, self.line3, self.presWord, self.presDia,
+            self.log, self.box, self.rule, self.whoLink,
+        } :: Region[]) do
+            region:SetShown(has)
+        end
+        for _, b in pairs(self.acts) do
+            b:SetShown(has)
+        end
+        for _, b in ipairs(self.badges) do
+            b:Hide()
+        end
+        self.empty:SetShown(not has)
+        if not c then
+            self:HideTarget()
+            return
+        end
+        local p = self.ctl:Person(c)
+        self:ShowWho(c, p)
+        self:ShowActions(p)
+        self:ShowLines(c)
+        local off = p.presence == "offline"
+        self.box:SetDisabled(off)
+        self.box.placeholder:SetValue(
+            off and (p.name .. " is offline") or (p.bnet and ("Whisper " .. p.name .. " on Battle.net") or ("Whisper " .. p.name))
+        )
+        self.box.placeholder:SetShown(self.box:GetValue() == "" and not self.box.edit:HasFocus())
+        self:PlaceTarget()
+    end
+
+    function ShowWho(c: Conversation, p: Person)
+        local token = p.class and ("class-" .. p.class:lower()) or nil
+        local coords = p.class and field(_G, "CLASS_ICON_TCOORDS", p.class)
+        if p.bnet and not p.character then
+            UI.Glyph(self.icon, "people")
+            UI.Paint(self.icon, "arcane")
+            self.icon:SetTexCoord(0, 1, 0, 1)
+        elseif type(coords) == "table" then
+            self.icon:SetTexture("Interface\\Glues\\CharacterCreate\\UI-CharacterCreate-Classes")
+            self.icon:SetVertexColor(1, 1, 1)
+            local cs = tbl.list(coords)
+            self.icon:SetTexCoord(asNumber(cs[1]) or 0, asNumber(cs[2]) or 1, asNumber(cs[3]) or 0, asNumber(cs[4]) or 1)
+        else
+            UI.Glyph(self.icon, "person")
+            UI.Paint(self.icon, "ink-muted")
+            self.icon:SetTexCoord(0, 1, 0, 1)
+        end
+        self.name:SetValue(p.name)
+        self.name:SetColor((not p.bnet and token and UI.IsColor(token)) and token :: string or "ink")
+        self.tag:SetValue(p.tag or "")
+        local cls = person.classLine(p)
+        if p.bnet then
+            self.line1:SetValue(p.character and ("Playing " .. p.character .. (cls ~= "" and (" \194\183 " .. cls) or "")) or "Not in WoW")
+        else
+            self.line1:SetValue(cls)
+        end
+        local unknown = p.stranger and not p.level
+        self.whoLink:SetShown(unknown)
+        self.line2:SetShown(not unknown)
+        self.line2:SetValue(person.placeLine(p))
+        local whoLine = person.whoLine(p, time())
+        self.line3:SetShown(whoLine ~= nil and not unknown)
+        self.line3:SetValue(whoLine or "")
+        local word = person.presenceWord(p)
+        self.presWord:SetShown(word ~= nil)
+        self.presDia:SetShown(word ~= nil)
+        self.presWord:SetValue(word or "")
+        if word then
+            local s = p.presence
+            UI.Paint(self.presDia, s == "offline" and "ink-faint" or (s == "online" and "arcane" or "ink-muted"))
+        end
+        local y = S["space-5"] + 16 + S["space-3"]
+        for i, label in ipairs(person.badges(p)) do
+            local b = self.badges[i]
+            if not b then
+                local made = UI.StateBadge(self.pane, "neutral", label)
+                self.badges[i] = made
+                b = made
+            end
+            ;(b :: any):SetState("neutral", label)
+            b:ClearAllPoints()
+            b:SetPoint("TOPRIGHT", self.pane, "TOPRIGHT", -S["space-5"] - (i - 1) * 0, -y)
+            y = y + 18
+            b:Show()
+        end
+    end
+
+    -- Worded buttons with their glyphs; the glyphs go when they don't all
+    -- fit on the row (five of them, a long character name).
+    function ShowActions(p: Person)
+        local room = self.pane:GetWidth() - 2 * S["space-5"]
+        if room <= 0 then
+            room = WIDTH - LIST_W - 2 - 2 * S["space-5"]
+        end
+        self:LayActions(p, true)
+        if self.actionsWidth > room then
+            self:LayActions(p, false)
+        end
+    end
+
+    function LayActions(p: Person, glyphs: boolean)
+        local x = S["space-5"]
+        for _, a in ipairs(ACTIONS) do
+            local b = self.acts[a.key]
+            local st = actionState(a.key, p, a.label)
+            if b then
+                b:SetShown(st.shown)
+            end
+            if b and st.shown then
+                b:SetLabel(st.label)
+                b:SetIcon(glyphs and a.glyph or nil)
+                b:Remeasure()
+                b:SetEnabledState(st.why == nil)
+                b.tooltip = st.why and { title = st.label, description = st.why } or nil
+                b:ClearAllPoints()
+                b:SetPoint("TOPLEFT", x, -(S["space-5"] + ICON + 2 * 16 + S["space-4"]))
+                x = x + b:GetWidth() + S["space-2"]
+            end
+        end
+        self.actionsWidth = x - S["space-2"] - S["space-5"]
+    end
+
+    -- The conversation's lines, drawn again.
+    function ShowLines(c: Conversation)
+        local log = self.log
+        log:Clear()
+        local now = time()
+        local myClass = secret.asString((select(2, UnitClass("player"))))
+        local earlier = self.ctl:ShowEarlier()
+        local kind = c.bnet and "BN_WHISPER" or "WHISPER"
+        local r, g, b = chatColor(kind)
+        local sr, sg, sb = chatColor("SYSTEM")
+        local lastDay: string? = nil
+        local hadOld = false
+        local entries = c.entries
+        if c.bnet and earlier then
+            log:AddMessage("|cff" .. hex("ink-faint") .. "Earlier talks with Battle.net friends aren't kept|r", 1, 1, 1)
+        end
+        for i, e in ipairs(entries) do
+            if e.old and not earlier then
+                -- (left out: Settings › Show earlier conversation)
+            else
+                if not e.old and hadOld then
+                    hadOld = false
+                    log:AddMessage(self.ctl:DividerText(log), 1, 1, 1)
+                    lastDay = dayOf(e.at, now)
+                end
+                local day = dayOf(e.at, now)
+                if lastDay and day ~= lastDay then
+                    log:AddMessage("|cff" .. hex("ink-muted") .. day .. "|r", 1, 1, 1)
+                elseif not lastDay and day ~= "Today" then
+                    log:AddMessage("|cff" .. hex("ink-muted") .. day .. "|r", 1, 1, 1)
+                end
+                lastDay = day
+                if self.newFrom == i then
+                    log:AddMessage("|cff" .. hex("ink") .. "New|r", 1, 1, 1)
+                end
+                local text = lineText(e, c, myClass)
+                local lr, lg, lb = r, g, b
+                if e.dir == "sys" then
+                    lr, lg, lb = sr, sg, sb
+                end
+                if e.old then
+                    hadOld = true
+                    log:AddMessage(chatLines.dimmed(text, DIM), lr * DIM, lg * DIM, lb * DIM)
+                else
+                    log:AddMessage(text, lr, lg, lb)
+                end
+            end
+        end
+        log:ScrollToBottom()
+    end
+
+    -- Enter in the box: sent, or (in a fight, or with the box's sending off)
+    -- the chat line set to whisper them.
+    function Submit(text: string)
+        local c = self.selected
+        if not c or self.preview then
+            return
+        end
+        local how, open = self.ctl:Send(c, text)
+        if how == "empty" then
+            self.box.edit:ClearFocus()
+            return
+        end
+        table.insert(self.sent, 1, text)
+        while #self.sent > 20 do
+            table.remove(self.sent)
+        end
+        self.recall = 0
+        self.box.edit:SetText("")
+        if how == "aimed" then
+            self.box.edit:ClearFocus()
+            self:Hint(
+                open and ("Your chat line now whispers " .. c.name .. ".") or
+                    ("Your chat line whispers " .. c.name .. ": press Enter to type there.")
+            )
+        end
+    end
+
+    function Hint(text: string)
+        self.hint:SetValue(text)
+        self.hint:Show()
+        self.ctl.m:After(8, function()
+            if self.hint:GetText() == text then
+                self.hint:Hide()
+            end
+        end)
+    end
+
+    -- Up and Down: what you sent here, newest first.
+    function Recall(e: EditBox, key: string)
+        local n = #self.sent
+        if n == 0 then
+            return
+        end
+        if key == "UP" then
+            self.recall = math.min(n, self.recall + 1)
+        elseif key == "DOWN" then
+            self.recall = math.max(0, self.recall - 1)
+        else
+            return
+        end
+        e:SetText(self.recall > 0 and self.sent[self.recall] or "")
+        e:SetCursorPosition(#e:GetText())
+    end
+
+    ----------------------------------------------------------------------------
+    -- Target: a secure button over the Target button, out of combat only
+    ----------------------------------------------------------------------------
+
+    function TargetButton(): Button
+        local t = self.target
+        if t then
+            return t
+        end
+        local b = CreateFrame("Button", "SuuUIWhispersTarget", UIParent, "SecureActionButtonTemplate")
+        b:RegisterForClicks("LeftButtonDown", "LeftButtonUp")
+        b:SetFrameStrata("DIALOG")
+        b:SetAttribute("type1", "macro")
+        b:SetScript("OnEnter", function()
+            local over = self.acts.target
+            local fn = over and over:GetScript("OnEnter")
+            if over and fn then
+                fn(over)
+            end
+        end)
+        b:SetScript("OnLeave", function()
+            local over = self.acts.target
+            local fn = over and over:GetScript("OnLeave")
+            if over and fn then
+                fn(over)
+            end
+        end)
+        b:Hide()
+        self.target = b
+        return b
+    end
+
+    -- Over the Target button by screen position (never anchored to the
+    -- window), with the macro for the open conversation's character.
+    function PlaceTarget()
+        if self.preview or InCombatLockdown() then
+            return
+        end
+        local over = self.acts.target
+        local c = self.selected
+        local left, bottom = over and over:GetLeft(), over and over:GetBottom()
+        if not (over and c and self.frame:IsShown() and over:IsVisible() and over:IsEnabled() and left and bottom) then
+            self:HideTarget()
+            return
+        end
+        local p = self.ctl:Person(c)
+        local who = p.character or (not p.bnet and c.name) or nil
+        if not who then
+            self:HideTarget()
+            return
+        end
+        local b = self:TargetButton()
+        local scale = over:GetEffectiveScale() / UIParent:GetEffectiveScale()
+        b:ClearAllPoints()
+        b:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", left * scale, bottom * scale)
+        b:SetSize(over:GetWidth() * scale, over:GetHeight() * scale)
+        b:SetAttribute("macrotext1", "/targetexact " .. who)
+        b:Show()
+    end
+
+    function HideTarget()
+        local b = self.target
+        if b and not InCombatLockdown() then
+            b:Hide()
+        end
+    end
+end
+
+type SampleLine = { dir: string, text: string, ago: number, old?: boolean }
+
+-- A conversation for the settings' preview: placeholder people and lines
+-- (design board "Whisper windows · B", one conversation).
+export function sampleStore(): Store
+    local s = Store.new()
+    local now = time()
+    local function add(key: string, name: string, class: string, lines: SampleLine[])
+        local c = s:Ensure(key, name)
+        c.class = class
+        for _, l in ipairs(lines) do
+            if l.old then
+                s:AddEarlier(key, name, l.dir, l.text, now - l.ago)
+            else
+                s:Add(key, name, l.dir, l.text, now - l.ago)
+            end
+        end
+    end
+    add("brannoc", "Brannoc", "WARRIOR", ({
+        { dir = "in", text = "Good run tonight. Same time tomorrow?", ago = 26 * 3600, old = true },
+        { dir = "out", text = "Sure. Deadmines again?", ago = 26 * 3600 - 60, old = true },
+        { dir = "in", text = "Online? Forming Deadmines now", ago = 120 },
+        { dir = "out", text = "On my way, at the flight master", ago = 60 },
+        { dir = "in", text = "Invite sent. Summoning stone is up", ago = 0 },
+    } :: SampleLine[]))
+    return s
+end

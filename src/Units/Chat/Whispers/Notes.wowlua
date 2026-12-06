@@ -1,0 +1,137 @@
+-- Units/Chat/Whispers/Notes.wowlua
+-- The note when the Whispers window doesn't open by itself (design board
+-- "Whisper windows · the note when windows don't open"): with Open on a new
+-- whisper off, a timed note (8 seconds; the stack holds it on hover) in the
+-- notification stack says who wrote and what, Open opens the window on
+-- that conversation. Several within a few seconds: one note with the
+-- names, Open opens the list. After a fight, the whispers that came in it
+-- in one note ("2 whispers during the fight"). Each leaves the count on
+-- the chat's Whispers button until read. Needs the Notifications module
+-- (SuuUI.Notify does nothing while it's off).
+
+import SuuUI from "/Core/API"
+import type Conversation from "./Store"
+
+local BURST = 3
+local DURATION = 8
+local ID = "suu:whispers:note"
+
+-- "Brannoc", "Brannoc and Thessaly", "Brannoc, Thessaly and Pipwick"
+export function names(list: string[]): string
+    if #list <= 1 then
+        return list[1] or ""
+    end
+    return table.concat(list, ", ", 1, #list - 1) .. " and " .. list[#list]
+end
+
+export class Notes
+    -- the burst under way: who wrote, the last line, since when
+    burst: Conversation[] = {}
+    lastText: string = ""
+    burstAt: number = 0
+    -- what opens the window (a conversation, or the list)
+    open: (c: Conversation?) -> ()
+
+    constructor(open: (c: Conversation?) -> ())
+        self.open = open
+    end
+
+    -- A whisper from `c`: one note, or the burst's.
+    function Whisper(c: Conversation, text: string)
+        local now = GetTime()
+        if now - self.burstAt > BURST then
+            self.burst = {}
+        end
+        self.burstAt = now
+        local found = false
+        for _, x in ipairs(self.burst) do
+            found = found or x == c
+        end
+        if not found then
+            self.burst[#self.burst + 1] = c
+        end
+        self.lastText = text
+        self:Show()
+    end
+
+    function Show()
+        local list = self.burst
+        if #list == 1 then
+            local c = list[1]
+            local class = c.class and c.class:lower()
+            SuuUI.Notify({
+                id = ID,
+                kind = "timed",
+                category = c.bnet and "Whisper \194\183 Battle.net" or "Whisper",
+                title = c.name,
+                body = self.lastText,
+                icon = { glyph = "chat", color = class and ("class-" .. class) or "arcane" },
+                duration = DURATION,
+                actions = {
+                    {
+                        label = "Open",
+                        variant = "quiet",
+                        icon = "chat",
+                        onClick = function()
+                            self.open(c)
+                        end,
+                    },
+                },
+            })
+            return
+        end
+        local who: string[] = {}
+        for _, c in ipairs(list) do
+            who[#who + 1] = c.name
+        end
+        SuuUI.Notify({
+            id = ID,
+            kind = "timed",
+            category = "Whispers",
+            title = #list .. " new whispers",
+            body = names(who),
+            icon = { glyph = "chat", color = "arcane" },
+            duration = DURATION,
+            actions = {
+                {
+                    label = "Open",
+                    variant = "quiet",
+                    icon = "chat",
+                    onClick = function()
+                        self.open(nil)
+                    end,
+                },
+            },
+        })
+    end
+
+    -- After a fight: the whispers that came in it, in one note.
+    function AfterFight(list: Conversation[], count: number)
+        if count == 0 then
+            return
+        end
+        local who: string[] = {}
+        for _, c in ipairs(list) do
+            who[#who + 1] = c.name
+        end
+        SuuUI.Notify({
+            id = ID,
+            kind = "timed",
+            category = "Whispers",
+            title = count == 1 and "1 whisper during the fight" or (count .. " whispers during the fight"),
+            body = names(who) .. " \194\183 on the chat's Whispers button",
+            icon = { glyph = "chat", color = "arcane" },
+            duration = DURATION,
+            actions = {
+                {
+                    label = "Open",
+                    variant = "quiet",
+                    icon = "chat",
+                    onClick = function()
+                        self.open(nil)
+                    end,
+                },
+            },
+        })
+    end
+end

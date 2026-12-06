@@ -1,0 +1,278 @@
+-- Units/Chat/Whispers/Person.wowlua
+-- Who a conversation of the Whispers window is with (Units/Chat/Whispers),
+-- as far as the game tells: a Battle.net friend from their account (the
+-- character they play: its level, race, class and zone, online, away or
+-- busy); a friend from the friends list (or a Battle.net friend playing
+-- that character) and a guild member from the roster (level, zone, class,
+-- online); anyone else only what their whisper carried (class and race,
+-- from its sender's GUID) and what a Who search found (level, guild, zone,
+-- with when). The header's lines are made here too, as text. No frames.
+
+import type Conversation from "./Store"
+import * as secret from "wowlua:secret"
+import * as tbl from "wowlua:table"
+import * as errors from "wowlua:errors"
+
+local field, asString, asNumber = tbl.field, secret.asString, secret.asNumber
+
+export type Person = {
+    name: string,
+    tag?: string,
+    bnet: boolean,
+    -- a Battle.net friend's character
+    character?: string,
+    gameAccountID?: number,
+    class?: string,
+    level?: number,
+    race?: string,
+    guild?: string,
+    zone?: string,
+    -- "online", "away", "busy", "offline"; nil: the game doesn't say
+    presence?: string,
+    friend: boolean,
+    guildmate: boolean,
+    stranger: boolean,
+    -- when a Who search filled level, guild and zone
+    whoAt?: number,
+}
+
+-- A class's token by its name in the client's language ("Warrior" → WARRIOR).
+local classTokens: { [string]: string }? = nil
+export function classToken(name: unknown): string?
+    local n = asString(name)
+    if not n or n == "" then
+        return nil
+    end
+    local map = classTokens
+    if not map then
+        local made: { [string]: string } = {}
+        for _, list in ipairs({ field(_G, "LOCALIZED_CLASS_NAMES_MALE"), field(_G, "LOCALIZED_CLASS_NAMES_FEMALE") }) do
+            if type(list) == "table" then
+                for token, label in pairs(list :: table) do
+                    if type(token) == "string" and type(label) == "string" then
+                        made[label] = token
+                    end
+                end
+            end
+        end
+        classTokens = made
+        map = made
+    end
+    if map[n] then
+        return map[n]
+    end
+    local upper = n:upper()
+    return field(_G, "RAID_CLASS_COLORS", upper) ~= nil and upper or nil
+end
+
+local function same(a: string?, b: string): boolean
+    return a ~= nil and a:lower() == b:lower()
+end
+
+local function presenceOf(online: unknown, away: unknown, busy: unknown): string
+    if not secret.flag(online) then
+        return "offline"
+    end
+    if secret.flag(busy) then
+        return "busy"
+    end
+    if secret.flag(away) then
+        return "away"
+    end
+    return "online"
+end
+
+-- A Battle.net friend's account.
+local function fromBnet(p: Person, id: number)
+    local info = errors.try(field(C_BattleNet, "GetAccountInfoByID"), id)
+    if type(info) ~= "table" then
+        return
+    end
+    local tag = asString(field(info, "battleTag"))
+    if tag then
+        local nm, num = tag:match("^(.-)(#%d+)$")
+        p.name = nm or tag
+        p.tag = num
+    end
+    local game = field(info, "gameAccountInfo")
+    local online = type(game) == "table" and secret.flag(field(game, "isOnline"))
+    p.presence = presenceOf(online, field(info, "isAFK"), field(info, "isDND"))
+    if type(game) == "table" then
+        local character = asString(field(game, "characterName"))
+        if character and character ~= "" then
+            p.character = character
+            p.class = classToken(field(game, "className"))
+            p.race = asString(field(game, "raceName"))
+            local level = asNumber(field(game, "characterLevel"))
+            p.level = level and level > 0 and level or nil
+            p.zone = asString(field(game, "areaName"))
+            p.gameAccountID = asNumber(field(game, "gameAccountID"))
+        end
+    end
+end
+
+-- A friend on the friends list, or a Battle.net friend playing this character.
+local function fromFriends(p: Person, name: string): boolean
+    local info = errors.try(field(C_FriendList, "GetFriendInfo"), name)
+    if type(info) == "table" and asString(field(info, "name")) then
+        p.friend = true
+        local connected = field(info, "connected")
+        p.presence = presenceOf(connected, field(info, "afk"), field(info, "dnd"))
+        local level = asNumber(field(info, "level"))
+        p.level = level and level > 0 and level or p.level
+        p.zone = asString(field(info, "area")) or p.zone
+        p.class = classToken(field(info, "className")) or p.class
+        return true
+    end
+    for i = 1, asNumber((errors.try(field(_G, "BNGetNumFriends")))) or 0 do
+        local acc = errors.try(field(C_BattleNet, "GetFriendAccountInfo"), i)
+        local game = type(acc) == "table" and field(acc, "gameAccountInfo") or nil
+        if type(game) == "table" and same(asString(field(game, "characterName")), name) then
+            p.friend = true
+            p.presence = presenceOf(field(game, "isOnline"), field(acc, "isAFK"), field(acc, "isDND"))
+            local level = asNumber(field(game, "characterLevel"))
+            p.level = level and level > 0 and level or p.level
+            p.zone = asString(field(game, "areaName")) or p.zone
+            p.class = classToken(field(game, "className")) or p.class
+            p.race = asString(field(game, "raceName")) or p.race
+            return true
+        end
+    end
+    return false
+end
+
+-- A member of your guild.
+local function fromGuild(p: Person, name: string): boolean
+    if not IsInGuild() then
+        return false
+    end
+    for i = 1, (GetNumGuildMembers()) or 0 do
+        local full, _, _, level, _, zone, _, _, online, status, file = GetGuildRosterInfo(i)
+        local whole = asString(full)
+        if whole and (same(whole, name) or same(Ambiguate(whole, "none"), name)) then
+            p.guildmate = true
+            p.guild = asString((GetGuildInfo("player"))) or p.guild
+            p.level = asNumber(level) or p.level
+            p.zone = asString(zone) or p.zone
+            p.class = asString(file) or p.class
+            if p.presence == nil or p.presence == "offline" then
+                local s = asNumber(status) or 0
+                p.presence = presenceOf(online, s == 1, s == 2)
+            end
+            return true
+        end
+    end
+    return false
+end
+
+export function personOf(c: Conversation): Person
+    local p: Person = {
+        name = c.name,
+        bnet = c.bnet ~= nil,
+        friend = false,
+        guildmate = false,
+        stranger = false,
+        class = c.class,
+        race = c.race,
+    }
+    local id = c.bnet
+    if id then
+        fromBnet(p, id)
+        return p
+    end
+    local friend = fromFriends(p, c.name)
+    local member = fromGuild(p, c.name)
+    p.stranger = not friend and not member
+    local who = c.who
+    if who then
+        p.level = p.level or who.level
+        p.guild = p.guild or who.guild
+        p.zone = p.zone or who.zone
+        p.race = p.race or who.race
+        p.class = p.class or who.class
+        if p.stranger then
+            p.whoAt = who.at
+        end
+    end
+    if c.offline then
+        p.presence = "offline"
+    end
+    return p
+end
+
+--------------------------------------------------------------------------------
+-- The header's lines as text
+--------------------------------------------------------------------------------
+
+local function className(token: string?): string?
+    if not token then
+        return nil
+    end
+    return asString(field(_G, "LOCALIZED_CLASS_NAMES_MALE", token)) or (token:sub(1, 1) .. token:sub(2):lower())
+end
+
+-- "Level 60 Human Warrior" (what's known of it).
+export function classLine(p: Person): string
+    local parts: string[] = {}
+    if p.level then
+        parts[#parts + 1] = "Level " .. p.level
+    end
+    if p.race then
+        parts[#parts + 1] = p.race
+    end
+    local cls = className(p.class)
+    if cls then
+        parts[#parts + 1] = cls
+    end
+    return table.concat(parts, " ")
+end
+
+-- "Ashen Covenant · Stormwind City"; a Battle.net friend's zone.
+export function placeLine(p: Person): string
+    local parts: string[] = {}
+    if p.guild and not p.bnet then
+        parts[#parts + 1] = p.guild
+    end
+    if p.zone and p.zone ~= "" then
+        parts[#parts + 1] = p.zone
+    end
+    return table.concat(parts, " \194\183 ")
+end
+
+export function presenceWord(p: Person): string?
+    local s = p.presence
+    if s == "offline" then
+        return "Offline"
+    elseif s == "away" then
+        return "Away"
+    elseif s == "busy" then
+        return "Busy"
+    elseif s == "online" then
+        return "Online"
+    end
+    return nil
+end
+
+export function badges(p: Person): string[]
+    local out: string[] = {}
+    if p.bnet then
+        out[#out + 1] = "Battle.net"
+    end
+    if p.friend then
+        out[#out + 1] = "Friend"
+    end
+    if p.guildmate then
+        out[#out + 1] = "Guild"
+    end
+    return out
+end
+
+-- "From Who · 3 min ago"
+export function whoLine(p: Person, now: number): string?
+    local at = p.whoAt
+    if not at then
+        return nil
+    end
+    local mins = math.floor((now - at) / 60)
+    return "From Who \194\183 " .. (mins < 1 and "just now" or (mins .. " min ago"))
+end
