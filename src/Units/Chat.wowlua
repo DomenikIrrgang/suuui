@@ -35,6 +35,9 @@
 --   SearchPage  the Search tab's page and the search run
 --   Recall      the input's history, Up and Down
 --   GlobalTab   the global channels in a tab of their own
+--   Whispers    Whisper windows: the Whispers window and the chat's
+--               Whispers button, in place of the whisper tabs (its own
+--               parts in Units/Chat/Whispers/)
 --   Lines, Search, Input, Tabs   the text work, as data (no frames)
 -- This file keeps the module: its settings, the skinning of Blizzard's
 -- windows and ChatFrame1's place, the windows' refresh, the idle fade, a
@@ -65,6 +68,7 @@ import * as chatKept from "./Chat/Kept"
 import * as chatSearchPage from "./Chat/SearchPage"
 import * as chatRecall from "./Chat/Recall"
 import * as chatGlobalTab from "./Chat/GlobalTab"
+import WhisperWindows, settingsGroup as whisperSettings from "./Chat/Whispers"
 
 local UI, T = SuuUI.UI, SuuUI.Tokens
 local S = T.space
@@ -83,6 +87,12 @@ local DEFAULTS = {
     recall = true, -- Up and Down bring back what you sent
     keepHistory = true, -- each tab's last lines and the whispers kept across logouts
     tabReorder = "drag", -- "drag": drag a tab anytime; "edit": only in edit mode
+    -- Whisper windows (Units/Chat/Whispers): off by default
+    whisperWindows = false,
+    whisperAutoOpen = true, -- a new whisper opens the Whispers window
+    whisperTextSize = 13,
+    whisperBackground = 90, -- % of the window's ground
+    whisperEarlier = true, -- the earlier conversation from kept chat
 }
 
 local M: ChatModule
@@ -133,6 +143,10 @@ local SECTION: SettingsSection = {
     label = "Chat",
     category = "World",
     order = 20,
+    preview = function(parent: Frame): Frame
+        return M:Whispers():Preview(parent)
+    end,
+    previewTitle = "Live preview \194\183 Whisper windows",
     groups = {
         {
             title = "Chat",
@@ -384,6 +398,9 @@ export class ChatModule extends Module<typeof(DEFAULTS)>
     warnedGlobal: boolean? = nil
     anchorHooked: boolean? = nil
     driver: Frame? = nil
+    -- Whisper windows (Units/Chat/Whispers)
+    whisperWin: WhisperWindows? = nil
+    whisperGroup: boolean? = nil
 
     constructor()
         super({
@@ -398,6 +415,13 @@ export class ChatModule extends Module<typeof(DEFAULTS)>
 
     function Panel(): ChatPanel
         return (assert(self.panel, "no chat panel"))
+    end
+
+    -- Whisper windows: the Whispers window, the chat's button (Units/Chat/Whispers).
+    function Whispers(): WhisperWindows
+        local w = self.whisperWin or WhisperWindows.new(self)
+        self.whisperWin = w
+        return w
     end
 
     ----------------------------------------------------------------------------
@@ -1122,7 +1146,13 @@ export class ChatModule extends Module<typeof(DEFAULTS)>
         -- the lines' box (tabs and lines, without the input): the command
         -- palette opens over it
         SuuUI.PublishAnchor("chat", p.box, self)
+        -- Settings › Chat › Whisper windows: after Windows, before Kept chat
+        if not self.whisperGroup then
+            self.whisperGroup = true
+            table.insert(assert(SECTION.groups), 3, whisperSettings(self))
+        end
         self:RegisterSettings(SECTION)
+        self:Whispers():Start()
         self:Wake()
         self:SkinSoon()
         -- Blizzard places ChatFrame1 again (Edit Mode, layout passes): ours again

@@ -1,0 +1,94 @@
+-- Units/Chat/Whispers/Person: who a conversation is with (a Battle.net
+-- friend's account, a guild member, a stranger's whisper and Who), and the
+-- header's lines.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import Store from "/Units/Chat/Whispers/Store"
+import * as person from "/Units/Chat/Whispers/Person"
+import expectNoErrors from "../../../../helpers"
+
+@afterEach
+local function cleanup()
+    expectNoErrors()
+end
+
+@test("a class token from its name in the client's language")
+local function tokens()
+    expect(person.classToken("Warrior")).toBe("WARRIOR")
+    expect(person.classToken("Priest")).toBe("PRIEST")
+    expect(person.classToken("")).toBeNil()
+    expect(person.classToken(nil)).toBeNil()
+end
+
+@test("a stranger: only what the whisper said; after Who: level, guild and zone, dated")
+local function stranger()
+    local s = Store.new()
+    local c = s:Add("otherplayer", "Otherplayer", "in", "hi", 1)
+    c.class, c.race = "MAGE", "Gnome"
+    local p = person.personOf(c)
+    expect(p.stranger).toBe(true)
+    expect(p.presence).toBeNil()
+    expect(person.classLine(p)).toBe("Gnome Mage")
+    expect(person.badges(p)).toEqual({})
+    c.who = { level = 41, guild = "Some Guild", zone = "Duskwood", at = 1000 }
+    p = person.personOf(c)
+    expect(person.classLine(p)).toBe("Level 41 Gnome Mage")
+    expect(person.placeLine(p)).toBe("Some Guild \194\183 Duskwood")
+    expect(person.whoLine(p, 1010)).toBe("From Who \194\183 just now")
+    expect(person.whoLine(p, 1000 + 180)).toBe("From Who \194\183 3 min ago")
+    c.offline = true
+    expect(person.presenceWord(person.personOf(c))).toBe("Offline")
+end
+
+@test("a guild member from the roster: the Guild badge, level, zone and online")
+local function guildmate()
+    mock.joinGuild({ name = "Test Guild", members = { { name = "Tamsin", class = "DRUID", level = 58, zone = "Moonglade", online = true } } })
+    mock.advanceTime(1)
+    local s = Store.new()
+    local c = s:Add("tamsin", "Tamsin", "in", "hi", 1)
+    local p = person.personOf(c)
+    expect(p.guildmate).toBe(true)
+    expect(p.stranger).toBe(false)
+    expect(p.level).toBe(58)
+    expect(p.zone).toBe("Moonglade")
+    expect(p.class).toBe("DRUID")
+    expect(p.presence).toBe("online")
+    expect(person.badges(p)).toEqual({ "Guild" })
+    mock.leaveGuild()
+end
+
+@test("a Battle.net friend: the BattleTag, the character they play, online or away")
+local function bnet()
+    mock.fake("C_BattleNet.GetAccountInfoByID", function(id: number): unknown
+        return {
+            bnetAccountID = id,
+            battleTag = "Somebody#1187",
+            isAFK = true,
+            isDND = false,
+            gameAccountInfo = {
+                characterName = "Otherchar",
+                className = "Priest",
+                raceName = "Human",
+                characterLevel = 60,
+                areaName = "Ironforge",
+                isOnline = true,
+                gameAccountID = 7,
+            },
+        }
+    end)
+    local s = Store.new()
+    local c = s:Add("bn:42", "Somebody", "in", "hey", 1)
+    c.bnet = 42
+    local p = person.personOf(c)
+    expect(p.bnet).toBe(true)
+    expect(p.name).toBe("Somebody")
+    expect(p.tag).toBe("#1187")
+    expect(p.character).toBe("Otherchar")
+    expect(p.class).toBe("PRIEST")
+    expect(p.gameAccountID).toBe(7)
+    expect(p.presence).toBe("away")
+    expect(person.classLine(p)).toBe("Level 60 Human Priest")
+    expect(person.placeLine(p)).toBe("Ironforge")
+    expect(person.badges(p)).toEqual({ "Battle.net" })
+end

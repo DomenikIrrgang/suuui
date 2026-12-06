@@ -1,0 +1,58 @@
+-- Units/Chat/Whispers/Row: a conversation's row (the name in class colour,
+-- the time, the unread count, the newest line or a search's, the match
+-- marked; a click picks it, the cross on hover takes it off the list).
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import Store from "/Units/Chat/Whispers/Store"
+import type Conversation from "/Units/Chat/Whispers/Store"
+import Row, whenText, marked from "/Units/Chat/Whispers/Row"
+import expectNoErrors, newParent from "../../../../helpers"
+
+@afterEach
+local function cleanup()
+    expectNoErrors()
+end
+
+@test("the time: today's clock, Yesterday, else the date")
+local function when()
+    local now = time()
+    expect(whenText(now, now)).toBe(date("%H:%M", now))
+    expect(whenText(now - 86400, now)).toBe("Yesterday")
+    expect(whenText(now - 5 * 86400, now)).toBe(date("%d %b", now - 5 * 86400))
+    expect(whenText(0, now)).toBe("")
+end
+
+@test("the match in ink, the rest as it was")
+local function mark()
+    expect(marked("Forming Deadmines now", "dead", "ffffff")).toBe("Forming |cffffffffDead|rmines now")
+    expect(marked("hello", nil, "ffffff")).toBe("hello")
+    expect(marked("hello", "zz", "ffffff")).toBe("hello")
+end
+
+@test("a row: name, unread count, the newest line; a click picks it, the cross removes it")
+local function row()
+    local s = Store.new()
+    local c = s:Add("tamsin", "Tamsin", "in", "hi", time(), true)
+    c.class = "DRUID"
+    local r = Row.new(newParent())
+    r:SetWidth(200)
+    local picked: Conversation? = nil
+    local removed: Conversation? = nil
+    r.onPick = function(x: Conversation)
+        picked = x
+    end
+    r.onRemove = function(x: Conversation)
+        removed = x
+    end
+    r:SetConversation(c, false, nil, nil, time())
+    expect(r.name:GetText()).toBe("Tamsin")
+    expect(r.count:GetText()).toBe("1")
+    expect(r.prev:GetText()).toBe("hi")
+    mock.click(r)
+    expect(picked).toBe(c)
+    mock.hover(r)
+    expect(r.remove:IsShown()).toBe(true)
+    mock.click(r.remove)
+    expect(removed).toBe(c)
+end

@@ -1,0 +1,51 @@
+-- Units/Chat/Whispers/Send: the box's line sent with the game's send (a
+-- player's whisper, a Battle.net friend's), cut to what the game sends; in
+-- a fight the chat line is set to them instead (the 0.24 way).
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import Store from "/Units/Chat/Whispers/Store"
+import * as send from "/Units/Chat/Whispers/Send"
+import expectNoErrors, aimedChat, clearAim from "../../../../helpers"
+
+@afterEach
+local function cleanup()
+    clearAim()
+    if InCombatLockdown() then
+        mock.player:leaveCombat()
+    end
+    expectNoErrors()
+end
+
+@test("sent from the box by default: a player's whisper; nothing for an empty line")
+local function player()
+    expect(send.SEND_FROM_BOX).toBe(true)
+    local spy = mock.stub(C_ChatInfo, "SendChatMessage", function(_: string, _: string?, _: number?, _: unknown) end)
+    local c = Store.new():Add("tamsin", "Tamsin", "in", "hi", 1)
+    expect((send.send(c, "  hello  "))).toBe("sent")
+    expect(spy).toHaveBeenCalledWith("hello", "WHISPER", nil, "Tamsin")
+    expect((send.send(c, "   "))).toBe("empty")
+    send.send(c, string.rep("a", 300))
+    expect(spy).toHaveBeenCalledWith(string.rep("a", 255), "WHISPER", nil, "Tamsin")
+end
+
+@test("a Battle.net friend's by account")
+local function bnet()
+    local spy = mock.fake("C_BattleNet.SendWhisper", function(_: number, _: string): boolean
+        return true
+    end)
+    local c = Store.new():Add("bn:42", "Somebody", "in", "hey", 1)
+    c.bnet = 42
+    expect((send.send(c, "hi"))).toBe("sent")
+    expect(spy).toHaveBeenCalledWith(42, "hi")
+end
+
+@test("in a fight: the chat line set to them, nothing sent from the box")
+local function inFight()
+    local spy = mock.stub(C_ChatInfo, "SendChatMessage", function(_: string, _: string?, _: number?, _: unknown) end)
+    mock.player:enterCombat()
+    local c = Store.new():Add("tamsin", "Tamsin", "in", "hi", 1)
+    expect((send.send(c, "hello"))).toBe("aimed")
+    expect(spy).never.toHaveBeenCalled()
+    expect(aimedChat()).toBe("WHISPER Tamsin")
+end

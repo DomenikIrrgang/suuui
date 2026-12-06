@@ -1,0 +1,59 @@
+-- Units/Chat/Whispers/Notes: the note when the window doesn't open by
+-- itself: one per whisper, one for a burst, one after a fight; Open opens
+-- the window.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import Store from "/Units/Chat/Whispers/Store"
+import type Conversation from "/Units/Chat/Whispers/Store"
+import Notes, names from "/Units/Chat/Whispers/Notes"
+import expectNoErrors from "../../../../helpers"
+
+@afterEach
+local function cleanup()
+    expectNoErrors()
+end
+
+local function capture(): { [string]: any }[]
+    local list: { [string]: any }[] = {}
+    mock.stub(SuuUI, "Notify", function(def: { [string]: any }): string?
+        list[#list + 1] = def
+        return nil
+    end)
+    return list
+end
+
+@test("names in words")
+local function words()
+    expect(names({ "A" })).toBe("A")
+    expect(names({ "A", "B" })).toBe("A and B")
+    expect(names({ "A", "B", "C" })).toBe("A, B and C")
+end
+
+@test("a whisper: who and what, 8 seconds, Open opens it; a burst: one note with the names")
+local function notes()
+    local list = capture()
+    local opened: Conversation? = nil
+    local n = Notes.new(function(c: Conversation?)
+        opened = c
+    end)
+    local s = Store.new()
+    local t = s:Add("tamsin", "Tamsin", "in", "hi", 1)
+    t.class = "DRUID"
+    n:Whisper(t, "hi")
+    expect(list[1].title).toBe("Tamsin")
+    expect(list[1].body).toBe("hi")
+    expect(list[1].category).toBe("Whisper")
+    expect(list[1].duration).toBe(8)
+    list[1].actions[1].onClick()
+    expect(opened).toBe(t)
+    local o = s:Add("otherplayer", "Otherplayer", "in", "yo", 2)
+    n:Whisper(o, "yo")
+    expect(list[2].title).toBe("2 new whispers")
+    expect(list[2].body).toBe("Tamsin and Otherplayer")
+    mock.advanceTime(5)
+    n:Whisper(o, "again")
+    expect(list[3].title).toBe("Otherplayer")
+    n:AfterFight({ t, o }, 3)
+    expect(list[4].title).toBe("3 whispers during the fight")
+end

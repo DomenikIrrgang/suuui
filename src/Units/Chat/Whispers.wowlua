@@ -1,0 +1,670 @@
+-- Units/Chat/Whispers.wowlua
+-- Whisper windows (design page "Whisper windows", option B; asked for
+-- 2026-12-06): one Whispers window with every conversation (players' and
+-- Battle.net friends' whispers), and a Whispers button on the chat with the
+-- unread count and a list with a search. Settings › Chat › Whisper windows,
+-- off by default. While on it replaces SuuUI's whisper tabs: no whisper tab
+-- shows in the chat (Blizzard's whisper windows stay, unseen). Whispers
+-- still show in the chat as they do without whisper tabs (in General, or
+-- wherever the game's chat settings put them), in and out of fights: the
+-- window is extra (the user's rule, 2026-12-06, over the design's "they
+-- leave General").
+--
+--   - A new whisper opens the window on its conversation if it is closed
+--     (Open on a new whisper, on by default; off: a note in the stack says
+--     who wrote, Units/Chat/Whispers/Notes); if it is open the conversation
+--     goes to the top of the list and the pane stays where you are.
+--   - In a fight (the user's rule, over the design's): the window hides as
+--     the fight starts and opens again when it ends if it was open; a
+--     whisper in a fight never opens it, it counts on the button; after the
+--     fight the window opens (Open on a new whisper on) or a note sums up
+--     what came. The window is no protected frame and has no protected
+--     child: hiding it in a fight is allowed (its secure Target button is
+--     apart, placed by screen position, and hides as the fight starts).
+--   - Whisper on a name (the chat's menu, a click on a name, the Search
+--     tab) opens the window on that player, out of combat; in a fight it
+--     sets the chat line as since 0.24.
+--   - The box sends from SuuUI's own EditBox (Units/Chat/Whispers/Send:
+--     why that keeps the chat untainted, and the fallback).
+--   - A whisper whose sender or text is secret (an encounter's chat
+--     lockdown) shows only in the chat, as the game writes it: never in the
+--     window, never kept.
+--
+-- The parts, beside this file in Units/Chat/Whispers/: Store (the
+-- conversations as data, kept chat's whispers read back, the search),
+-- Person (who someone is, the header's text), Send (the box's line sent),
+-- Row (a conversation's row), Window (the window), Button (the chat's
+-- button and its list), Notes (the notes). This file keeps the feature's
+-- settings, the events, the fight, and what the chat asks of it.
+
+import SuuUI from "/Core/API"
+import type SettingsGroupDef from "/Core/API"
+import type ChatModule from "../Chat"
+import Store, keyOf, bnetKey, parseKept from "./Whispers/Store"
+import type Conversation from "./Whispers/Store"
+import type Person from "./Whispers/Person"
+import * as person from "./Whispers/Person"
+import * as send from "./Whispers/Send"
+import WhisperWindow, sampleStore from "./Whispers/Window"
+import WhisperButton from "./Whispers/Button"
+import Notes from "./Whispers/Notes"
+import * as chatKept from "./Kept"
+import * as secret from "wowlua:secret"
+import * as tbl from "wowlua:table"
+import * as errors from "wowlua:errors"
+import * as chat from "wowlua:chat"
+import invite as groupInvite, inviteBnet from "wowlua:unit"
+
+local T = SuuUI.Tokens
+local S = T.space
+local field, asString, asNumber = tbl.field, secret.asString, secret.asNumber
+
+local WHISPER_EVENTS: EventName[] = {
+    "CHAT_MSG_WHISPER",
+    "CHAT_MSG_WHISPER_INFORM",
+    "CHAT_MSG_BN_WHISPER",
+    "CHAT_MSG_BN_WHISPER_INFORM",
+}
+
+-- Settings › Chat › Whisper windows (a group of the Chat section, after
+-- Windows and before Kept chat).
+export function settingsGroup(m: ChatModule): SettingsGroupDef
+    local function off(): (boolean, string)
+        return not m:Get("whisperWindows"), "Turn Whisper windows on first."
+    end
+    return {
+        title = "Whisper windows",
+        description = "Whispers and Battle.net whispers in a Whispers window of their own, with who they are, quick actions and your earlier conversation, and a Whispers button on the chat with the unread count. They replace the whisper tabs; whispers still show in the chat as well. Off by default.",
+        rows = {
+            {
+                key = "whisperWindows",
+                label = "Whisper windows",
+                control = "toggle",
+                description = "Off: whispers go to whisper tabs in the chat, as before. On: no whisper tabs; whispers show in the chat and in the Whispers window.",
+            },
+            {
+                key = "whisperAutoOpen",
+                label = "Open on a new whisper",
+                control = "toggle",
+                description = "A new whisper opens the Whispers window on its conversation. Off: a note says who wrote, and the count shows on the chat's Whispers button. In a fight the window hides and never opens by itself: whispers count on the button, and it opens when the fight ends (it opens again too if it was open).",
+                disabled = off,
+            },
+            {
+                key = "whisperTextSize",
+                label = "Text size",
+                control = "stepper",
+                min = 10,
+                max = 18,
+                step = 1,
+                unit = "px",
+                description = "The lines in the Whispers window.",
+                disabled = off,
+            },
+            {
+                key = "whisperBackground",
+                label = "Background",
+                control = "slider",
+                min = 40,
+                max = 100,
+                step = 5,
+                unit = "%",
+                description = "How much of the world shows through the Whispers window.",
+                disabled = off,
+            },
+            {
+                key = "whisperEarlier",
+                label = "Show earlier conversation",
+                control = "toggle",
+                description = "From kept chat: your last 200 whispers, dimmed above the Earlier divider. Kept chat (in this section) turns keeping off or clears it.",
+                disabled = off,
+            },
+        },
+    }
+end
+
+export class WhisperWindows
+    readonly m: ChatModule
+    store: Store = Store.new()
+    window: WhisperWindow? = nil
+    button: WhisperButton? = nil
+    previewWindow: WhisperWindow? = nil
+    notes: Notes
+    -- whether the feature is on (applied), a fight under way, the window to
+    -- open again after it, what came in it
+    on: boolean = false
+    fighting: boolean = false
+    reopen: boolean = false
+    arrived: Conversation[] = {}
+    arrivedCount: number = 0
+    -- the conversation a Who search is for
+    whoFor: Conversation? = nil
+    started: boolean = false
+
+    constructor(m: ChatModule)
+        self.m = m
+        self.notes = Notes.new(function(c: Conversation?)
+            self:OpenWindow(c)
+        end)
+    end
+
+    ----------------------------------------------------------------------------
+    -- Settings
+    ----------------------------------------------------------------------------
+
+    function Enabled(): boolean
+        return self.m:Get("whisperWindows") == true
+    end
+    function TextSize(): number
+        return self.m:Get("whisperTextSize")
+    end
+    function Background(): number
+        return self.m:Get("whisperBackground")
+    end
+    function ShowEarlier(): boolean
+        return self.m:Get("whisperEarlier") == true
+    end
+    function AutoOpen(): boolean
+        return self.m:Get("whisperAutoOpen") == true
+    end
+
+    ----------------------------------------------------------------------------
+    -- Lifecycle
+    ----------------------------------------------------------------------------
+
+    -- With the chat's OnEnable: the events and the settings watched.
+    function Start()
+        if self.started then
+            return
+        end
+        self.started = true
+        local m = self.m
+        for _, e in ipairs(WHISPER_EVENTS) do
+            m:OnGameEvent(e, function(name: string, ...: unknown)
+                if self.on then
+                    self:OnWhisper(name, ...)
+                end
+            end)
+        end
+        m:OnGameEvent("CHAT_MSG_SYSTEM", function(_, text: unknown)
+            if self.on then
+                self:OnSystem(text)
+            end
+        end)
+        m:OnGameEvent("WHO_LIST_UPDATE", function()
+            if self.on then
+                self:ReadWho()
+            end
+        end)
+        m:OnGameEvent("PLAYER_REGEN_DISABLED", function()
+            self:FightStart()
+        end)
+        m:OnGameEvent("PLAYER_REGEN_ENABLED", function()
+            self:FightEnd()
+        end)
+        m:Watch("whisperWindows", function()
+            self:Apply()
+        end)
+        for _, key in ipairs({ "whisperTextSize", "whisperBackground", "whisperEarlier" }) do
+            m:Watch(key :: any, function()
+                self:Look()
+            end)
+        end
+        self:Apply()
+    end
+
+    -- On or off, as the setting says. On: the conversations from kept chat
+    -- and the open whisper tabs, the button on the chat, the whisper tabs
+    -- gone. Off: the window, the button and the conversations gone, the
+    -- whisper tabs back.
+    function Apply()
+        local on = self:Enabled()
+        if on == self.on then
+            return
+        end
+        self.on = on
+        if on then
+            self:Seed()
+            self:Button():Show()
+            self:PlaceButton()
+        else
+            local w = self.window
+            if w then
+                w.frame:Hide()
+            end
+            local b = self.button
+            if b then
+                b.drop:Hide()
+                b:Hide()
+            end
+            self.store:Clear()
+            self.reopen, self.arrived, self.arrivedCount = false, {}, 0
+        end
+        self.m:WindowsChanged()
+    end
+
+    -- The conversations from kept chat's whispers (earlier sessions' and
+    -- this session's so far): Units/Chat/Kept keeps them in the game's form.
+    function Seed()
+        local getFmt, informFmt = field(_G, "CHAT_WHISPER_GET"), field(_G, "CHAT_WHISPER_INFORM_GET")
+        for _, w in ipairs(self.m.whispers) do
+            local dir, name, text = parseKept(w.text, getFmt, informFmt)
+            if dir and name and text then
+                local key = keyOf(name)
+                if w.old then
+                    self.store:AddEarlier(key, name, dir, text, w.at)
+                else
+                    self.store:Add(key, name, dir, text, w.at)
+                end
+            end
+        end
+    end
+
+    -- The chat's button, made the first time.
+    function Button(): WhisperButton
+        local b = self.button
+        if b then
+            return b
+        end
+        local made = WhisperButton.new(self, self.m:Panel().tabs)
+        self.button = made
+        return made
+    end
+
+    -- At the right end of the chat's tab row.
+    function PlaceButton()
+        local b = self.button
+        if b then
+            b:ClearAllPoints()
+            b:SetPoint("RIGHT", self.m:Panel().tabs, "RIGHT", 0, 1)
+        end
+    end
+
+    function Window(): WhisperWindow
+        local w = self.window
+        if w then
+            return w
+        end
+        local made = WhisperWindow.new(self, self.store)
+        self.window = made
+        self:Place()
+        return made
+    end
+
+    -- Where it was moved to, else under the micro menu on the left (where
+    -- the game opens its windows).
+    function Place()
+        local w = self.window
+        if not w then
+            return
+        end
+        local f = w.frame
+        f:ClearAllPoints()
+        local pos = self.m:CharData().whisperPos
+        local x, y = asNumber(field(pos, "x")), asNumber(field(pos, "y"))
+        if x and y then
+            f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x, y)
+            return
+        end
+        local menu = SuuUI.GetAnchor("microMenu")
+        if menu and menu:IsVisible() then
+            f:SetPoint("TOPLEFT", menu, "BOTTOMLEFT", 0, -S["space-5"])
+        else
+            f:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 28, -120)
+        end
+    end
+
+    -- Moved by its title: remembered for this character.
+    function Moved()
+        local w = self.window
+        if not w then
+            return
+        end
+        local f = w.frame
+        local left, top = f:GetLeft(), f:GetTop()
+        if not (left and top) then
+            return
+        end
+        local k = f:GetEffectiveScale() / UIParent:GetEffectiveScale()
+        self.m:CharData().whisperPos = { x = left * k, y = top * k }
+        self:Place()
+    end
+
+    -- A setting of its look changed: the window (and the preview) again.
+    function Look()
+        for _, w in ipairs({ self.window, self.previewWindow }) do
+            if w then
+                w:ApplyLook()
+            end
+        end
+    end
+
+    -- Something changed the conversations: the list and the button again.
+    function Changed()
+        local w = self.window
+        if w and w:IsShown() then
+            w:RefreshList()
+        end
+        local b = self.button
+        if b then
+            b:Look()
+            if b.drop:IsShown() then
+                b:Refresh()
+            end
+        end
+    end
+
+    ----------------------------------------------------------------------------
+    -- Whispers coming and going
+    ----------------------------------------------------------------------------
+
+    -- (text 1, sender 2, …, line ID 11, guid 12, bnSenderID 13)
+    function OnWhisper(event: string, ...: unknown)
+        local text, sender = asString((select(1, ...))), asString((select(2, ...)))
+        -- secret (an encounter's chat lockdown): only in the chat
+        if not text or not sender then
+            return
+        end
+        local bnet = event == "CHAT_MSG_BN_WHISPER" or event == "CHAT_MSG_BN_WHISPER_INFORM"
+        local incoming = event == "CHAT_MSG_WHISPER" or event == "CHAT_MSG_BN_WHISPER"
+        local key: string
+        local name = sender
+        local id: number? = nil
+        if bnet then
+            id = asNumber((select(13, ...)))
+            if not id then
+                return
+            end
+            key = bnetKey(id)
+            local info = errors.try(field(C_BattleNet, "GetAccountInfoByID"), id)
+            local tag = asString(field(info, "battleTag"))
+            name = tag and (tag:match("^(.-)#%d+$") or tag) or "Battle.net friend"
+        else
+            key = keyOf(sender)
+        end
+        local w = self.window
+        local reading = w ~= nil and w:IsShown() and w.selected ~= nil and w.selected.key == key
+        local c = self.store:Add(key, name, incoming and "in" or "out", text, time(), incoming and not reading)
+        if id then
+            c.bnet = id
+            local info = errors.try(field(C_BattleNet, "GetAccountInfoByID"), id)
+            local tag = asString(field(info, "battleTag"))
+            c.tag = tag and tag:match("(#%d+)$") or nil
+        else
+            local guid = asString((select(12, ...)))
+            if guid and guid ~= "" then
+                c.guid = guid
+                local _, class, race = errors.try(GetPlayerInfoByGUID, guid)
+                c.class = asString(class) or c.class
+                c.race = asString(race) or c.race
+            end
+        end
+        if not incoming then
+            self:Refreshed(c)
+            return
+        end
+        if w and w:IsShown() then
+            -- the pane stays where you are; the list shows the new line
+            if reading then
+                w:ShowConversation()
+            end
+            self:Changed()
+        elseif self.fighting or InCombatLockdown() then
+            local seen = false
+            for _, x in ipairs(self.arrived) do
+                seen = seen or x == c
+            end
+            if not seen then
+                self.arrived[#self.arrived + 1] = c
+            end
+            self.arrivedCount = self.arrivedCount + 1
+            self:Changed()
+        elseif self:AutoOpen() then
+            self:OpenWindow(c)
+        else
+            self.notes:Whisper(c, text)
+            self:Changed()
+        end
+    end
+
+    -- Your own line (or the game's) added: the pane if it shows it.
+    function Refreshed(c: Conversation)
+        local w = self.window
+        if w and w:IsShown() and w.selected == c then
+            w:ShowConversation()
+        end
+        self:Changed()
+    end
+
+    -- The game's "No player named … is currently playing": into that
+    -- conversation, which shows them offline until they write again.
+    function OnSystem(text: unknown)
+        local line = asString(text)
+        local fmt = asString(field(_G, "ERR_CHAT_PLAYER_NOT_FOUND_S"))
+        if not (line and fmt and fmt:find("%s", 1, true)) then
+            return
+        end
+        local pattern = "^" .. fmt:gsub("%%s", "\001"):gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0"):gsub("\001", "(.-)") .. "$"
+        local name = line:match(pattern)
+        local c = name and self.store:Get(keyOf(name))
+        if not c then
+            return
+        end
+        self.store:Add(c.key, c.name, "sys", line, time())
+        c.offline = true
+        self:Refreshed(c)
+    end
+
+    ----------------------------------------------------------------------------
+    -- The window
+    ----------------------------------------------------------------------------
+
+    -- Shown on `c` (else on the oldest unread, the open one, the newest).
+    -- Never in a fight: opening is held for its end.
+    function OpenWindow(c: Conversation?)
+        if not self.on then
+            return
+        end
+        if self.fighting or InCombatLockdown() then
+            self.reopen = true
+            return
+        end
+        local w = self:Window()
+        w:Open(c or self.store:OldestUnread())
+        self:Changed()
+    end
+
+    -- Whisper on a name (the chat's menu, a click on a name, the Search
+    -- tab): the window on that player's conversation (a new one if none);
+    -- in a fight the chat line is set to them, as since 0.24.
+    function OpenWith(name: string)
+        if self.fighting or InCombatLockdown() then
+            chat.whisper(name, ChatFrame1)
+            return
+        end
+        -- ("Name" finds "Name-Realm" too: keyOf)
+        local c = self.store:Get(keyOf(name))
+        self:OpenWindow(c or self:StartConversation(name, true))
+        local w = self.window
+        if w and w:IsShown() then
+            w.box.edit:SetFocus()
+        end
+    end
+
+    -- A conversation with nobody's lines yet (the list's "Whisper Name"):
+    -- nothing is sent until you write.
+    function StartConversation(name: string, quiet: boolean?): Conversation
+        local c = self.store:Ensure(keyOf(name), name)
+        if c.earlier and #c.entries == 0 then
+            c.earlier = false
+            c.lastAt = time()
+        end
+        if not quiet then
+            self:OpenWindow(c)
+            local w = self.window
+            if w and w:IsShown() then
+                w.box.edit:SetFocus()
+            end
+        end
+        return c
+    end
+
+    function WindowHidden()
+        self:Changed()
+    end
+
+    function Remove(c: Conversation)
+        self.store:Remove(c)
+        local w = self.window
+        if w and w.selected == c then
+            w.selected = nil
+            w:Refresh()
+        end
+        self:Changed()
+    end
+
+    function Person(c: Conversation): Person
+        return person.personOf(c)
+    end
+
+    function Send(c: Conversation, text: string): (string, boolean?)
+        return send.send(c, text)
+    end
+
+    -- The Earlier divider in the window's lines (kept chat's own).
+    function DividerText(log: ScrollingMessageFrameMixin & Frame): string
+        return chatKept.dividerText(self.m, { frame = log, lines = {}, raw = false }, self.m.loggedOutAt)
+    end
+
+    -- Invite, Add friend, Ignore, Who (Target is the secure button's).
+    function Action(c: Conversation, key: string)
+        local p = self:Person(c)
+        if key == "invite" then
+            local game = p.gameAccountID
+            if p.bnet and game then
+                inviteBnet(game)
+            elseif not p.bnet then
+                groupInvite(c.name)
+            end
+        elseif key == "friend" then
+            if SuuUI.AddFriend(c.name) then
+                self.m:Print("Friend request sent to " .. c.name .. ".")
+            end
+        elseif key == "ignore" then
+            errors.try(field(C_FriendList, "AddIgnore"), c.name)
+        elseif key == "who" then
+            self:Who(c)
+        end
+    end
+
+    -- A Who search for their name, from the click (the game allows no other).
+    function Who(c: Conversation)
+        self.whoFor = c
+        errors.try(field(C_FriendList, "SetWhoToUi"), true)
+        local origin = field(Enum, "SocialWhoOrigin", "Social")
+        errors.try(field(C_FriendList, "SendWho"), 'n-"' .. c.name .. '"', origin)
+    end
+
+    -- The Who results: level, guild, zone (and class, race) of the one asked.
+    function ReadWho()
+        local c = self.whoFor
+        if not c then
+            return
+        end
+        local count = asNumber((errors.try(field(C_FriendList, "GetNumWhoResults")))) or 0
+        for i = 1, count do
+            local info = errors.try(field(C_FriendList, "GetWhoInfo"), i)
+            local name = asString(field(info, "fullName"))
+            if name and name:lower() == c.name:lower() then
+                self.whoFor = nil
+                local level = asNumber(field(info, "level"))
+                c.who = {
+                    level = level and level > 0 and level or nil,
+                    guild = asString(field(info, "fullGuildName")),
+                    zone = asString(field(info, "area")),
+                    race = asString(field(info, "raceStr")),
+                    class = asString(field(info, "filename")),
+                    at = time(),
+                }
+                local g = c.who and c.who.guild
+                if g == "" and c.who then
+                    c.who.guild = nil
+                end
+                self:Refreshed(c)
+                return
+            end
+        end
+    end
+
+    ----------------------------------------------------------------------------
+    -- Fights: the window hides, whispers count, after it opens again
+    ----------------------------------------------------------------------------
+
+    -- (PLAYER_REGEN_DISABLED comes before the lockdown: the secure Target
+    -- button can still hide.)
+    function FightStart()
+        self.fighting = true
+        if not self.on then
+            return
+        end
+        local w = self.window
+        if w and w:IsShown() then
+            self.reopen = true
+            w:HideTarget()
+            w.frame:Hide()
+        end
+        local b = self.button
+        if b then
+            b.drop:Hide()
+        end
+    end
+
+    function FightEnd()
+        self.fighting = false
+        if not self.on then
+            return
+        end
+        local came, count = self.arrived, self.arrivedCount
+        self.arrived, self.arrivedCount = {}, 0
+        local reopen = self.reopen
+        self.reopen = false
+        if reopen or (count > 0 and self:AutoOpen()) then
+            self:OpenWindow(count > 0 and self.store:OldestUnread() or nil)
+        elseif count > 0 then
+            self.notes:AfterFight(came, count)
+        end
+    end
+
+    ----------------------------------------------------------------------------
+    -- The chat's questions
+    ----------------------------------------------------------------------------
+
+    -- Whether a window's tab is left out: a whisper window while on.
+    function HidesTab(cf: chat.Window): boolean
+        if not self.on then
+            return false
+        end
+        local kind = chat.conversation(cf)
+        return kind == "WHISPER" or kind == "BN_WHISPER"
+    end
+
+    -- The settings' preview: the window at real size, a placeholder
+    -- conversation, with the section's text size and background.
+    function Preview(parent: Frame): Frame
+        local w = self.previewWindow
+        if not w then
+            local made = WhisperWindow.new(self, sampleStore(), true)
+            self.previewWindow = made
+            w = made
+        end
+        local f = w.frame
+        f:SetParent(parent)
+        f:ClearAllPoints()
+        f:SetFrameStrata(parent:GetFrameStrata())
+        f:SetFrameLevel(parent:GetFrameLevel() + 2)
+        f:EnableMouse(false)
+        w:ApplyLook()
+        w.selected = nil
+        f:Show()
+        return f
+    end
+end

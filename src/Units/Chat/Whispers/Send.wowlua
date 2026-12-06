@@ -1,0 +1,73 @@
+-- Units/Chat/Whispers/Send.wowlua
+-- A line typed in the Whispers window's own box, sent (Units/Chat/Whispers).
+--
+-- Why this may be done at all (CHANGELOG 0.24.0): SuuUI's Whisper sets the
+-- chat line instead of opening it, because the game's functions that open
+-- the chat line (SendTell, OpenChat), called from addon code, write the
+-- chat's state (LAST_ACTIVE_CHAT_EDIT_BOX, ACTIVE_CHAT_EDIT_BOX, the input's
+-- text) as the addon's; the chat stays the addon's until /reload and the
+-- game blocks every line the player types in a fight. The window's box is
+-- SuuUI's own EditBox: sending from it touches none of the chat's state, it
+-- only calls the game's send (C_ChatInfo.SendChatMessage, or
+-- C_BattleNet.SendWhisper for a Battle.net friend) from the player's Enter.
+-- That call is the addon's, so in a fight the game may refuse it ("Blocked
+-- in combat: SendChatMessage()"); the window hides in fights, and a send
+-- in a fight goes the 0.24 way instead: the chat line is set to whisper
+-- them, and the player's Enter opens it.
+--
+-- SEND_FROM_BOX is the default until /suu probe whispers send confirms it
+-- in game (a whisper sent from an addon's own box out of combat, the chat
+-- untainted afterwards). Set it false to fall back to the 0.24 way always.
+
+import type Conversation from "./Store"
+import * as tbl from "wowlua:table"
+import * as errors from "wowlua:errors"
+import * as secret from "wowlua:secret"
+import * as chat from "wowlua:chat"
+
+local field = tbl.field
+
+-- (to confirm in game: /suu probe whispers send and send bnet)
+export const SEND_FROM_BOX = true
+
+-- The longest line the game sends.
+export const MAX_LETTERS = 255
+
+local function fn(t: unknown, key: string): unknown
+    local f = field(t, key)
+    return type(f) == "function" and f or nil
+end
+
+-- The chat line aimed at them instead (the 0.24 way): true when it was
+-- open (its header changed), false when the player's Enter opens it so.
+export function aim(c: Conversation): boolean
+    local id = c.bnet
+    if id then
+        local info = errors.try(field(C_BattleNet, "GetAccountInfoByID"), id)
+        local account = secret.asString(field(info, "accountName"))
+        return account ~= nil and chat.whisperBnet(account)
+    end
+    return chat.whisper(c.name)
+end
+
+-- "sent" (gone out from the box), "aimed" (the chat line set to them:
+-- `open` whether it was open), or "empty".
+export function send(c: Conversation, text: string): (string, boolean?)
+    local line = strtrim(text)
+    if line == "" then
+        return "empty"
+    end
+    line = line:sub(1, MAX_LETTERS)
+    if not SEND_FROM_BOX or InCombatLockdown() then
+        return "aimed", aim(c)
+    end
+    local id = c.bnet
+    if id then
+        local f = fn(C_BattleNet, "SendWhisper") or fn(_G, "BNSendWhisper")
+        errors.try(f, id, line)
+        return "sent"
+    end
+    local f = fn(C_ChatInfo, "SendChatMessage") or fn(_G, "SendChatMessage")
+    errors.try(f, line, "WHISPER", nil, c.name)
+    return "sent"
+end
