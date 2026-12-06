@@ -1,0 +1,302 @@
+-- Units/Blessings/Window/Parts.wowlua
+-- The window's parts (Blessings/Window): its sizes; the meta and a
+-- paladin's source in words; a cell of the table (a blessing's icon, its
+-- words, a tag; a menu where you may change it), a row of cells (a class,
+-- or a player under their open class), a paladin's chip in the strip and
+-- a banner.
+
+import SuuUI from "/Core/API"
+import type Text, Icon, StateBadge from "/Core/API"
+import field from "wowlua:table"
+import * as secret from "wowlua:secret"
+import * as data from "../Data"
+import type BlessingKey from "../Data"
+import type Paladin from "../Store"
+
+local UI, T = SuuUI.UI, SuuUI.Tokens
+local S = T.space
+
+export const WIDTH = 820
+export const HEIGHT = 600
+
+-- the content's width (inside the window's padding)
+export const INNER = WIDTH - 2 * 24
+export const NAME_W = 196
+export const ROW_H = 26
+export const HEAD_H = 22
+local ICON = 16
+local CLASS_TEXTURE = "Interface\\Glues\\CharacterCreate\\UI-CharacterCreate-Classes"
+export const ROLE_SKIN: { [string]: string } = { TANK = "role-tank", HEALER = "role-healer", DAMAGER = "role-damage" }
+
+-- A paladin column's width for `n` paladins.
+export function columnWidth(n: number): number
+    if n <= 0 then
+        return 0
+    end
+    local w = n > 2 and 128 or 160
+    return math.min(w, math.floor((INNER - NAME_W - 120) / n))
+end
+
+export function plural(n: number, one: string, many: string): string
+    return n .. " " .. (n == 1 and one or many)
+end
+
+-- The window's meta: "Raid · 20 players · 2 paladins", "Solo".
+export function meta(group: string, players: number, paladins: number): string
+    if group == "solo" then
+        return "Solo"
+    end
+    return ("%s \194\183 %s \194\183 %s"):format(
+        group == "raid" and "Raid" or "Party",
+        plural(players, "player", "players"),
+        plural(paladins, "paladin", "paladins")
+    )
+end
+
+export function classToken(class: string): string
+    return "class-" .. class:lower()
+end
+
+-- A class's icon on a texture (the game's class sheet).
+export function classArt(tex: Texture, class: string)
+    local c = field(_G, "CLASS_ICON_TCOORDS", class)
+    tex:SetTexture(CLASS_TEXTURE)
+    if type(c) == "table" then
+        local t = c :: { [number]: unknown }
+        tex:SetTexCoord(
+            secret.asNumber(t[1]) or 0,
+            secret.asNumber(t[2]) or 1,
+            secret.asNumber(t[3]) or 0,
+            secret.asNumber(t[4]) or 1
+        )
+    end
+end
+
+-- Where a paladin's assignments come from, in a few words, and its colour.
+export function sourceText(p: Paladin, quiet: boolean): (string, string)
+    if p.you then
+        return quiet and "Other addon" or "SuuUI", "ink-muted"
+    end
+    if p.source == "suuui" then
+        return "SuuUI", "ink-muted"
+    end
+    if p.source == "other" then
+        return "Other addon", "ink-muted"
+    end
+    return "Not heard", "amber"
+end
+
+--------------------------------------------------------------------------------
+-- Parts: a cell (icon, words, a tag), a row of them, a paladin's chip
+--------------------------------------------------------------------------------
+
+-- One cell of the table: a button (a menu where you may change it).
+export class Cell extends Button
+    readonly hover: Texture
+    readonly icon: Icon
+    readonly words: Text
+    readonly tag: Text
+    readonly dot: Texture
+    onPick: (() -> ())? = nil
+
+    constructor(parent: Frame)
+        super(nil, parent)
+        self:SetHeight(ROW_H)
+        self.hover = UI.Fill(self, "arcane-soft", "BACKGROUND", 1)
+        self.hover:SetAllPoints()
+        self.hover:Hide()
+        self.icon = UI.Icon(self, ICON)
+        self.icon:SetPoint("LEFT", 0, 0)
+        self.dot = self:CreateTexture(nil, "ARTWORK")
+        self.dot:SetSize(6, 6)
+        self.dot:SetPoint("LEFT", 5, 0)
+        UI.Skin(self.dot, "circle-fill")
+        UI.Paint(self.dot, "ink-faint")
+        self.words = UI.Text(self, "caption", "ink")
+        self.tag = UI.Text(self, "micro", "ink-muted")
+        self:SetScript("OnEnter", function()
+            if self.onPick then
+                self.hover:Show()
+            end
+        end)
+        self:SetScript("OnLeave", function()
+            self.hover:Hide()
+        end)
+        self:SetScript("OnClick", function()
+            local pick = self.onPick
+            if pick then
+                pick()
+            end
+        end)
+    end
+
+    -- `key`: a blessing's icon first (nil: none); `dot`: the "with the
+    -- class" dot instead; the words, their colour; a tag after them.
+    function Set(key: BlessingKey?, greater: boolean, dot: boolean, words: string, color: string, tag: string?, tagColor: string?)
+        local x = 0
+        self.icon:SetShown(key ~= nil)
+        self.dot:SetShown(dot)
+        if key then
+            local b = data.BLESSINGS[key]
+            self.icon:SetArt(greater and b.greaterIcon or b.icon)
+            x = ICON + S["space-2"]
+        elseif dot then
+            x = 16
+        end
+        self.words:ClearAllPoints()
+        self.words:SetPoint("LEFT", x, 0)
+        self.words:SetValue(words)
+        self.words:SetColor(color)
+        self.tag:ClearAllPoints()
+        self.tag:SetPoint("LEFT", self.words, "RIGHT", S["space-2"], 0)
+        self.tag:SetValue(tag or "")
+        self.tag:SetColor(tagColor or "ink-muted")
+    end
+end
+
+-- A row of the table: the first column (a button for a class), the
+-- paladins' cells, the icons of what they get, a tag.
+export class Row extends Frame
+    readonly bg: Texture
+    readonly first: Button
+    readonly chevron: Texture
+    readonly classIcon: Texture
+    readonly role: Texture
+    readonly name: Text
+    readonly sub: Text
+    readonly you: StateBadge
+    readonly cells: Cell[] = {}
+    readonly gets: Icon[] = {}
+    readonly extra: Text
+    onToggle: (() -> ())? = nil
+
+    constructor(parent: Frame)
+        super(nil, parent)
+        self:SetHeight(ROW_H)
+        self.bg = UI.Fill(self, "surface-raised", "BACKGROUND")
+        self.bg:SetAllPoints()
+        self.first = CreateFrame("Button", nil, self)
+        self.first:SetPoint("TOPLEFT")
+        self.first:SetSize(NAME_W, ROW_H)
+        self.chevron = self.first:CreateTexture(nil, "ARTWORK")
+        self.chevron:SetSize(10, 10)
+        self.chevron:SetPoint("LEFT", S["space-2"], 0)
+        UI.Paint(self.chevron, "ink-muted")
+        self.classIcon = self.first:CreateTexture(nil, "ARTWORK")
+        self.classIcon:SetSize(16, 16)
+        self.role = self.first:CreateTexture(nil, "ARTWORK")
+        self.role:SetSize(12, 12)
+        self.name = UI.Text(self.first, "label", "ink")
+        self.sub = UI.Text(self.first, "caption", "ink-muted")
+        self.you = UI.StateBadge(self.first, "neutral", "you")
+        self.extra = UI.Text(self, "micro", "ink-muted")
+        self.first:SetScript("OnClick", function()
+            local t = self.onToggle
+            if t then
+                t()
+            end
+        end)
+    end
+
+    function CellAt(i: number): Cell
+        local c = self.cells[i]
+        if not c then
+            c = Cell.new(self)
+            self.cells[i] = c
+        end
+        return c
+    end
+
+    -- The icons of what a player or class gets, after the paladins' cells.
+    function SetGets(x: number, list: { key: BlessingKey, greater: boolean }[], tag: string?)
+        for i, g in ipairs(list) do
+            local ic = self.gets[i]
+            if not ic then
+                ic = UI.Icon(self, ICON)
+                self.gets[i] = ic
+            end
+            local b = data.BLESSINGS[g.key]
+            ic:SetArt(g.greater and b.greaterIcon or b.icon)
+            ic:ClearAllPoints()
+            ic:SetPoint("LEFT", x + (i - 1) * (ICON + S["space-1"]), 0)
+            ic:Show()
+        end
+        for i = #list + 1, #self.gets do
+            self.gets[i]:Hide()
+        end
+        self.extra:ClearAllPoints()
+        self.extra:SetPoint("LEFT", x + #list * (ICON + S["space-1"]) + S["space-2"], 0)
+        self.extra:SetValue(tag or "")
+    end
+end
+
+-- A paladin in the strip: aura, name, "you", source and Symbols, a lock.
+export class Chip extends Frame
+    readonly aura: Button
+    readonly auraIcon: Icon
+    readonly name: Text
+    readonly you: StateBadge
+    readonly sub: Text
+    readonly lock: Texture
+    -- the aura shown (its tooltip)
+    auraId: number = 0
+
+    constructor(parent: Frame)
+        super(nil, parent)
+        self:SetSize(180, 36)
+        self.aura = CreateFrame("Button", nil, self)
+        self.aura:SetSize(24, 24)
+        self.aura:SetPoint("LEFT")
+        self.auraIcon = UI.Icon(self.aura, 24)
+        self.auraIcon:SetAllPoints()
+        self.name = UI.Text(self, "label", "class-paladin")
+        self.name:SetPoint("TOPLEFT", self.aura, "TOPRIGHT", S["space-2"], 2)
+        self.you = UI.StateBadge(self, "neutral", "you")
+        self.you:SetPoint("LEFT", self.name, "RIGHT", S["space-2"], 0)
+        self.sub = UI.Text(self, "caption", "ink-muted")
+        self.sub:SetPoint("BOTTOMLEFT", self.aura, "BOTTOMRIGHT", S["space-2"], -2)
+        self.lock = self:CreateTexture(nil, "ARTWORK")
+        self.lock:SetSize(12, 12)
+        self.lock:SetPoint("TOPRIGHT", 0, -2)
+        UI.Glyph(self.lock, "lock")
+        UI.Paint(self.lock, "ink-muted")
+        UI.AttachTooltip(self.aura, function(): { title: string, description: string }
+            local aura = data.auraOf(self.auraId)
+            return {
+                title = aura and aura.name or "No aura",
+                description = aura and "One per paladin, reaching the whole raid." or "No aura kept up.",
+            }
+        end)
+    end
+end
+
+-- A banner: a glyph and a line, amber for a warning.
+export class Banner extends Frame
+    readonly bg: Texture
+    readonly glyph: Texture
+    readonly words: Text
+
+    constructor(parent: Frame)
+        super(nil, parent)
+        self.bg = UI.Fill(self, "surface-sunk", "BACKGROUND")
+        self.bg:SetAllPoints()
+        UI.Border(self, "gilt-hairline")
+        self.glyph = self:CreateTexture(nil, "ARTWORK")
+        self.glyph:SetSize(12, 12)
+        self.glyph:SetPoint("TOPLEFT", S["space-3"], -S["space-3"])
+        self.words = UI.Text(self, "caption", "ink")
+        self.words:SetPoint("TOPLEFT", self.glyph, "TOPRIGHT", S["space-2"], 1)
+        self.words:SetPoint("RIGHT", -S["space-3"], 0)
+        self.words:SetJustifyH("LEFT")
+        self.words:SetWordWrap(true)
+    end
+
+    function Set(text: string, warning: boolean, glyph: string)
+        UI.Glyph(self.glyph, glyph)
+        UI.Paint(self.glyph, warning and "amber" or "ink-muted")
+        self.words:SetValue(text)
+        self.words:SetColor(warning and "amber" or "ink")
+        local lines = math.max(1, math.ceil(UI.MeasureText("caption", text) / (INNER - 50)))
+        self:SetHeight(lines * 16 + 2 * S["space-3"])
+    end
+end

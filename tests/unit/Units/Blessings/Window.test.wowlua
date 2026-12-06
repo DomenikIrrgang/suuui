@@ -1,0 +1,261 @@
+-- Units/Blessings/Window: the window, option C (by player). Its meta, the
+-- banners by state (a member's locks, a fight, quiet, a paladin not heard
+-- from), the paladins' strip, the rule line, class rows collapsed at
+-- first, Expand all and Collapse all, the menus of a class's and a
+-- player's cell (greyed where another paladin gives it), the aura menu,
+-- and the foot's buttons disabled with their reasons.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import internal M from "/Units/Blessings"
+import Store from "/Units/Blessings/Store"
+import * as roster from "/Units/Blessings/Roster"
+import * as window from "/Units/Blessings/Window"
+import type BlessingWindow from "/Units/Blessings/Window"
+import * as settings from "/Core/Settings"
+import expectNoErrors, captureMenus, choose from "../../../helpers"
+
+local function me(): string
+    return assert(roster.nameOf("player"))
+end
+
+local function becomePaladin()
+    mock.setPlayer({ class = "PALADIN" })
+    M:ReadRoster()
+end
+
+local function partyPaladin(): mock.MockUnit
+    local u = mock.spawnUnit({ name = "Seraphe", lastName = "Dawnward", class = "PALADIN", player = true, reaction = "friendly" })
+    mock.group:add(u)
+    M:ReadRoster()
+    return u
+end
+
+local function opened(): BlessingWindow
+    M:Open()
+    local w = M:Window()
+    w:Refresh()
+    return w
+end
+
+local function textOf(t: FontString): string
+    return tostring(mock.textOf(t) or "")
+end
+
+-- The banners shown, their words.
+local function banners(w: BlessingWindow): string[]
+    local out: string[] = {}
+    for _, b in ipairs(w.banners) do
+        if b:IsShown() then
+            out[#out + 1] = textOf(b.words)
+        end
+    end
+    return out
+end
+
+local function shownRows(w: BlessingWindow): number
+    local n = 0
+    for _, r in ipairs(w.rows) do
+        if r:IsShown() then
+            n += 1
+        end
+    end
+    return n
+end
+
+@afterEach
+local function cleanup()
+    if InCombatLockdown() then
+        mock.player:leaveCombat()
+    end
+    mock.advanceFrames(2)
+    local w = M.window
+    if w then
+        w.frame:Hide()
+    end
+    mock.group:leave()
+    M:SetQuiet(false)
+    M.sync.incoming, M.sync.outbox, M.sync.echoes = {}, {}, {}
+    M.sync.askedAt, M.sync.repliedAt = -1000, -1000
+    M.store = Store.new()
+    M.openRows = {}
+    settings.set("blessings", "freeAssign", false)
+    mock.setPlayer({ class = "WARRIOR" })
+    M:ReadRoster()
+    mock.advanceFrames(2)
+    expectNoErrors()
+end
+
+@test("the meta and the column widths")
+local function metaAndColumns()
+    expect(window.meta("solo", 1, 1)).toBe("Solo")
+    expect(window.meta("raid", 20, 2)).toBe("Raid \194\183 20 players \194\183 2 paladins")
+    expect(window.meta("party", 5, 1)).toBe("Party \194\183 5 players \194\183 1 paladin")
+    expect(window.columnWidth(2)).toBe(160)
+    expect(window.columnWidth(3)).toBe(128)
+    expect(window.columnWidth(6) < 128).toBe(true)
+end
+
+@test("alone as a paladin: one class row, collapsed; no banner; Auto-assign there; a class cell's menu sets the Greater")
+local function solo()
+    becomePaladin()
+    local w = opened()
+    expect(w.frame:IsShown()).toBe(true)
+    expect(#banners(w)).toBe(0)
+    expect(shownRows(w)).toBe(1)
+    expect(textOf(w.rows[1].name)).toBe("Paladins")
+    expect(textOf(w.rows[1].sub)).toBe("1 player")
+    expect(textOf(w.rows[1].cells[1].words)).toBe("Nothing")
+    expect(textOf(w.note)).toBe("Solo: you bless yourself.")
+    expect(textOf(w.rule):find("Auto-assign \194\183 1 paladin: ", 1, true)).never.toBeNil()
+    expect(w.autoButton:IsEnabled()).toBe(true)
+    expect(textOf(w.chips[1].name)).toBe(me())
+    expect(w.chips[1].you:IsShown()).toBe(true)
+    expect(w.chips[1].lock:IsShown()).toBe(false)
+    local menu = captureMenus()
+    mock.click(w.rows[1].cells[1])
+    choose(menu, "Blessing of Kings")
+    expect(assert(M.store:Get(me())).classes[5]).toBe("kings")
+    mock.advanceFrames(1)
+    expect(textOf(w.rows[1].cells[1].words)).toBe("Kings")
+    expect(textOf(w.rows[1].cells[1].tag)).toBe("Greater")
+    -- the current one is not offered again; Nothing is
+    mock.click(w.rows[1].cells[1])
+    expect(menu["Blessing of Kings"]).toBeNil()
+    choose(menu, "Nothing")
+    expect(assert(M.store:Get(me())).classes[5]).toBeNil()
+    -- Auto-assign by the foot's button
+    mock.click(w.autoButton)
+    expect(assert(M.store:Get(me())).classes[5]).toBe("kings")
+end
+
+@test("a party leader with two paladins: the meta, a paladin not heard from, Expand all and Collapse all")
+local function leadParty()
+    becomePaladin()
+    partyPaladin()
+    local w = opened()
+    expect(textOf(w.frame.meta :: FontString)).toBe("Party \194\183 2 players \194\183 2 paladins")
+    local b = banners(w)
+    expect(#b).toBe(1)
+    expect(b[1]:find("Seraphe Dawnward hasn't answered", 1, true)).never.toBeNil()
+    expect(textOf(w.note)).toBe("You lead the party: you can change every paladin's. Shared with the party.")
+    expect(textOf(w.clear.label)).toBe("Clear all")
+    -- heard: no banner; the strip says where from
+    mock.receiveAddonMessage("PLPWR", "SYMCOUNT 12", "PARTY", "Seraphe Dawnward")
+    mock.advanceFrames(1)
+    expect(#banners(w)).toBe(0)
+    expect(textOf(w.chips[2].sub):find("Other addon", 1, true)).never.toBeNil()
+    expect(textOf(w.chips[2].sub):find("12 Symbols", 1, true)).never.toBeNil()
+    -- collapsed at first: one row (Paladins); open them all and fold again
+    expect(shownRows(w)).toBe(1)
+    expect(w.collapse:IsEnabled()).toBe(false)
+    mock.click(w.expand)
+    expect(shownRows(w)).toBe(3)
+    expect(w.expand:IsEnabled()).toBe(false)
+    mock.click(w.collapse)
+    expect(shownRows(w)).toBe(1)
+    -- the chevron opens one class
+    mock.click(w.rows[1].first)
+    expect(M.openRows[5]).toBe(true)
+    expect(shownRows(w)).toBe(3)
+end
+
+@test("greyed where another paladin gives it; a player's exception by its menu, counted on the folded class")
+local function exceptions()
+    becomePaladin()
+    partyPaladin()
+    M.store:SetClass("Seraphe Dawnward", 5, "kings")
+    M.store:SetClass(me(), 5, "wisdom")
+    local w = opened()
+    local menu = captureMenus()
+    -- your class cell: Kings greyed (Seraphe gives it)
+    mock.click(w.rows[1].cells[1])
+    expect(menu["Blessing of Kings"]).toBeNil()
+    expect(menu["Kings \194\183 Seraphe Dawnward gives it"]).toBeNil()
+    expect(menu["Blessing of Might"]).never.toBeNil()
+    -- open the class: Seraphe's row, your cell on her
+    M.openRows[5] = true
+    w:Refresh()
+    local herRow = w.rows[3]
+    expect(textOf(herRow.name)).toBe("Seraphe Dawnward")
+    expect(textOf(herRow.cells[1].words)).toBe("with the class")
+    mock.click(herRow.cells[1])
+    choose(menu, "Blessing of Might")
+    local e = assert(assert(M.store:Get(me())).exceptions["Seraphe Dawnward"])
+    expect(e.blessing).toBe("might")
+    mock.advanceFrames(1)
+    expect(textOf(w.rows[3].cells[1].words)).toBe("Might")
+    expect(textOf(w.rows[3].cells[1].tag)).toBe("Exception")
+    -- back with the class
+    mock.click(w.rows[3].cells[1])
+    choose(menu, "With the class (Wisdom)")
+    expect(assert(M.store:Get(me())).exceptions["Seraphe Dawnward"]).toBeNil()
+    -- folded: "+1 exception"
+    M.store:SetException(me(), "Seraphe Dawnward", 5, "might")
+    M.openRows = {}
+    w:Refresh()
+    expect(textOf(w.rows[1].extra)).toBe("+1 exception")
+end
+
+@test("a member: the banner on locked paladins, their cells and lock; Clear mine; Auto-assign disabled with why")
+local function member()
+    becomePaladin()
+    partyPaladin()
+    C_PartyInfo.PromoteToLeader("party1")
+    mock.advanceTime(1)
+    M:ReadRoster()
+    local w = opened()
+    local b = banners(w)
+    expect(b[1]).toBe(
+        "You can change your own blessings and aura. Seraphe Dawnward's Free assignment is off: only Seraphe Dawnward, the leader or an assistant can change theirs."
+    )
+    expect(w.rows[1].cells[1].onPick).never.toBeNil()
+    expect(w.rows[1].cells[2].onPick).toBeNil()
+    expect(w.chips[2].lock:IsShown()).toBe(true)
+    expect(textOf(w.clear.label)).toBe("Clear mine")
+    expect(w.clear:IsEnabled()).toBe(true)
+    expect(w.autoButton:IsEnabled()).toBe(false)
+    local _, why = M:CanAutoAssign()
+    expect(why).toBe("Only the leader or an assistant can auto-assign everyone")
+    expect(textOf(w.note)).toBe("Your changes go to the party; other rows follow what their paladins send.")
+end
+
+@test("in combat: readable and locked; rows still fold; quiet: read only")
+local function combatAndQuiet()
+    becomePaladin()
+    local w = opened()
+    mock.player:enterCombat()
+    M:Changed("state")
+    mock.advanceFrames(1)
+    expect(banners(w)[1]).toBe(
+        "In combat: assignments are locked until it ends. The bar still casts what was set before the pull."
+    )
+    expect(w.rows[1].cells[1].onPick).toBeNil()
+    expect(w.chips[1].lock:IsShown()).toBe(true)
+    expect(w.autoButton:IsEnabled()).toBe(false)
+    expect(w.clear:IsEnabled()).toBe(false)
+    expect(textOf(w.note)).toBe("Changes, and messages, wait for the end of combat.")
+    mock.click(w.rows[1].first)
+    expect(M.openRows[5]).toBe(true)
+    mock.player:leaveCombat()
+    M:SetQuiet(true)
+    mock.advanceFrames(1)
+    expect(banners(w)[1]:find("Another blessing addon runs on this character", 1, true)).never.toBeNil()
+    expect(textOf(w.note)).toBe("Read only on this character: SuuUI sends nothing.")
+    expect(w.rows[1].cells[1].onPick).toBeNil()
+end
+
+@test("the aura menu: Forever's six auras and No aura")
+local function auraMenu()
+    becomePaladin()
+    local w = opened()
+    local menu = captureMenus()
+    mock.click(w.chips[1].aura)
+    choose(menu, "Concentration Aura")
+    expect(assert(M.store:Get(me())).aura).toBe(3)
+    mock.click(w.chips[1].aura)
+    expect(menu["Concentration Aura"]).toBeNil()
+    expect(menu["Sanctity Aura"]).toBeNil()
+    choose(menu, "No aura")
+    expect(assert(M.store:Get(me())).aura).toBe(0)
+end

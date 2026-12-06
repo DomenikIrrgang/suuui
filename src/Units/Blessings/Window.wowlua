@@ -1,28 +1,89 @@
 -- Units/Blessings/Window.wowlua
--- The window (design board "the window", option C "By player"). STUB: the
--- interface the module uses; the window is built on it.
+-- The window (design board "the window", option C "By player", chosen
+-- 2026-12-06): a WindowFrame 820 × 600, the crown, "Blessing assignments",
+-- the group in its meta ("Raid · 20 players · 2 paladins"), its key.
+--
+-- From the top: a banner when something limits you (quiet: another
+-- blessing addon runs here; a fight; a member whose paladins' Free
+-- assignment is off; a paladin no addon answered from), the paladins'
+-- strip (each one's aura, which opens the aura menu where you may change
+-- it; name, "you", where their assignments come from: SuuUI, Other addon
+-- or Not heard in amber; Symbols of Kings; a lock when you can't change
+-- theirs), the rule line of Auto-assign, then the table: the group class
+-- by class, a column per paladin. Each class is one row and starts
+-- collapsed: the chevron, the class and how many players, each paladin's
+-- Greater on it, what its players get and, when some of them get
+-- something else, "+1 exception", so nothing folded away goes unnoticed.
+-- The chevron or a click on the class opens it to its players ("with the
+-- class", or an Exception right where it applies). Expand all and
+-- Collapse all at the head. Folding is only a view (the module's
+-- openRows): it works in combat too and is never shared.
+--
+-- A click on a paladin's cell you may change opens its menu: the three
+-- blessings ("Kings · <name> gives it" greyed when another paladin gives
+-- it to that class), "Nothing"; on a player's cell: "With the class
+-- (<blessing>)", the blessings, and "Nothing from <paladin>" where the
+-- class gets nothing from them. The foot: what applies to you, Clear all
+-- (Clear mine when you don't lead) and Auto-assign, each disabled with the
+-- reason as its tooltip. In combat it is readable and locked: no menus,
+-- no buttons.
+--
+-- No secure frames: it opens, folds and draws in a fight too. Drawn again
+-- when what it shows changes while it shows, else when it opens.
 
 import SuuUI from "/Core/API"
-import type WindowFrame from "/Core/API"
+import type WindowFrame, Text, SuuButton from "/Core/API"
+import * as secret from "wowlua:secret"
+import * as data from "./Data"
+import type BlessingKey from "./Data"
+import * as auto from "./Auto"
+import type Paladin from "./Store"
+import type Player from "./Roster"
+import * as keys from "./Keys"
+import label as keyLabel from "./KeyField"
+import INNER, NAME_W, ROW_H, HEAD_H, ROLE_SKIN, plural, classToken, classArt, Row, Chip, Banner from "./Window/Parts"
+import * as parts from "./Window/Parts"
 import type BlessingsModule from "../Blessings"
 
-local UI = SuuUI.UI
+local UI, T = SuuUI.UI, SuuUI.Tokens
+local S = T.space
 
-export const WIDTH = 820
-export const HEIGHT = 600
+export const WIDTH = parts.WIDTH
+export const HEIGHT = parts.HEIGHT
+export const columnWidth = parts.columnWidth
+export const meta = parts.meta
+export const sourceText = parts.sourceText
+
+--------------------------------------------------------------------------------
+-- The window
+--------------------------------------------------------------------------------
 
 export class BlessingWindow
     readonly m: BlessingsModule
     readonly frame: WindowFrame
+    readonly banners: Banner[] = {}
+    readonly chips: Chip[] = {}
+    readonly rule: Text
+    readonly head: Frame
+    readonly headTexts: Text[] = {}
+    readonly expand: SuuButton
+    readonly collapse: SuuButton
+    readonly empty: Text
+    readonly rows: Row[] = {}
+    readonly note: Text
+    readonly clear: SuuButton
+    readonly autoButton: SuuButton
     dirty: boolean = true
 
     constructor(m: BlessingsModule)
         self.m = m
+        local bound = keys.keysOf(keys.WINDOW_BINDING)[1]
         local w = UI.WindowFrame(SuuUI.Root, {
             name = "SuuUIBlessingsWindow",
             title = "Blessing assignments",
             glyph = "crown",
             meta = "",
+            keybind = bound and keyLabel(bound) or nil,
             width = WIDTH,
             height = HEIGHT,
             footer = true,
@@ -33,6 +94,77 @@ export class BlessingWindow
         self.frame = w
         w:SetPoint("CENTER", UIParent, "CENTER", 0, 30)
         w:Hide()
+        w:HookScript("OnShow", function()
+            if self.dirty then
+                self:Refresh()
+            end
+        end)
+        local content = w.content
+        self.rule = UI.Text(content, "caption", "ink")
+        self.rule:SetJustifyH("LEFT")
+        self.rule:SetWordWrap(true)
+        self.rule:SetWidth(INNER)
+        self.head = CreateFrame("Frame", nil, content)
+        self.head:SetSize(INNER, HEAD_H)
+        self.expand = UI.Button(self.head, {
+            text = "Expand all",
+            variant = "quiet",
+            icon = "chevronDown",
+            onClick = function()
+                for _, i in ipairs(m:PresentClasses()) do
+                    m.openRows[i] = true
+                end
+                self:Refresh()
+            end,
+        })
+        self.collapse = UI.Button(self.head, {
+            text = "Collapse all",
+            variant = "quiet",
+            icon = "chevronRight",
+            onClick = function()
+                m.openRows = {}
+                self:Refresh()
+            end,
+        })
+        self.collapse:SetPoint("RIGHT", self.head, "RIGHT", 0, 0)
+        self.expand:SetPoint("RIGHT", self.collapse, "LEFT", -S["space-2"], 0)
+        self.empty = UI.Text(content, "caption", "ink-faint")
+        local footer = assert(w.footer)
+        self.note = UI.Text(footer, "caption", "ink-muted")
+        self.note:SetPoint("LEFT")
+        self.note:SetPoint("RIGHT", -260, 0)
+        self.note:SetJustifyH("LEFT")
+        self.autoButton = UI.Button(footer, {
+            text = "Auto-assign",
+            variant = "primary",
+            onClick = function()
+                m:AutoAssign()
+            end,
+            tooltip = function(): { title: string, description: string }
+                local ok, why = m:CanAutoAssign()
+                return { title = "Auto-assign", description = ok and "Assigns by the rule above." or (why or "") }
+            end,
+        })
+        self.autoButton:SetPoint("RIGHT")
+        self.clear = UI.Button(footer, {
+            text = "Clear all",
+            variant = "quiet",
+            onClick = function()
+                m:ClearAssignments()
+            end,
+            tooltip = function(): { title: string, description: string }
+                local locked, why = m:Locked()
+                if locked then
+                    return { title = "Clear", description = why or "" }
+                end
+                return {
+                    title = "Clear",
+                    description = m.roster.leads and "Clears every paladin's blessings and aura." or
+                        "Clears your own blessings and aura.",
+                }
+            end,
+        })
+        self.clear:SetPoint("RIGHT", self.autoButton, "LEFT", -S["space-2"], 0)
     end
 
     function Open()
@@ -42,14 +174,495 @@ export class BlessingWindow
 
     -- Something it shows changed ("assign", "roster", "auras", "state",
     -- "access", "theme"): drawn again while it shows, else when it opens.
-    function Changed(_what: string)
+    -- (Your blessings' times don't show here: "auras" draws nothing.)
+    function Changed(what: string)
+        if what == "auras" then
+            return
+        end
         self.dirty = true
         if self.frame:IsShown() then
             self:Refresh()
         end
     end
 
+    ----------------------------------------------------------------------------
+    -- What it says
+    ----------------------------------------------------------------------------
+
+    -- The banners: the state (quiet, a fight, a member's locks), then a
+    -- paladin no addon answered from.
+    function BannerTexts(): { text: string, warning: boolean, glyph: string }[]
+        local m = self.m
+        local out: { text: string, warning: boolean, glyph: string }[] = {}
+        local pals = m:Paladins()
+        if m.quiet then
+            out[#out + 1] = {
+                text = "Another blessing addon runs on this character. SuuUI shows what the paladins agreed and stays quiet: it sends nothing, and its bar is off.",
+                warning = false,
+                glyph = "hide",
+            }
+        elseif m:Fighting() then
+            out[#out + 1] = {
+                text = "In combat: assignments are locked until it ends. The bar still casts what was set before the pull.",
+                warning = false,
+                glyph = "lock",
+            }
+        elseif not m.roster.leads then
+            local locked: string[] = {}
+            for _, p in ipairs(pals) do
+                if not p.you and not m:CanEdit(p.name) then
+                    locked[#locked + 1] = p.name
+                end
+            end
+            if m:IsPaladin() then
+                if #locked > 0 then
+                    local who = table.concat(locked, ", ")
+                    out[#out + 1] = {
+                        text = ("You can change your own blessings and aura. %s's Free assignment is off: only %s, the leader or an assistant can change theirs."):format(who, who),
+                        warning = false,
+                        glyph = "lock",
+                    }
+                end
+            else
+                out[#out + 1] = {
+                    text = "Read only: paladins change their own, the leader and assistants everyone's.",
+                    warning = false,
+                    glyph = "lock",
+                }
+            end
+        end
+        if m.roster.group ~= "solo" then
+            local silent: string[] = {}
+            for _, p in ipairs(pals) do
+                if not p.you and p.source == "none" then
+                    silent[#silent + 1] = p.name
+                end
+            end
+            if #silent > 0 then
+                local who = table.concat(silent, ", ")
+                out[#out + 1] = {
+                    text = ("%s hasn't answered: no blessing addon heard from them. Plan for them here and tell them in chat; they won't see it."):format(who),
+                    warning = true,
+                    glyph = "star",
+                }
+            end
+        end
+        return out
+    end
+
+    -- The foot's note.
+    function Note(): string
+        local m = self.m
+        local r = m.roster
+        local where = r.group == "raid" and "raid" or "party"
+        if m.quiet then
+            return "Read only on this character: SuuUI sends nothing."
+        end
+        if m:Fighting() then
+            return "Changes, and messages, wait for the end of combat."
+        end
+        if r.group == "solo" then
+            return "Solo: you bless yourself."
+        end
+        if r.leads then
+            local lead = secret.flag(UnitIsGroupLeader("player"))
+            return ("You %s the %s: you can change every paladin's. Shared with the %s."):format(lead and "lead" or "assist", where, where)
+        end
+        if m:IsPaladin() then
+            return ("Your changes go to the %s; other rows follow what their paladins send."):format(where)
+        end
+        return ("Read only: shared with the %s by its paladins."):format(where)
+    end
+
+    -- The rule line.
+    function RuleText(): string
+        local n = #self.m:Paladins()
+        local rule = assert(auto.RULES[auto.ruleOf(n)])
+        return ("Auto-assign \194\183 %s: |cff%s%s Auras: one per paladin, raid-wide.|r"):format(rule.label, UI.Hex("ink-muted"), rule.text)
+    end
+
+    ----------------------------------------------------------------------------
+    -- Menus
+    ----------------------------------------------------------------------------
+
+    -- A paladin's class cell: the class's Greater from them.
+    function ClassMenu(owner: Frame, pal: Paladin, class: number)
+        local m = self.m
+        local current = pal.classes[class]
+        UI.ContextMenuFrom(owner, function(_: Frame, root)
+            root:CreateTitle(("%s \194\183 %s"):format(pal.name, data.PLURAL[data.CLASSES[class]] or "?"))
+            for _, key in ipairs(data.BLESSING_ORDER) do
+                local b = data.BLESSINGS[key]
+                local other = m.store:GivenBy(key, class, pal.name)
+                if other then
+                    root:CreateButton(("%s \194\183 %s gives it"):format(b.name, other)):SetEnabled(false)
+                elseif current == key then
+                    root:CreateButton(b.spell .. " \194\183 now"):SetEnabled(false)
+                else
+                    root:CreateButton(b.spell, function()
+                        m:SetClass(pal.name, class, key)
+                    end)
+                end
+            end
+            root:CreateDivider()
+            local nothing = root:CreateButton("Nothing", function()
+                m:SetClass(pal.name, class, nil)
+            end)
+            if not current then
+                nothing:SetEnabled(false)
+            end
+        end)
+    end
+
+    -- A player's cell: with the class, or an exception.
+    function PlayerMenu(owner: Frame, pal: Paladin, player: Player, class: number)
+        local m = self.m
+        local exception = pal.exceptions[player.name]
+        local classKey = pal.classes[class]
+        UI.ContextMenuFrom(owner, function(_: Frame, root)
+            root:CreateTitle(("%s \194\183 from %s"):format(player.name, pal.name))
+            if classKey then
+                local with = root:CreateButton(("With the class (%s)"):format(data.BLESSINGS[classKey].name), function()
+                    m:SetException(pal.name, player.name, class, nil)
+                end)
+                if not exception then
+                    with:SetEnabled(false)
+                end
+            end
+            for _, key in ipairs(data.BLESSING_ORDER) do
+                local b = data.BLESSINGS[key]
+                local other = m.store:GivenBy(key, class, pal.name)
+                if other then
+                    root:CreateButton(("%s \194\183 %s gives it"):format(b.name, other)):SetEnabled(false)
+                elseif exception and exception.blessing == key then
+                    root:CreateButton(b.spell .. " \194\183 now"):SetEnabled(false)
+                elseif not exception and classKey == key then
+                    -- (what the class gets already)
+                    root:CreateButton(b.spell .. " \194\183 with the class"):SetEnabled(false)
+                else
+                    root:CreateButton(b.spell, function()
+                        m:SetException(pal.name, player.name, class, key)
+                    end)
+                end
+            end
+            if not classKey then
+                root:CreateDivider()
+                local nothing = root:CreateButton(("Nothing from %s"):format(pal.name), function()
+                    m:SetException(pal.name, player.name, class, nil)
+                end)
+                if not exception then
+                    nothing:SetEnabled(false)
+                end
+            end
+        end)
+    end
+
+    -- A paladin's aura.
+    function AuraMenu(owner: Frame, pal: Paladin)
+        local m = self.m
+        UI.ContextMenuFrom(owner, function(_: Frame, root)
+            root:CreateTitle(pal.name .. " \194\183 aura")
+            for i = 1, data.AURA_CHOICES do
+                local a = assert(data.AURAS[i])
+                if pal.aura == a.id then
+                    root:CreateButton(a.name .. " \194\183 now"):SetEnabled(false)
+                else
+                    root:CreateButton(a.name, function()
+                        m:SetAura(pal.name, a.id)
+                    end)
+                end
+            end
+            root:CreateDivider()
+            local none = root:CreateButton("No aura", function()
+                m:SetAura(pal.name, 0)
+            end)
+            if pal.aura == 0 then
+                none:SetEnabled(false)
+            end
+        end)
+    end
+
+    ----------------------------------------------------------------------------
+    -- Drawing
+    ----------------------------------------------------------------------------
+
+    function RowAt(i: number): Row
+        local r = self.rows[i]
+        if not r then
+            r = Row.new(self.frame.content)
+            self.rows[i] = r
+        end
+        return r
+    end
+
+    -- A class's row: collapsed or open.
+    function DrawClass(r: Row, class: number, count: number, pals: Paladin[], colW: number, open: boolean)
+        local m = self.m
+        local token = data.CLASSES[class]
+        UI.PaintFill(r.bg, open and "surface-raised" or "surface-sunk")
+        r.chevron:Show()
+        UI.Glyph(r.chevron, open and "chevronDown" or "chevronRight")
+        r.classIcon:Show()
+        r.classIcon:ClearAllPoints()
+        r.classIcon:SetPoint("LEFT", r.chevron, "RIGHT", S["space-2"], 0)
+        classArt(r.classIcon, token)
+        r.role:Hide()
+        r.you:Hide()
+        r.name:ClearAllPoints()
+        r.name:SetPoint("LEFT", r.classIcon, "RIGHT", S["space-2"], 0)
+        r.name:SetStyle("label")
+        r.name:SetValue(data.PLURAL[token] or token)
+        r.name:SetColor(classToken(token))
+        r.sub:ClearAllPoints()
+        r.sub:SetPoint("LEFT", r.name, "RIGHT", S["space-2"], 0)
+        r.sub:SetValue(plural(count, "player", "players"))
+        r.sub:Show()
+        r.onToggle = function()
+            m.openRows[class] = not m.openRows[class] or nil
+            self:Refresh()
+        end
+        local gets: { key: BlessingKey, greater: boolean }[] = {}
+        local exceptions = 0
+        for i, p in ipairs(pals) do
+            local c = r:CellAt(i)
+            c:ClearAllPoints()
+            c:SetPoint("LEFT", NAME_W + (i - 1) * colW, 0)
+            c:SetWidth(colW - S["space-2"])
+            c:Show()
+            local key = p.classes[class]
+            if key then
+                c:Set(key, true, false, data.BLESSINGS[key].name, "ink", "Greater", "ink-muted")
+                gets[#gets + 1] = { key = key, greater = true }
+            else
+                c:Set(nil, false, false, "Nothing", "ink-faint", nil, nil)
+            end
+            for _ in pairs(m.store:ExceptionsIn(p.name, class)) do
+                exceptions += 1
+            end
+            if m:CanEdit(p.name) then
+                c.onPick = function()
+                    self:ClassMenu(c, p, class)
+                end
+            else
+                c.onPick = nil
+            end
+        end
+        for i = #pals + 1, #r.cells do
+            r.cells[i]:Hide()
+        end
+        local tag = exceptions > 0 and ("+" .. plural(exceptions, "exception", "exceptions")) or nil
+        r:SetGets(NAME_W + #pals * colW, gets, tag)
+        r.extra:SetColor("amber")
+    end
+
+    -- A player's row under their open class.
+    function DrawPlayer(r: Row, player: Player, class: number, pals: Paladin[], colW: number)
+        local m = self.m
+        UI.PaintFill(r.bg, "surface-raised")
+        r.onToggle = nil
+        r.chevron:Hide()
+        r.classIcon:Hide()
+        local role = player.role and ROLE_SKIN[player.role]
+        r.role:SetShown(role ~= nil)
+        if role then
+            UI.Skin(r.role, role)
+            UI.Paint(r.role, role == "role-damage" and "ink-muted" or "ink")
+        end
+        r.role:ClearAllPoints()
+        r.role:SetPoint("LEFT", 34, 0)
+        r.name:ClearAllPoints()
+        r.name:SetPoint("LEFT", 50, 0)
+        r.name:SetStyle("caption")
+        r.name:SetValue(player.name)
+        r.name:SetColor(classToken(player.class))
+        r.sub:Hide()
+        r.you:SetShown(player.you)
+        r.you:ClearAllPoints()
+        r.you:SetPoint("LEFT", r.name, "RIGHT", S["space-2"], 0)
+        local gets: { key: BlessingKey, greater: boolean }[] = {}
+        for i, p in ipairs(pals) do
+            local c = r:CellAt(i)
+            c:ClearAllPoints()
+            c:SetPoint("LEFT", NAME_W + (i - 1) * colW, 0)
+            c:SetWidth(colW - S["space-2"])
+            c:Show()
+            local key, exception = m.store:GivesTo(p.name, player.name, player.class)
+            if key and exception then
+                c:Set(key, false, false, data.BLESSINGS[key].name, "ink", "Exception", "amber")
+                gets[#gets + 1] = { key = key, greater = false }
+            elseif key then
+                c:Set(nil, false, true, "with the class", "ink-muted", nil, nil)
+                gets[#gets + 1] = { key = key, greater = true }
+            else
+                c:Set(nil, false, false, "\226\128\147", "ink-faint", nil, nil)
+            end
+            if m:CanEdit(p.name) then
+                c.onPick = function()
+                    self:PlayerMenu(c, p, player, class)
+                end
+            else
+                c.onPick = nil
+            end
+        end
+        for i = #pals + 1, #r.cells do
+            r.cells[i]:Hide()
+        end
+        r:SetGets(NAME_W + #pals * colW, gets, nil)
+    end
+
     function Refresh()
         self.dirty = false
+        local m = self.m
+        local w = self.frame
+        local content = w.content
+        local r = m.roster
+        local pals = m:Paladins()
+        local players = m:Players()
+        w:SetTitle("Blessing assignments", meta(r.group, #players, #pals))
+        local y = 0
+        -- banners
+        local texts = self:BannerTexts()
+        for i, b in ipairs(texts) do
+            local banner = self.banners[i]
+            if not banner then
+                banner = Banner.new(content)
+                self.banners[i] = banner
+            end
+            banner:Set(b.text, b.warning, b.glyph)
+            banner:ClearAllPoints()
+            banner:SetPoint("TOPLEFT", 0, -y)
+            banner:SetWidth(INNER)
+            banner:Show()
+            y += banner:GetHeight() + S["space-3"]
+        end
+        for i = #texts + 1, #self.banners do
+            self.banners[i]:Hide()
+        end
+        -- the paladins' strip
+        local chipW = 190
+        for i, p in ipairs(pals) do
+            local chip = self.chips[i]
+            if not chip then
+                chip = Chip.new(content)
+                self.chips[i] = chip
+            end
+            local perRow = math.max(1, math.floor(INNER / chipW))
+            local col, line = (i - 1) % perRow, math.floor((i - 1) / perRow)
+            chip:ClearAllPoints()
+            chip:SetPoint("TOPLEFT", col * chipW, -(y + line * 40))
+            local aura = data.auraOf(p.aura)
+            chip.auraIcon:SetArt(aura and aura.icon or nil)
+            chip.name:SetValue(p.name)
+            chip.you:SetShown(p.you)
+            local src, srcColor = sourceText(p, m.quiet)
+            local sym: string
+            if p.symbols == nil then
+                sym = "Symbols not known"
+            else
+                sym = plural(p.symbols :: number, "Symbol", "Symbols")
+            end
+            chip.sub:SetValue(("|cff%s%s|r \194\183 %s"):format(UI.Hex(srcColor), src, sym))
+            chip.sub:SetColor((p.symbols == 0) and "amber" or "ink-muted")
+            local editable = m:CanEdit(p.name)
+            chip.lock:SetShown(not editable)
+            chip.aura:SetScript("OnClick", editable and function()
+                self:AuraMenu(chip.aura, p)
+            end or nil)
+            chip.auraId = p.aura
+            chip:Show()
+        end
+        for i = #pals + 1, #self.chips do
+            self.chips[i]:Hide()
+        end
+        if #pals > 0 then
+            local perRow = math.max(1, math.floor(INNER / chipW))
+            y += math.ceil(#pals / perRow) * 40 + S["space-2"]
+        end
+        -- the rule line
+        self.rule:ClearAllPoints()
+        self.rule:SetPoint("TOPLEFT", 0, -y)
+        self.rule:SetValue(self:RuleText())
+        y += math.max(16, math.ceil(UI.MeasureText("caption", self:RuleText()) / INNER) * 16) + S["space-3"]
+        -- the table
+        local present = m:PresentClasses()
+        local colW = columnWidth(#pals)
+        self.head:ClearAllPoints()
+        self.head:SetPoint("TOPLEFT", 0, -y)
+        local heads: string[] = { "Class \194\183 player" }
+        for _, p in ipairs(pals) do
+            heads[#heads + 1] = "From " .. p.name
+        end
+        heads[#heads + 1] = "Gets"
+        for i, h in ipairs(heads) do
+            local t = self.headTexts[i]
+            if not t then
+                t = UI.Text(self.head, "caption", "ink-muted")
+                self.headTexts[i] = t
+            end
+            t:ClearAllPoints()
+            local x = i == 1 and 0 or (i <= #pals + 1 and NAME_W + (i - 2) * colW or NAME_W + #pals * colW)
+            t:SetPoint("LEFT", x, 0)
+            t:SetValue(h)
+            t:SetColor((i > 1 and i <= #pals + 1) and "class-paladin" or "ink-muted")
+            t:Show()
+        end
+        for i = #heads + 1, #self.headTexts do
+            self.headTexts[i]:Hide()
+        end
+        local allOpen, noneOpen = true, true
+        for _, i in ipairs(present) do
+            if m.openRows[i] then
+                noneOpen = false
+            else
+                allOpen = false
+            end
+        end
+        self.expand:SetEnabledState(not allOpen)
+        self.collapse:SetEnabledState(not noneOpen)
+        y += HEAD_H + S["space-1"]
+        local n = 0
+        local function nextRow(): Row
+            n += 1
+            local row = self:RowAt(n)
+            row:ClearAllPoints()
+            row:SetPoint("TOPLEFT", 0, -y)
+            row:SetWidth(INNER)
+            row:Show()
+            y += ROW_H + 1
+            return row
+        end
+        for _, class in ipairs(present) do
+            local token = data.CLASSES[class]
+            local members: Player[] = {}
+            for _, p in ipairs(players) do
+                if p.class == token then
+                    members[#members + 1] = p
+                end
+            end
+            local open = m.openRows[class] == true
+            self:DrawClass(nextRow(), class, #members, pals, colW, open)
+            if open then
+                for _, p in ipairs(members) do
+                    self:DrawPlayer(nextRow(), p, class, pals, colW)
+                end
+            end
+        end
+        for i = n + 1, #self.rows do
+            self.rows[i]:Hide()
+        end
+        self.empty:SetShown(#pals == 0)
+        if #pals == 0 then
+            self.empty:ClearAllPoints()
+            self.empty:SetPoint("TOPLEFT", 0, -y)
+            self.empty:SetValue("No paladin in the group.")
+            y += 20
+        end
+        content:SetHeight(y + S["space-3"])
+        -- the foot
+        self.note:SetValue(self:Note())
+        local locked = m:Locked()
+        self.clear:SetLabel(r.leads and "Clear all" or "Clear mine")
+        self.clear:SetEnabledState(not locked and (r.leads or m:IsPaladin()))
+        self.autoButton:SetEnabledState((m:CanAutoAssign()))
     end
 end

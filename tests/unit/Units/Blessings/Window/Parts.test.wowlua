@@ -1,0 +1,103 @@
+-- Units/Blessings/Window/Parts: the window's parts on their own: the
+-- meta, column widths and a paladin's source in words; a cell (icon,
+-- words, tag, its pick on click, its hover only when it has one); a row's
+-- cells and the icons of what is given; a chip; a banner's height.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as parts from "/Units/Blessings/Window/Parts"
+import Store from "/Units/Blessings/Store"
+import expectNoErrors, newParent from "../../../../helpers"
+
+@afterEach
+local function noErrors()
+    expectNoErrors()
+end
+
+local function textOf(t: FontString): string
+    return tostring(mock.textOf(t) or "")
+end
+
+@test("words: the meta, plurals, a paladin's source by where they were heard from")
+local function words()
+    expect(parts.meta("solo", 1, 1)).toBe("Solo")
+    expect(parts.meta("raid", 20, 3)).toBe("Raid \194\183 20 players \194\183 3 paladins")
+    expect(parts.plural(1, "player", "players")).toBe("1 player")
+    expect(parts.columnWidth(0)).toBe(0)
+    expect(parts.classToken("PRIEST")).toBe("class-priest")
+    local s = Store.new()
+    local you = s:Ensure("Aldric", true)
+    local other = s:Ensure("Seraphe")
+    expect(parts.sourceText(you, false)).toBe("SuuUI")
+    expect(parts.sourceText(you, true)).toBe("Other addon")
+    local text, color = parts.sourceText(other, false)
+    expect(text).toBe("Not heard")
+    expect(color).toBe("amber")
+    other.source = "other"
+    expect(parts.sourceText(other, false)).toBe("Other addon")
+    other.source = "suuui"
+    expect(parts.sourceText(other, false)).toBe("SuuUI")
+end
+
+@test("a cell: a blessing with its words and tag; the dot for \"with the class\"; a click picks, hover only then")
+local function cell()
+    local parent = newParent()
+    local c = parts.Cell.new(parent)
+    c:SetWidth(150)
+    c:Set("kings", true, false, "Kings", "ink", "Greater", "ink-muted")
+    expect(c.icon:IsShown()).toBe(true)
+    expect(c.dot:IsShown()).toBe(false)
+    expect(textOf(c.words)).toBe("Kings")
+    expect(textOf(c.tag)).toBe("Greater")
+    c:Set(nil, false, true, "with the class", "ink-muted", nil, nil)
+    expect(c.icon:IsShown()).toBe(false)
+    expect(c.dot:IsShown()).toBe(true)
+    expect(textOf(c.tag)).toBe("")
+    -- no pick: no hover band
+    mock.hover(c)
+    expect(c.hover:IsShown()).toBe(false)
+    local picked = 0
+    c.onPick = function()
+        picked += 1
+    end
+    mock.hover(nil)
+    expect(c.hover:IsShown()).toBe(false)
+    mock.hover(c)
+    expect(c.hover:IsShown()).toBe(true)
+    mock.click(c)
+    expect(picked).toBe(1)
+end
+
+@test("a row: its cells made on demand, the icons of what is given and a tag; a toggle on the first column")
+local function row()
+    local parent = newParent()
+    local r = parts.Row.new(parent)
+    local first = r:CellAt(1)
+    expect(r:CellAt(1)).toBe(first)
+    r:SetGets(200, { { key = "kings", greater = true }, { key = "might", greater = false } }, "+1 exception")
+    expect(#r.gets).toBe(2)
+    expect(r.gets[2]:IsShown()).toBe(true)
+    expect(textOf(r.extra)).toBe("+1 exception")
+    r:SetGets(200, { { key = "wisdom", greater = true } }, nil)
+    expect(r.gets[2]:IsShown()).toBe(false)
+    local toggled = false
+    r.onToggle = function()
+        toggled = true
+    end
+    mock.click(r.first)
+    expect(toggled).toBe(true)
+end
+
+@test("a chip and a banner")
+local function chipAndBanner()
+    local parent = newParent()
+    local chip = parts.Chip.new(parent)
+    chip.auraId = 1
+    expect(chip.lock).never.toBeNil()
+    local b = parts.Banner.new(parent)
+    b:Set("A line.", false, "lock")
+    local short = b:GetHeight()
+    b:Set(string.rep("A long line of words. ", 30), true, "star")
+    expect(b:GetHeight() > short).toBe(true)
+    expect(textOf(b.words):find("A long line", 1, true)).never.toBeNil()
+end
