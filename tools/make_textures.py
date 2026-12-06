@@ -406,6 +406,8 @@ GLYPHS = {
     "totem": "M9 3h6v4H9zM8 7h8v5H8zM10 12h4v9h-4z",
     # a Convergence of Elements on the map (design "Convergences of Elements" B)
     "tornado": "M3.5 4.5c4.5 1.4 12.5 1.4 17 0M5.5 8.5c3.8 1.1 9.4 1.1 13 0M8 12.5c2.8.9 6.8.9 9.5 0M9.5 16.5c1.8.6 4.2.6 5.8 0M11 20.5h2.5",
+    # Blessing assignments (asked 2026-12-06): a raised hand, light above it
+    "blessing": "M7 15V10M10.33 13.5V7.5M13.67 13.5V7.5M17 15V10.5M7 15v1.5a5 5 0 0 0 10 0V15M7 17L4 14M12 1.5v3M6 3.5l1.5 2M18 3.5l-1.5 2",
     "markSkull": "M12 3a6.5 6.5 0 0 0-6.5 6.5c0 2.3 1.1 3.7 2.5 4.6V16.5h8v-2.4c1.4-.9 2.5-2.3 2.5-4.6A6.5 6.5 0 0 0 12 3zM9.5 10h.01M14.5 10h.01M11 13.5h2M4 18l16 3.5M20 18L4 21.5",
 }
 
