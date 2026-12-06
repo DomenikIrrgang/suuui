@@ -1105,6 +1105,79 @@ local function identityNoUnit()
     expect(f.name:GetText()).toBe("Anna")
 end
 
+-- A stand-in whose class is secret while `state.hidden` (target of target's
+-- in dungeons, in and out of fights: /suu probe identity, 2026-12-06).
+local function hiddenClass(state: { hidden: boolean }): { [string]: unknown }
+    local a = api(priest())
+    a.UnitClass = function(_: string): (unknown, unknown)
+        if state.hidden then
+            return mock.secret("Priest"), mock.secret("PRIEST")
+        end
+        return "Priest", "PRIEST"
+    end
+    return a
+end
+
+@test("a player's secret class: no class colour; the poll reads it again once readable")
+local function secretClassPoll()
+    local state = { hidden = true }
+    local f = keep(uf.unitFrame(parent, "player", { poll = 0.2, api = asApi(hiddenClass(state)) }))
+    f:Activate()
+    expect(f.classHidden).toBe(true)
+    expect(f.fillClass).toBeNil()
+    expect(f.classDot:IsShown()).toBe(false)
+    -- still secret: read again each tick, drawn the same
+    local identity = mock.spy()
+    local real = f.UpdateIdentity
+    mock.stub(f, "UpdateIdentity", function(self: uf.UnitFrame)
+        identity()
+        real(self)
+    end)
+    mock.advanceTime(0.5)
+    expect(identity).never.toHaveBeenCalled()
+    state.hidden = false
+    mock.advanceTime(0.3)
+    expect(identity).toHaveBeenCalledTimes(1)
+    expect(f.classHidden).toBe(false)
+    expect(f.fillClass).toBe("class-priest")
+    expect(tokenOf(f.classDot)).toBe("class-priest")
+    -- readable now: no more reading
+    mock.advanceTime(1)
+    expect(identity).toHaveBeenCalledTimes(1)
+    f:Deactivate()
+end
+
+@test("a player's secret class: read again at the fight's end, for frames without a poll")
+local function secretClassFightEnd()
+    local state = { hidden = true }
+    local f = keep(uf.unitFrame(parent, "player", { api = asApi(hiddenClass(state)) }))
+    f:Activate()
+    expect(f.classHidden).toBe(true)
+    mock.player:enterCombat()
+    state.hidden = false
+    mock.player:leaveCombat()
+    expect(f.classHidden).toBe(false)
+    expect(f.fillClass).toBe("class-priest")
+    expect(f.classDot:IsShown()).toBe(true)
+    -- an NPC's secret class is no hidden class colour
+    local npc = hiddenClass({ hidden = true })
+    npc.UnitIsPlayer = function(_: string): boolean
+        return false
+    end
+    local mob = keep(uf.unitFrame(parent, "player", { api = asApi(npc) }))
+    mob:Refresh()
+    expect(mob.classHidden).toBe(false)
+    -- a secret answer to "a player?" with a secret class: hidden too
+    local maybe = hiddenClass({ hidden = true })
+    maybe.UnitIsPlayer = function(_: string): unknown
+        return mock.secret(true)
+    end
+    local who = keep(uf.unitFrame(parent, "player", { api = asApi(maybe) }))
+    who:Refresh()
+    expect(who.classHidden).toBe(true)
+    f:Deactivate()
+end
+
 @test("the row: a long name gets the room the meta and badges leave")
 local function longName()
     local f = preview(priest({ name = string.rep("Bartholomew", 6) }), { meta = true, you = true })
@@ -2042,7 +2115,9 @@ local function themeLayout()
     expectNoErrors()
 end
 
-@test("a reaction the client doesn't know yet (a party pet seen in game): asked again on the unit's UNIT_FLAGS, then the bar in its colour")
+@test(
+    "a reaction the client doesn't know yet (a party pet seen in game): asked again on the unit's UNIT_FLAGS, then the bar in its colour"
+)
 local function reactionLater()
     local a = api(priest({ name = "Kiros" }))
     local known: number? = nil

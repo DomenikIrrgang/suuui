@@ -1359,6 +1359,11 @@ export class UnitFrame extends Button
     fillClass: string? = nil
     -- an NPC's reaction token, for reaction-coloured health (UI/HealthFill)
     fillReaction: string? = nil
+    -- a player (or maybe one) whose class was secret when last read: no
+    -- class colour shown, read again when the class may be readable (the
+    -- poll, the fight's end). Target of target's class is secret in
+    -- dungeons, in and out of fights (/suu probe identity, 2026-12-06).
+    classHidden: boolean = false
     -- what the health fill was painted as: "tapped", a class or reaction
     -- token, or false
     fillLook: string | false = false
@@ -1992,14 +1997,17 @@ export class UnitFrame extends Button
         local A = self.api
         local u = self.unit
         if not u or not A.UnitExists(u) then
+            self.classHidden = false
             return
         end
 
         -- The marker before the name: a role icon, else the class diamond.
         local role = UnitGroupRolesAssigned and A.UnitGroupRolesAssigned(u)
         self.roleShown = roleKey(role)
-        local isPlayer = uiText.flag(A.UnitIsPlayer(u))
+        local playerAnswer = A.UnitIsPlayer(u)
+        local isPlayer = uiText.flag(playerAnswer)
         local _, class = A.UnitClass(u)
+        self.classHidden = (isPlayer or secret.isSecret(playerAnswer)) and secret.isSecret(class)
         local classColor: string? = nil
         if isPlayer and not secret.isSecret(class) and class then
             classColor = "class-" .. class:lower()
@@ -2096,6 +2104,18 @@ export class UnitFrame extends Button
             end
         end
         self:LayoutRow(marker)
+    end
+
+    -- A class that was secret: the identity again once it is readable.
+    function RecheckClass()
+        local u = self.unit
+        if not self.classHidden or not u then
+            return
+        end
+        local _, class = self.api.UnitClass(u)
+        if not secret.isSecret(class) then
+            self:UpdateIdentity()
+        end
     end
 
     function UpdateRaidMarker()
@@ -2808,6 +2828,7 @@ export class UnitFrame extends Button
                 if self:IsVisible() and now and UnitExists(now) then
                     self:UpdateHealth(true)
                     self:UpdatePower()
+                    self:RecheckClass()
                 end
             end)
         end
@@ -2898,6 +2919,17 @@ events.onGame(
     "PLAYER_ENTERING_WORLD",
     function()
         eachLive(redrawAll)
+    end,
+    SOURCE
+)
+-- the fight's end: a class that was secret in it may be readable again
+local function recheckClass(f: UnitFrame)
+    f:RecheckClass()
+end
+events.onGame(
+    "PLAYER_REGEN_ENABLED",
+    function()
+        eachLive(recheckClass)
     end,
     SOURCE
 )
