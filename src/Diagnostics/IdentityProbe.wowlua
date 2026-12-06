@@ -22,6 +22,26 @@
 --   identitySecret    C_Secrets.ShouldUnitIdentityBeSecret(u)
 --   comparisonSecret  C_Secrets.ShouldUnitComparisonBeSecret(u, "player")
 --   canCompare        C_Secrets.CanCompareUnitTokens(u, "player")
+-- Second round (2026-12-06: target of target's class, GUID, name and
+-- "is it you?" were secret in a dungeon, in and out of fights, and
+-- UnitIsUnit(targettarget, "party1") gave nil), for target, targettarget
+-- and focus, per party token in use:
+--   party1Is          UnitIsUnit("party1", u): the other way round
+--   canCompareParty1  C_Secrets.CanCompareUnitTokens(u, "party1")
+--   comparisonSecretParty1  C_Secrets.ShouldUnitComparisonBeSecret(u, "party1")
+-- for target only (who holds its threat):
+--   threatYou, threatParty1       UnitThreatSituation(who, "target")
+--   tankingYou, tankingParty1     UnitDetailedThreatSituation(who, "target"), 1st
+-- and, when the unit's class token is secret, whether the engine paints
+-- from it (on the probe's own hidden regions, each under pcall: "ok" or
+-- the error):
+--   paintClassColor   C_ClassColor.GetClassColor(secret token): its r secret?
+--   paintVertex       Texture:SetVertexColor(that colour)
+--   paintStatusBar    StatusBar:SetStatusBarColor(that colour)
+--   paintText         FontString:SetTextColor(that colour)
+--   paintIsYouAlpha   Texture:SetAlphaFromBoolean(UnitIsUnit(u, "player"), 1, 0)
+-- `tint` (once): GetClassColor of your own class plain and with a grey
+-- tintColor, to learn what the tint does.
 -- Each unit also gets its kind, as far as the readable answers tell ("you",
 -- "party member", "group member", "player", "NPC", "pet or controlled",
 -- by GUID, or "unknown"), and the kind last read for the same token
@@ -75,7 +95,13 @@ export type Sample = {
 }
 export type Tally = { [string]: number }
 export type Summary = { samples: number, answers: { [string]: Tally } }
-export type Store = { recent: Sample[], summary: { [string]: Summary }, samples: number, combatSamples: number }
+export type Store = {
+    recent: Sample[],
+    summary: { [string]: Summary },
+    samples: number,
+    combatSamples: number,
+    tint?: { [string]: string },
+}
 
 local armed = false
 -- between PLAYER_REGEN_DISABLED and _ENABLED (the lockdown starts only
@@ -196,6 +222,119 @@ local function isFalse(answer: string?): boolean
     return answer == "readable: false" or answer == "nil"
 end
 
+-- The probe's own hidden regions to paint on (made on first use).
+type Canvas = { texture: Texture, bar: StatusBar, text: FontString, flag: Texture }
+local canvas: Canvas? = nil
+local function canvasOf(): Canvas
+    local c = canvas
+    if c then
+        return c
+    end
+    local f = CreateFrame("Frame", nil, UIParent)
+    f:Hide()
+    local bar = CreateFrame("StatusBar", nil, f)
+    bar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
+    local made: Canvas = {
+        texture = f:CreateTexture(nil, "ARTWORK"),
+        bar = bar,
+        text = f:CreateFontString(nil, "ARTWORK", "GameFontNormal"),
+        flag = f:CreateTexture(nil, "ARTWORK"),
+    }
+    canvas = made
+    return made
+end
+
+-- "ok" or the error of one call.
+local function tryPaint(f: () -> ()): string
+    local ok, e = pcall(f)
+    return ok and "ok" or errText(e)
+end
+
+-- Whether the engine paints from a secret class token: its colour, and
+-- that colour on a texture, a bar and a text.
+local function askPaint(a: Answers, u: string)
+    local get = fn("C_ClassColor.GetClassColor")
+    if type(get) ~= "function" then
+        a.paintClassColor = "missing"
+        return
+    end
+    local f = fn("UnitClass")
+    if type(f) ~= "function" then
+        return
+    end
+    local _, token = f(u)
+    if not isSecret(token) then
+        return
+    end
+    local ok, color = pcall(get, token)
+    if not ok then
+        a.paintClassColor = errText(color)
+        return
+    end
+    if type(color) ~= "table" then
+        a.paintClassColor = describe(color)
+        return
+    end
+    local r, g, b = tbl.field(color, "r"), tbl.field(color, "g"), tbl.field(color, "b")
+    a.paintClassColor = "ok: r " .. presence(r)
+    local c = canvasOf()
+    a.paintVertex = tryPaint(function()
+        c.texture:SetVertexColor(r :: number, g :: number, b :: number)
+    end)
+    a.paintStatusBar = tryPaint(function()
+        c.bar:SetStatusBarColor(r :: number, g :: number, b :: number)
+    end)
+    a.paintText = tryPaint(function()
+        c.text:SetTextColor(r :: number, g :: number, b :: number)
+    end)
+end
+
+-- Whether a texture's alpha follows a secret "is it you?".
+local function askYouAlpha(a: Answers, u: string)
+    local f = fn("UnitIsUnit")
+    if type(f) ~= "function" then
+        return
+    end
+    local ok, isYou = pcall(f, u, "player")
+    if not ok or not isSecret(isYou) then
+        return
+    end
+    local c = canvasOf()
+    a.paintIsYouAlpha = tryPaint(function()
+        c.flag:SetAlphaFromBoolean(isYou :: any :: boolean, 1, 0)
+    end)
+end
+
+-- Your own class's colour, plain and with a grey tint (rounded to 3 places).
+local function readTint(): { [string]: string }
+    local out: { [string]: string } = {}
+    local get = fn("C_ClassColor.GetClassColor")
+    if type(get) ~= "function" then
+        out.result = "missing"
+        return out
+    end
+    local _, token = UnitClass("player")
+    local function rgb(c: unknown): string
+        if type(c) ~= "table" then
+            return describe(c)
+        end
+        local parts: string[] = {}
+        for _, k in ipairs({ "r", "g", "b" }) do
+            local v = tbl.field(c, k)
+            parts[#parts + 1] = type(v) == "number" and ("%.3f"):format(v :: number) or describe(v)
+        end
+        return table.concat(parts, " ")
+    end
+    local ok, plain = pcall(get, token)
+    out.plain = ok and rgb(plain) or errText(plain)
+    local ok2, tinted = pcall(get, token, CreateColor(0.5, 0.5, 0.5))
+    out.greyTint = ok2 and rgb(tinted) or errText(tinted)
+    local ok3, red = pcall(get, token, CreateColor(1, 0, 0))
+    out.redTint = ok3 and rgb(red) or errText(red)
+    out.class = tostring(token)
+    return out
+end
+
 -- What kind of unit the readable answers say it is.
 local function kindOf(a: Answers, u: string): string
     if isTrue(a.isYou) then
@@ -269,6 +408,26 @@ local function sampleUnit(u: string): UnitSample?
     a.identitySecret = ask("C_Secrets.ShouldUnitIdentityBeSecret", u)
     a.comparisonSecret = ask("C_Secrets.ShouldUnitComparisonBeSecret", u, "player")
     a.canCompare = ask("C_Secrets.CanCompareUnitTokens", u, "player")
+    if not PARTY_KEY[u] then
+        for _, p in ipairs(PARTY) do
+            local n = p:sub(-1)
+            if UnitExists(p) then
+                a["party" .. n .. "Is"] = ask("UnitIsUnit", p, u)
+                a["canCompareParty" .. n] = ask("C_Secrets.CanCompareUnitTokens", u, p)
+                a["comparisonSecretParty" .. n] = ask("C_Secrets.ShouldUnitComparisonBeSecret", u, p)
+                if u == "target" then
+                    a["threatParty" .. n] = ask("UnitThreatSituation", p, "target")
+                    a["tankingParty" .. n] = ask("UnitDetailedThreatSituation", p, "target")
+                end
+            end
+        end
+        if u == "target" then
+            a.threatYou = ask("UnitThreatSituation", "player", "target")
+            a.tankingYou = ask("UnitDetailedThreatSituation", "player", "target")
+        end
+        askPaint(a, u)
+        askYouAlpha(a, u)
+    end
     local kind = kindOf(a, u)
     local before = known[u]
     if kind ~= "unknown" then
@@ -315,7 +474,7 @@ local function line(smp: Sample): string
         if us then
             local qs: string[] = {}
             for q, answer in pairs(us.answers) do
-                if q ~= "unitInCombat" then
+                if q ~= "unitInCombat" and not q:find("^threat") and not q:find("^tanking") then
                     qs[#qs + 1] = q .. "=" .. answer
                 end
             end
@@ -486,6 +645,7 @@ export function command(arg: string?)
         return
     end
     arm()
+    store().tint = readTint()
     sample("on command", true)
     print(
         "Identity probe: armed. In a fight, target a party member, a player outside your group and a mob that attacks someone (your target's target), each for a few seconds; /reload to save."

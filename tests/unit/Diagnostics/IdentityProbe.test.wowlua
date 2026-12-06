@@ -64,6 +64,17 @@ local function onCommand()
     expect(smp.units.targettarget).toBeNil()
     expect(smp.units.party1).toBeNil()
     expect(samplesOf("target · NPC · out of combat")).toBe(1)
+    -- who holds the target's threat: you (no party here)
+    expect(a.threatYou).never.toBeNil()
+    expect(a.tankingYou).never.toBeNil()
+    expect(a.threatParty1).toBeNil()
+    -- a readable class: no paint tried
+    expect(a.paintClassColor).toBeNil()
+    -- your own class's colour, plain and tinted
+    local tint = assert(store().tint)
+    expect(tint.class).toBe("WARRIOR")
+    expect((tint.plain or ""):match("^%d%.%d+ %d%.%d+ %d%.%d+$")).never.toBeNil()
+    expect(tint.greyTint).never.toBeNil()
 end
 
 @test("a fight: sampled at its start, every second in it (repeats counted, not kept), at its end and a second after")
@@ -108,6 +119,16 @@ local function partyMember()
     expect(tt.answers.isPlayer).toBe("readable: true")
     expect(tt.answers.classToken).toBe("readable: PRIEST")
     expect(tt.answers.isParty1).toBe("readable: true")
+    -- the other way round, and whether the tokens may be compared
+    expect(tt.answers.party1Is).toBe("readable: true")
+    expect(tt.answers.canCompareParty1).never.toBeNil()
+    expect(tt.answers.comparisonSecretParty1).never.toBeNil()
+    -- threat only for the target, per party member
+    expect(tt.answers.threatParty1).toBeNil()
+    expect(answers(smp, "target").threatParty1).never.toBeNil()
+    expect(answers(smp, "target").tankingParty1).never.toBeNil()
+    -- the party token's own sample: none of the comparisons with itself
+    expect(answers(smp, "party1").party1Is).toBeNil()
     expect(answers(smp, "party1").isPlayer).toBe("readable: true")
     expect(assert(smp.units.party1).kind).toBe("party member")
     mock.player:target(mate)
@@ -153,6 +174,13 @@ local function secretAnswers()
         expect(us.answers[q]).toBe("secret")
     end
     expect(samplesOf("target · unknown, last known player outside your group · out of combat")).toBe(1)
+    -- the secret class token: the engine's colour for it, painted on the
+    -- probe's own texture, bar and text; "is it you?" as an alpha
+    expect((us.answers.paintClassColor or ""):find("^ok: r ")).never.toBeNil()
+    expect(us.answers.paintVertex).toBe("ok")
+    expect(us.answers.paintStatusBar).toBe("ok")
+    expect(us.answers.paintText).toBe("ok")
+    expect(us.answers.paintIsYouAlpha).toBe("ok")
     hidden = false
 end
 
