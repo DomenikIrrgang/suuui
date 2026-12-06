@@ -265,6 +265,40 @@ local function refInCombat(link: string, text: string, button: string, frame: Fr
     return true
 end
 
+-- A map pin ("[Map Pin Location]", worldmap:<map>:<x>:<y>): the game's
+-- handler sets its waypoint and opens the map on it. Run from SuuUI's
+-- lines (addon code), that open set the map's zoom from SuuUI's code, and
+-- the map opened later in a fight had its quest pins refused ("Blocked in
+-- combat: SetPassThroughButtons", found in game 2026-12-02 and 05). So the
+-- waypoint is set here and the map is left to open by its key. False when
+-- the link holds no pin the game takes.
+local function mapPin(m: ChatModule, link: string): boolean
+    local fromLink, set = C_Map.GetUserWaypointFromHyperlink, C_Map.SetUserWaypoint
+    if not (fromLink and set) then
+        return false
+    end
+    local ok, point = pcall(fromLink, link)
+    if not ok or point == nil then
+        return false
+    end
+    if not pcall(set, point) then
+        return false
+    end
+    local info = C_Map.GetMapInfo(point.uiMapID)
+    local x, y = point.position:GetXY()
+    local key = GetBindingKey("TOGGLEWORLDMAP")
+    local open = key and ("open the map (" .. GetBindingText(key, "KEY_") .. ")") or "open the map"
+    m:Print(
+        ("Map pin set in %s (%.1f, %.1f): %s to see it."):format(
+            info and info.name or "another zone",
+            x * 100,
+            y * 100,
+            open
+        )
+    )
+    return true
+end
+
 local function linkClick(m: ChatModule, frame: Frame, link: unknown, text: string, button: string)
     local l = asString(link)
     if not l then
@@ -287,6 +321,10 @@ local function linkClick(m: ChatModule, frame: Frame, link: unknown, text: strin
         -- SuuUI's lines have none, so it did nothing (asked 2026-11-10).
         -- Shift-click still goes to the game (the name into chat or a box).
         chat.whisper(name, ChatFrame1)
+        return
+    end
+    -- (a modified click still goes to the game: shift puts the link in chat)
+    if l:find("^worldmap:") and not IsModifiedClick() and mapPin(m, l) then
         return
     end
     if InCombatLockdown() and not IsModifiedClick() and refInCombat(l, text, button, frame) then

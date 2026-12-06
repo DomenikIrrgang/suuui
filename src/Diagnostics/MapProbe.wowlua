@@ -21,6 +21,7 @@ import * as tbl from "wowlua:table"
 import * as frames from "wowlua:frames"
 import * as DB from "/Core/DB"
 import print from "/Core/Init"
+import after from "wowlua:timer"
 import SuuUI from "/Core/API"
 import WorldMapModule from "/Units/WorldMap"
 
@@ -499,8 +500,80 @@ export function zones()
     )
 end
 
+-- "/suu probe map open": whether addon code can have the game open the world
+-- map (C_Map.OpenWorldMap, marked restricted: the client sends
+-- WORLD_MAP_OPEN and the map opens itself) with its zoom left the game's
+-- own. SuuUI's chat sets a map pin's waypoint without opening the map:
+-- opened by the game's link handler from SuuUI's lines, the map's zoom was
+-- written by SuuUI and its quest pins were refused in fights later
+-- ("Blocked in combat: SetPassThroughButtons", 2026-12-02 and 05). If this
+-- opens it cleanly, a pin link can open the map again. Run it with the map
+-- closed, out of combat; it opens your zone's parent map (another map than
+-- the one shown, so the map builds its zoom anew). Saved in
+-- SuuUIProbe.mapOpen; a refusal also lands in SuuUIDB.errors.
+local ZOOM_FIELDS = { "zoomLevels", "baseScale", "targetScale", "targetScrollX", "scrollXExtentsMin", "viewRect" }
+
+export function openMap()
+    local f = WorldMapFrame
+    local s: { [string]: unknown } = { at = date("%Y-%m-%d %H:%M:%S"), combat = InCombatLockdown() }
+    s.wasShown = f:IsShown()
+    local fn = tbl.field(_G, "C_Map", "OpenWorldMap")
+    s.exists = type(fn) == "function"
+    local here = asNumber(C_Map.GetBestMapForUnit("player"))
+    local info = here and C_Map.GetMapInfo(here)
+    local target = info and info.parentMapID ~= 0 and info.parentMapID or here
+    s.here, s.target = here, target
+    local opened: string[] = {}
+    local watcher = CreateFrame("Frame")
+    watcher:RegisterEvent("WORLD_MAP_OPEN")
+    watcher:SetScript("OnEvent", function(_, _, id: unknown)
+        opened[#opened + 1] = show(id)
+    end)
+    if type(fn) == "function" then
+        local ok, err = pcall(fn :: (number?) -> (), target)
+        s.ok = ok
+        s.err = not ok and tostring(err) or nil
+    end
+    s.shownAtOnce = f:IsShown()
+    after(0.5, function()
+        watcher:UnregisterAllEvents()
+        s.worldMapOpen = table.concat(opened, ",")
+        s.shown = f:IsShown()
+        s.mapID = show(f:GetMapID())
+        local fields: { [string]: string } = {}
+        local sc = tbl.field(f, "ScrollContainer")
+        if type(sc) == "table" then
+            for _, key in ipairs(ZOOM_FIELDS) do
+                local secure, by = issecurevariable(sc :: { [string]: unknown }, key)
+                fields[key] = secure and "secure" or ("written by " .. tostring(by))
+            end
+        end
+        s.zoom = fields
+        DB.probe.mapOpen = s
+        print(
+            ("Map open: %s, the map %s, its zoom %s. /reload to save it."):format(
+                not s.exists and "no C_Map.OpenWorldMap" or (s.ok and "called" or ("error " .. tostring(s.err))),
+                s.shown and "open" or "closed",
+                fields.zoomLevels == "secure" and fields.targetScale == "secure" and "the game's own" or "written by an addon"
+            )
+        )
+    end)
+end
+
 export function command(rest: string?)
     local f = WorldMapFrame
+    if rest == "open" then
+        if not f then
+            print("Map probe: open the map once (M), then run it again.")
+            return
+        end
+        if f:IsShown() or InCombatLockdown() then
+            print("Map probe: close the map and leave combat, then run it again.")
+            return
+        end
+        openMap()
+        return
+    end
     if rest == "log" then
         if not (f and f:IsShown()) then
             print("Map probe: open the map with its quest log, then run it again.")

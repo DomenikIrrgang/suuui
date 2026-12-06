@@ -127,6 +127,51 @@ local function itemInCombat()
     ItemRefTooltip:Hide()
 end
 
+@test("a map pin link: its waypoint set, the map left closed and its zoom the game's own")
+local function mapPinLink()
+    -- (the game's handler opened the map from SuuUI's lines: its zoom was
+    -- written by SuuUI, and opened in a fight later the map's quest pins were
+    -- refused, "Blocked in combat: SetPassThroughButtons", found in game
+    -- 2026-12-02 and 05)
+    mock.moveTo({ mapID = 1429, x = 0.42, y = 0.65 })
+    C_Map.SetUserWaypoint(UiMapPoint.CreateFromCoordinates(1426, 0.5, 0.25))
+    local link = assert(C_Map.GetUserWaypointHyperlink())
+    C_Map.ClearUserWaypoint()
+    local inner = assert(link:match("|H(.-)|h"))
+    local from = printedCount()
+    mock.script(frameOf(CF1), "OnHyperlinkClick", inner, link, "LeftButton")
+    mock.advanceFrames(2)
+    local point = assert(C_Map.GetUserWaypoint())
+    expect(point.uiMapID).toBe(1426)
+    expect(WorldMapFrame).never.toBeShown()
+    expect(hasLine(printedSince(from), "Map pin set in Dun Morogh (50.0, 25.0)")).toBe(true)
+    local sc = WorldMapFrame.ScrollContainer
+    for _, key in ipairs({ "zoomLevels", "baseScale", "targetScale", "targetScrollX" }) do
+        expect(sc).toBeSecure(key)
+    end
+    -- the map by its key, then again in a fight: no blocked action
+    mock.pressBinding("TOGGLEWORLDMAP")
+    mock.advanceFrames(2)
+    expect(WorldMapFrame).toBeShown()
+    mock.pressBinding("TOGGLEWORLDMAP")
+    mock.advanceFrames(1)
+    mock.player:enterCombat()
+    mock.pressBinding("TOGGLEWORLDMAP")
+    mock.advanceFrames(2)
+    for _, key in ipairs({ "zoomLevels", "baseScale", "targetScale", "targetScrollX" }) do
+        expect(sc).toBeSecure(key)
+    end
+    mock.player:leaveCombat()
+    HideUIPanel(WorldMapFrame)
+    -- shift-click: still the game's (the link into chat)
+    local ref = mock.fake("SetItemRef", function(...: unknown) end)
+    mock.setModifiers({ shift = true })
+    mock.script(frameOf(CF1), "OnHyperlinkClick", inner, link, "LeftButton")
+    mock.setModifiers({})
+    expect(ref).toHaveBeenCalledTimes(1)
+    C_Map.ClearUserWaypoint()
+end
+
 @test("hovering a link: the copy hint, an item's tooltip, nothing for others")
 local function linkTips()
     local m = frameOf(CF1)

@@ -5,6 +5,7 @@
 ### Fixed
 
 - Unit frames: target of target shows a player's class colour again in dungeons (health bar, class diamond and name). It showed the plain health colour there, as the game hides who the target's target is. A class colour the game hid during a fight is also read again once it can be.
+- Chat: clicking a map pin link ("[Map Pin Location]") sets the pin and tells you where it is, instead of opening the map. Opened that way, the world map later failed to open in a fight ("Blocked in combat").
 
 ## 0.25.0 (2026-12-02)
 

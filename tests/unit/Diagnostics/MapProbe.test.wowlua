@@ -1,0 +1,57 @@
+-- Diagnostics/MapProbe: "/suu probe map open" records whether addon code
+-- can have the game open the world map (C_Map.OpenWorldMap) with its zoom
+-- left the game's own; it waits for the map closed and out of combat.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import field from "wowlua:table"
+import * as DB from "/Core/DB"
+import * as probe from "/Diagnostics/MapProbe"
+import expectNoErrors from "../../helpers"
+
+@afterEach
+local function cleanup()
+    if InCombatLockdown() then
+        mock.player:leaveCombat()
+    end
+    if WorldMapFrame:IsShown() then
+        mock.pressBinding("TOGGLEWORLDMAP")
+        mock.advanceFrames(1)
+    end
+    DB.probe.mapOpen = nil
+    expectNoErrors()
+end
+
+@test("map open: what C_Map.OpenWorldMap did, and whether the map's zoom stayed the game's")
+local function opens()
+    mock.moveTo({ mapID = 1429, x = 0.42, y = 0.65 })
+    probe.command("open")
+    expect(field(DB.probe, "mapOpen")).toBeNil()
+    mock.advanceTime(0.6)
+    local s = assert(field(DB.probe, "mapOpen")) :: { [string]: unknown }
+    expect(s.wasShown).toBe(false)
+    expect(s.combat).toBe(false)
+    expect(s.here).toBe(1429)
+    -- (Elwynn Forest's parent: Eastern Kingdoms)
+    expect(s.target).toBe(1415)
+    expect(type(s.exists)).toBe("boolean")
+    local zoom = s.zoom :: { [string]: string }
+    for _, key in ipairs({ "zoomLevels", "baseScale", "targetScale" }) do
+        expect(zoom[key] == "secure" or (zoom[key] or ""):find("^written by ") ~= nil).toBe(true)
+    end
+end
+
+@test("map open waits for the map closed and out of combat")
+local function waits()
+    mock.pressBinding("TOGGLEWORLDMAP")
+    mock.advanceFrames(2)
+    probe.command("open")
+    mock.advanceTime(0.6)
+    expect(field(DB.probe, "mapOpen")).toBeNil()
+    mock.pressBinding("TOGGLEWORLDMAP")
+    mock.advanceFrames(1)
+    mock.player:enterCombat()
+    probe.command("open")
+    mock.advanceTime(0.6)
+    expect(field(DB.probe, "mapOpen")).toBeNil()
+end
