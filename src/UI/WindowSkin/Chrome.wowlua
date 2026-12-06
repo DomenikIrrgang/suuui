@@ -282,17 +282,17 @@ export class WindowChrome
         -- above the HUD (unit frames, bars): a window in the middle of the
         -- screen sat under the player frame (found in game); the bags and the
         -- loot window are on HIGH too. Skinned out of combat (protected ones).
-        if not (self.protected and InCombatLockdown()) and frame:GetFrameStrata() ~= "HIGH" then
+        if not self:Locked() and frame:GetFrameStrata() ~= "HIGH" then
             frame:SetFrameStrata("HIGH")
         end
         -- in front when it opens or is clicked, as SuuUI's own windows: the
         -- character window came up behind the merchant's, its gear out of the
         -- repair cursor's reach (found in game, 2026-10-19)
-        if not (self.protected and InCombatLockdown()) then
+        if not self:Locked() then
             frame:SetToplevel(true)
         end
         hookScript(frame, "OnShow", function()
-            if not (self.protected and InCombatLockdown()) then
+            if not self:Locked() then
                 frame:Raise()
             end
         end)
@@ -378,23 +378,22 @@ export class WindowChrome
         hookScript(frame, "OnSizeChanged", function()
             self:LayoutTabs()
         end)
-        if self.protected then
-            events.onGame(
-                "PLAYER_REGEN_ENABLED",
-                function()
-                    if self.headAfterCombat then
-                        self.headAfterCombat = false
-                        self:PlaceHead()
-                        self:LayoutTabs()
-                    end
-                    if self.layoutAfterCombat then
-                        self.layoutAfterCombat = false
-                        self:LayoutTabs()
-                    end
-                end,
-                "UI.SkinWindow"
-            )
-        end
+        -- (any window: one skinned unprotected may turn protected later)
+        events.onGame(
+            "PLAYER_REGEN_ENABLED",
+            function()
+                if self.headAfterCombat then
+                    self.headAfterCombat = false
+                    self:PlaceHead()
+                    self:LayoutTabs()
+                end
+                if self.layoutAfterCombat then
+                    self.layoutAfterCombat = false
+                    self:LayoutTabs()
+                end
+            end,
+            "UI.SkinWindow"
+        )
 
         -- the panel-position rule: in a row under an anchor (the micro menu)
         if o.under then
@@ -402,6 +401,23 @@ export class WindowChrome
             add(self)
         end
         extend.add(extend.Kind.Window, self, { name = frame:GetName(), skinned = frame })
+    end
+
+    -- Whether the window is protected (no moves from addon code in combat).
+    -- Asked again each time: a window skinned unprotected can turn protected
+    -- later (the social window, opened in a fight: "Blocked in combat:
+    -- SocialUIFrame:Raise()" and its moves into the row, found in game
+    -- 2026-12-03). Once seen protected it counts as such.
+    function IsProtected(): boolean
+        if not self.protected and self.frame:IsProtected() then
+            self.protected = true
+        end
+        return self.protected
+    end
+
+    -- Protected and in combat lockdown: nothing of it moves now.
+    function Locked(): boolean
+        return InCombatLockdown() and self:IsProtected()
     end
 
     function SetTabs(list: SkinTab[])
@@ -426,7 +442,7 @@ export class WindowChrome
             return
         end
         -- a protected window (the spells window): its parts move only out of combat
-        if self.protected and InCombatLockdown() then
+        if self:Locked() then
             self.layoutAfterCombat = true
             return
         end
@@ -494,7 +510,7 @@ export class WindowChrome
     -- skinned (`now`), and again when a theme changes it (a protected window's
     -- close button and tabs move out of combat only).
     function PlaceHead(now: boolean?)
-        if not now and self.protected and InCombatLockdown() then
+        if not now and self:Locked() then
             self.headAfterCombat = true
             return
         end

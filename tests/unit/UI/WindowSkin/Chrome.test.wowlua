@@ -458,6 +458,39 @@ local function protectedCombat()
     mock.protect(f, false)
 end
 
+@test("a window skinned unprotected that turns protected: its head and tabs wait in combat, then follow")
+local function turnsProtected()
+    -- (the social window turns protected after it's skinned: opened in a
+    -- fight it was raised and moved from SuuUI's code, found in game
+    -- 2026-12-03)
+    local f = window(600)
+    local chrome = skinWindow(f, { title = "Social" })
+    expect(chrome.protected).toBe(false)
+    expect(chrome:IsProtected()).toBe(false)
+    mock.protect(f, true)
+    mock.player:enterCombat()
+    expect(chrome:Locked()).toBe(true)
+    local raise = mock.spy()
+    mock.stub(f, "Raise", raise)
+    mock.script(f, "OnShow")
+    expect(raise).never.toHaveBeenCalled()
+    local t1 = tab(f, 1)
+    chrome:SetTabs({ { button = t1, label = "Friends" } })
+    expect(chrome.layoutAfterCombat).toBe(true)
+    chrome:PlaceHead()
+    expect(chrome.headAfterCombat).toBe(true)
+    mock.player:leaveCombat()
+    expect(chrome:Locked()).toBe(false)
+    expect(chrome.headAfterCombat).toBe(false)
+    expect(chrome.layoutAfterCombat).toBe(false)
+    expect(t1).toBeAnchoredTo(chrome.head, "BOTTOMLEFT", "BOTTOMLEFT")
+    -- out of combat: raised as it shows
+    mock.script(f, "OnShow")
+    expect(raise).toHaveBeenCalledTimes(1)
+    mock.protect(f, false)
+    chrome.protected = false
+end
+
 @test("a protected window skinned out of combat gets HIGH and toplevel")
 local function protectedCalm()
     local f = window()
