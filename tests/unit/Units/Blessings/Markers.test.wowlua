@@ -1,0 +1,83 @@
+-- Units/Blessings/Markers: "missing your blessing" on group frames: one
+-- marker per blessing you give, every rank of it (normal and greater), your
+-- own, players only; on whom you give it (`only`), never in combat; the
+-- look, place and size from the settings; none for a non-paladin or with
+-- the setting off; gone when the module turns off.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import SuuUI from "/Core/API"
+import internal M from "/Units/Blessings"
+import Store from "/Units/Blessings/Store"
+import * as markers from "/Units/Blessings/Markers"
+import * as roster from "/Units/Blessings/Roster"
+import * as settings from "/Core/Settings"
+import expectNoErrors from "../../../helpers"
+
+@afterEach
+local function cleanup()
+    if InCombatLockdown() then
+        mock.player:leaveCombat()
+    end
+    mock.group:leave()
+    M.store = Store.new()
+    settings.reset("blessings", "markerLook")
+    settings.reset("blessings", "markerSize")
+    mock.setPlayer({ class = "WARRIOR" })
+    M:ReadRoster()
+    markers.apply(M)
+    expectNoErrors()
+end
+
+@test("one per blessing you give, on whom you give it; out of combat only")
+local function perBlessing()
+    mock.setPlayer({ class = "PALADIN" })
+    local mate = mock.spawnUnit({ name = "Oren", lastName = "Vale", class = "PRIEST", player = true, reaction = "friendly" })
+    mock.group:add(mate)
+    M:ReadRoster()
+    local me = assert(roster.nameOf("player"))
+    M.store:SetEvery(me, "kings")
+    M.store:SetException(me, "Oren Vale", 3, "wisdom")
+    local list = markers.build(M)
+    expect(#list).toBe(2)
+    local kings, wisdom = list[1], list[2]
+    expect(kings.name).toBe("Blessing of Kings")
+    expect(kings.show).toBe("missing")
+    expect(kings.source).toBe("mine")
+    expect(kings.units).toBe("players")
+    expect(#assert(kings.ids)).toBe(3)
+    expect(kings.kind).toBe("icon")
+    expect(kings.point).toBe("CENTER")
+    expect(kings.size).toBe(14)
+    expect(assert(kings.only)("player")).toBe(true)
+    expect(assert(kings.only)("party1")).toBe(false)
+    expect(assert(wisdom.only)("party1")).toBe(true)
+    mock.player:enterCombat()
+    expect(assert(kings.only)("player")).toBe(false)
+    mock.player:leaveCombat()
+    -- applied: the group frames' markers
+    markers.apply(M)
+    expect(#SuuUI.UI.GroupMarkers(markers.OWNER)).toBe(2)
+end
+
+@test("the look from the settings: a square or border in amber; none for a non-paladin or with markers off")
+local function look()
+    mock.setPlayer({ class = "PALADIN" })
+    M:ReadRoster()
+    local me = assert(roster.nameOf("player"))
+    M.store:SetEvery(me, "might")
+    settings.set("blessings", "markerLook", "square")
+    settings.set("blessings", "markerSize", 8)
+    local list = markers.build(M)
+    expect(list[1].kind).toBe("square")
+    expect(list[1].missingColor).toBe("amber")
+    expect(list[1].size).toBe(8)
+    -- the settings' watchers set them on the frames
+    expect(SuuUI.UI.GroupMarkers(markers.OWNER)[1].kind).toBe("square")
+    settings.set("blessings", "markers", false)
+    expect(#markers.build(M)).toBe(0)
+    settings.set("blessings", "markers", true)
+    mock.setPlayer({ class = "WARRIOR" })
+    M:ReadRoster()
+    expect(#markers.build(M)).toBe(0)
+end

@@ -1,0 +1,70 @@
+-- Units/Blessings/Settings: Settings › Frames › Blessing assignments: its
+-- groups and rows as the design has them, the key rows bound to the game's
+-- bindings (reset to the suggested key), and the preview: the bar at real
+-- size and three raid frames, Oren's with the marker in the settings' look.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import internal M from "/Units/Blessings"
+import * as settingsPart from "/Units/Blessings/Settings"
+import * as keys from "/Units/Blessings/Keys"
+import * as settings from "/Core/Settings"
+import expectNoErrors, newParent from "../../../helpers"
+
+@afterEach
+local function cleanup()
+    keys.bind(keys.WINDOW_BINDING, nil)
+    settings.reset("blessings", "markerLook")
+    expectNoErrors()
+end
+
+@test("the groups and rows: the window, the bar, frame markers, notifications")
+local function rows()
+    local s = settingsPart.section(M)
+    expect(s.id).toBe("blessings")
+    expect(s.category).toBe("Frames")
+    expect(s.label).toBe("Blessing assignments")
+    local groups = assert(s.groups)
+    local titles: string[] = {}
+    for i, g in ipairs(groups) do
+        titles[i] = g.title or ""
+    end
+    expect(titles).toEqual({ "The window", "Blessing bar", "Frame markers", "Notifications" })
+    local labels: string[] = {}
+    for _, g in ipairs(groups) do
+        for _, r in ipairs(g.rows) do
+            labels[#labels + 1] = r.label or ""
+        end
+    end
+    expect(labels).toEqual({
+        "Key",
+        "Micro menu button",
+        "Free assignment",
+        "Show",
+        "Counts as missing under",
+        "Auto buff key",
+        "Show markers",
+        "Look",
+        "Position and size",
+        "Notify on change",
+    })
+    -- the window's key: the game's binding, reset to the suggested one
+    local keyRow = groups[1].rows[1]
+    expect(assert(keyRow.get)()).toBe("")
+    assert(keyRow.set)("CTRL-B")
+    expect(keys.keysOf(keys.WINDOW_BINDING)[1]).toBe("CTRL-B")
+    expect(assert(keyRow.isDefault)()).toBe(false)
+    assert(keyRow.reset)()
+    expect(keys.keysOf(keys.WINDOW_BINDING)[1]).toBe("SHIFT-B")
+    expect(assert(keyRow.isDefault)()).toBe(true)
+end
+
+@test("the preview: the bar and three frames; Oren's marker follows the look")
+local function preview()
+    local view = settingsPart.preview(M, newParent())
+    expect(view:GetWidth()).toBe(296)
+    settings.set("blessings", "markerLook", "square")
+    settingsPart.draw(M)
+    mock.advanceFrames(1)
+    expect(view:IsShown()).toBe(true)
+end

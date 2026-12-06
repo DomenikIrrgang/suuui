@@ -1,0 +1,53 @@
+-- Units/Blessings/KeyField: a key binding's field: the key as shown, a
+-- click waits for a key, the key with its modifiers written, Escape leaves
+-- it, Backspace unbinds; never in combat.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import KeyField, label, chord from "/Units/Blessings/KeyField"
+import expectNoErrors, newParent from "../../../helpers"
+
+@afterEach
+local function cleanup()
+    if InCombatLockdown() then
+        mock.player:leaveCombat()
+    end
+    expectNoErrors()
+end
+
+@test("the key as shown; a chord from a key and its modifiers; a modifier alone none")
+local function words()
+    expect(label("SHIFT-B")).toBe("Shift-B")
+    expect(label("CTRL-ALT-F")).toBe("Ctrl-Alt-F")
+    expect(label(nil)).toBe("Not bound")
+    expect(label("")).toBe("Not bound")
+    expect(chord("F", true, false, false)).toBe("SHIFT-F")
+    expect(chord("F", true, true, true)).toBe("ALT-CTRL-SHIFT-F")
+    expect(chord("LSHIFT", true, false, false)).toBeNil()
+end
+
+@test("a click waits for a key: the key written, Escape leaves it, Backspace unbinds")
+local function listening()
+    local written: unknown[] = {}
+    local f = KeyField.new(newParent(), function(v: unknown)
+        written[#written + 1] = v
+    end)
+    f:SetValue("SHIFT-B")
+    expect(mock.textOf(f.button.label)).toBe("Shift-B")
+    mock.click(f.button)
+    expect(f.listening).toBe(true)
+    expect(mock.textOf(f.button.label)).toBe("Press a key\226\128\166")
+    f:Pressed("ESCAPE")
+    expect(f.listening).toBe(false)
+    expect(#written).toBe(0)
+    mock.click(f.button)
+    f:Pressed("G")
+    expect(written[1]).toBe("G")
+    mock.click(f.button)
+    f:Pressed("BACKSPACE")
+    expect(written[2]).toBe("")
+    -- not in combat
+    mock.player:enterCombat()
+    mock.click(f.button)
+    expect(f.listening).toBe(false)
+end

@@ -5,7 +5,8 @@
 -- in combat too), plus the design's World map and Bags. Which ones show is
 -- a setting. An arcane diamond marks a button with something to act on
 -- (unspent talent points). The Ledger's button (0.48) while that module is
--- on. Blizzard's micro menu is hidden while this runs
+-- on; Blessing assignments' (0.51) while that module offers it (its
+-- setting, and you a paladin, the leader or an assistant). Blizzard's micro menu is hidden while this runs
 -- (its buttons stay, unseen, for SuuUI's to click); turned off, it's back.
 -- A built-in module written against the public API only.
 
@@ -20,6 +21,7 @@ import * as itemData from "wowlua:item"
 
 local UI, T = SuuUI.UI, SuuUI.Tokens
 local LEDGER = SuuUI.Services.LEDGER
+local BLESSINGS = SuuUI.Services.BLESSINGS
 
 local DEFAULTS = {
     position = { point = "TOPLEFT", x = 28, y = -28 } :: Position,
@@ -35,6 +37,7 @@ local DEFAULTS = {
         "questlog",
         "guild",
         "groupfinder",
+        "blessings",
         "collections",
         "worldmap",
         "bags",
@@ -108,6 +111,27 @@ local ITEMS: Item[] = {
     { key = "questlog", glyph = "scroll", label = "Quest log", click = "QuestLogMicroButton" },
     { key = "guild", glyph = "people", label = "Guild & Communities", click = "GuildMicroButton" },
     { key = "groupfinder", glyph = "search", label = "Group Finder", click = "LFDMicroButton" },
+    -- Blessing assignments (0.51, design page "Blessing assignments"): its
+    -- own window, through its service, while that module offers the button
+    -- (Key Bindings › SuuUI › Blessing assignments)
+    {
+        key = "blessings",
+        glyph = "crown",
+        label = "Blessing assignments",
+        bind = "SUUUI_BLESSINGS",
+        onClick = function()
+            local svc = SuuUI.UseService(BLESSINGS)
+            local toggle = svc and (svc.Toggle or svc.Open)
+            if toggle then
+                toggle()
+            end
+        end,
+        open = function()
+            local svc = SuuUI.UseService(BLESSINGS)
+            local shown = svc and svc.IsShown
+            return shown ~= nil and shown()
+        end,
+    },
     { key = "collections", glyph = "mount", label = "Collections", click = "CollectionsMicroButton" },
     { key = "shop", glyph = "coin", label = "Shop", click = "StoreMicroButton" },
     {
@@ -282,11 +306,22 @@ local function ledgerOn(): boolean
     return ledger ~= nil and ledger:Setting("enabled") ~= false
 end
 
+-- Whether Blessing assignments offers its button now (the module on, its
+-- setting, you a paladin or leading).
+local function blessingsOn(): boolean
+    local svc = SuuUI.UseService(BLESSINGS)
+    local fn = svc and svc.Available
+    return fn ~= nil and fn()
+end
+
 -- A button this client and SuuUI have: its Blizzard button there, the
--- Ledger's module on.
+-- Ledger's module on, Blessing assignments offering it.
 local function available(item: Item): boolean
     if item.key == "ledger" then
         return ledgerOn()
+    end
+    if item.key == "blessings" then
+        return blessingsOn()
     end
     return not item.click or blizzardFrame(item.click) ~= nil
 end
@@ -674,7 +709,7 @@ class MicroMenuModule extends Module<typeof(DEFAULTS)>
         end
         local list: MicroMenuItem[] = {}
         for _, item in ipairs(self.previewItems or {}) do
-            if chosen[item.key] and (item.key ~= "ledger" or ledgerOn()) then
+            if chosen[item.key] and (item.key ~= "ledger" or ledgerOn()) and (item.key ~= "blessings" or blessingsOn()) then
                 list[#list + 1] = item
             end
         end
@@ -885,8 +920,9 @@ class MicroMenuModule extends Module<typeof(DEFAULTS)>
             if name == "durability" then
                 self:UpdateDurability()
             end
-            -- (the Ledger turned on or off: its button there, or gone)
-            if name == "ledger" then
+            -- (the Ledger turned on or off: its button there, or gone; the
+            -- same for Blessing assignments)
+            if name == "ledger" or name == "blessings" then
                 self:Layout()
             end
             -- (its toggle there now, or gone)
@@ -904,6 +940,13 @@ class MicroMenuModule extends Module<typeof(DEFAULTS)>
         self:AdoptPluginItems()
         self:OnGameEvent("PLAYER_REGEN_ENABLED", function()
             if self.pendingLayout then
+                self:Layout()
+            end
+        end)
+        -- Blessing assignments' button: you became a paladin's group's
+        -- leader, its setting changed
+        self:On("SUUUI_BLESSINGS_CHANGED", function(_, what)
+            if what == "access" then
                 self:Layout()
             end
         end)
@@ -965,4 +1008,25 @@ M:Migrate("ledgerButton", function(values)
         end
     end
     list[#list + 1] = "ledger"
+end)
+
+-- 0.51: Blessing assignments' button, after Group Finder, in the buttons of
+-- a profile that chose its own before it came (a new profile has it by
+-- default; it shows only while that module offers it)
+M:Migrate("blessingsButton", function(values)
+    local chosen = values.buttons
+    if type(chosen) ~= "table" then
+        return
+    end
+    local list = chosen :: unknown[]
+    local at = #list + 1
+    for i, k in ipairs(list) do
+        if k == "blessings" then
+            return
+        end
+        if k == "groupfinder" then
+            at = i + 1
+        end
+    end
+    table.insert(list, at, "blessings")
 end)

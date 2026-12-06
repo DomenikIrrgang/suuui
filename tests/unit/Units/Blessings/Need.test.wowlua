@@ -1,0 +1,163 @@
+-- Units/Blessings/Need: who needs your blessings, per class and for Auto
+-- buff, from a reader of the test's own (the auras on each unit, the
+-- range, the clock, what you know): counts, tones, the shortest time and
+-- "counts as missing"; the class button's spells and units (the Greater
+-- on whoever needs it within range, normal without a Symbol); exceptions
+-- as normal blessings; out of range skipped; secret values not known.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as need from "/Units/Blessings/Need"
+import type Reader from "/Units/Blessings/Need"
+import type Player from "/Units/Blessings/Roster"
+import Store from "/Units/Blessings/Store"
+import expectNoErrors from "../../../helpers"
+
+@afterEach
+local function noErrors()
+    expectNoErrors()
+end
+
+type Aura = { spellId: unknown, expirationTime: unknown }
+
+local function rig(auras: { [string]: Aura[] }, far: { [string]: boolean }, knowsGreater: boolean): Reader
+    return {
+        auras = function(unit: string): Aura[]?
+            return auras[unit] or {}
+        end,
+        inRange = function(_: string, unit: string): unknown
+            return not far[unit]
+        end,
+        now = function(): number
+            return 1000
+        end,
+        knows = function(_key: string, greater: boolean): boolean
+            return not greater or knowsGreater
+        end,
+    }
+end
+
+local PLAYERS: Player[] = {
+    { name = "Aldric", unit = "player", class = "PALADIN", role = "DAMAGER", you = true },
+    { name = "Ysolde", unit = "party1", class = "PRIEST", role = "HEALER", you = false },
+    { name = "Oren", unit = "party2", class = "PRIEST", role = "HEALER", you = false },
+    { name = "Kaelith", unit = "party3", class = "MAGE", role = "DAMAGER", you = false },
+}
+
+local function kingsStore(): Store
+    local s = Store.new()
+    s:Ensure("Aldric", true)
+    s:SetEvery("Aldric", "kings")
+    return s
+end
+
+@test("per class: have of, tones, the shortest time; Auto buff's next: the class's Greater on whoever lacks it")
+local function perClass()
+    local s = kingsStore()
+    local auras: { [string]: Aura[] } = {
+        player = { { spellId = 25898, expirationTime = 1000 + 3000 } },
+        party1 = { { spellId = 20217, expirationTime = 1000 + 2880 } },
+    }
+    local st = need.compute(s, "Aldric", PLAYERS, 5, 12, rig(auras, {}, true))
+    expect(#st.classes).toBe(3)
+    local priests = st.classes[1]
+    expect(priests.class).toBe("PRIEST")
+    expect(priests.have).toBe(1)
+    expect(priests.of).toBe(2)
+    expect(priests.tone).toBe("some")
+    expect(priests.shortest).toBe(2880)
+    expect(priests.greater).toBe(true)
+    expect(priests.leftSpell).toBe("Greater Blessing of Kings")
+    -- on Oren, who lacks it
+    expect(priests.leftUnit).toBe("party2")
+    expect(priests.rightSpell).toBe("Blessing of Kings")
+    local paladins = st.classes[2]
+    expect(paladins.tone).toBe("all")
+    local mages = st.classes[3]
+    expect(mages.tone).toBe("none")
+    local nx = assert(st.next)
+    expect(nx.target.player.name).toBe("Oren")
+    expect(nx.greater).toBe(true)
+    expect(nx.spell).toBe("Greater Blessing of Kings")
+    expect(st.toBless).toBe(2)
+end
+
+@test("ending within the minutes counts as missing; soon; nobody missing: nothing next")
+local function soon()
+    local s = kingsStore()
+    local auras: { [string]: Aura[] } = {
+        player = { { spellId = 25898, expirationTime = 1000 + 3000 } },
+        party1 = { { spellId = 25898, expirationTime = 1000 + 3000 } },
+        party2 = { { spellId = 25898, expirationTime = 1000 + 200 } },
+        party3 = { { spellId = 25898, expirationTime = 1000 + 3000 } },
+    }
+    local st = need.compute(s, "Aldric", PLAYERS, 5, 12, rig(auras, {}, true))
+    expect(st.classes[1].soon).toBe(true)
+    expect(st.classes[1].tone).toBe("all")
+    expect(assert(st.next).target.player.name).toBe("Oren")
+    st = need.compute(s, "Aldric", PLAYERS, 0, 12, rig(auras, {}, true))
+    expect(st.next).toBeNil()
+    expect(st.toBless).toBe(0)
+end
+
+@test("no Symbol of Kings, or the Greater not learnt: normal blessings")
+local function noSymbols()
+    local s = kingsStore()
+    local st = need.compute(s, "Aldric", PLAYERS, 5, 0, rig({}, {}, true))
+    expect(st.classes[1].greater).toBe(false)
+    expect(st.classes[1].leftSpell).toBe("Blessing of Kings")
+    expect(assert(st.next).spell).toBe("Blessing of Kings")
+    st = need.compute(s, "Aldric", PLAYERS, 5, 9, rig({}, {}, false))
+    expect(st.classes[1].greater).toBe(false)
+end
+
+@test("an exception: a normal blessing on that player alone, first in its class")
+local function exception()
+    local s = kingsStore()
+    s:SetException("Aldric", "Oren", 3, "might")
+    local auras: { [string]: Aura[] } = {
+        player = { { spellId = 25898, expirationTime = 1000 + 3000 } },
+    }
+    local st = need.compute(s, "Aldric", PLAYERS, 5, 9, rig(auras, {}, true))
+    local priests = st.classes[1]
+    -- the class's Greater still on Ysolde, the one without an exception
+    expect(priests.leftUnit).toBe("party1")
+    expect(priests.leftSpell).toBe("Greater Blessing of Kings")
+    local nx = assert(st.next)
+    expect(nx.target.player.name).toBe("Ysolde")
+    -- Ysolde has it: Oren's exception next
+    auras.party1 = { { spellId = 25898, expirationTime = 1000 + 3000 } }
+    st = need.compute(s, "Aldric", PLAYERS, 5, 9, rig(auras, {}, true))
+    nx = assert(st.next)
+    expect(nx.target.player.name).toBe("Oren")
+    expect(nx.greater).toBe(false)
+    expect(nx.spell).toBe("Blessing of Might")
+end
+
+@test("out of range: skipped by Auto buff, the class button casts on whoever is near; secret values not known")
+local function range()
+    local s = kingsStore()
+    local st = need.compute(s, "Aldric", PLAYERS, 5, 9, rig({}, { party1 = true, party2 = true }, true))
+    local priests = st.classes[1]
+    expect(priests.anyNear).toBe(false)
+    -- nobody near: the first of the class
+    expect(priests.leftUnit).toBe("party1")
+    -- Auto buff: the paladin (you), then the mage
+    expect(assert(st.next).target.player.name).toBe("Aldric")
+    expect(st.toBless).toBe(2)
+    -- a secret aura list entry: not known
+    local reader = rig({ party3 = { { spellId = mock.secret(25898), expirationTime = mock.secret(5000) } } }, {}, true)
+    st = need.compute(s, "Aldric", PLAYERS, 5, 9, reader)
+    expect(st.classes[3].targets[1].has).toBe(false)
+end
+
+@test("not in the store: nothing; the times as the bar writes them")
+local function nothingAndTimes()
+    local st = need.compute(Store.new(), "Aldric", PLAYERS, 5, 9, rig({}, {}, true))
+    expect(#st.classes).toBe(0)
+    expect(st.next).toBeNil()
+    expect(need.short(2880)).toBe("48m")
+    expect(need.short(220)).toBe("3:40")
+    expect(need.short(12.4)).toBe("12s")
+    expect(need.short(nil)).toBe("")
+end

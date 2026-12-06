@@ -1,0 +1,86 @@
+-- Units/Blessings/Keys: the key bindings (Key Bindings › SuuUI), the
+-- suggested keys bound once for a paladin only when free, binding and
+-- unbinding a key, the window's key and /suu blessings opening it.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import internal M from "/Units/Blessings"
+import * as keys from "/Units/Blessings/Keys"
+import expectNoErrors from "../../../helpers"
+
+@afterEach
+local function cleanup()
+    keys.bind(keys.WINDOW_BINDING, nil)
+    keys.bind(keys.AUTO_BINDING, nil)
+    M:CharData().keysOffered = nil
+    M:Window().frame:Hide()
+    mock.setPlayer({ class = "WARRIOR" })
+    M:ReadRoster()
+    expectNoErrors()
+end
+
+@test("the bindings' names; the window's key opens and closes it; /suu blessings too")
+local function windowKey()
+    expect(_G["BINDING_NAME_SUUUI_BLESSINGS"]).toBe("Blessing assignments")
+    expect(_G["BINDING_NAME_SUUUI_BLESSING_AUTO"]).toBe("Blessing Auto buff")
+    mock.pressBinding(keys.WINDOW_BINDING)
+    expect(M:Shown()).toBe(true)
+    mock.pressBinding(keys.WINDOW_BINDING)
+    expect(M:Shown()).toBe(false)
+    mock.slash("/suu blessings")
+    expect(M:Shown()).toBe(true)
+end
+
+@test("bind and unbind a key; the old key goes")
+local function binding()
+    expect(#keys.keysOf(keys.WINDOW_BINDING)).toBe(0)
+    keys.bind(keys.WINDOW_BINDING, "CTRL-B")
+    expect(keys.keysOf(keys.WINDOW_BINDING)[1]).toBe("CTRL-B")
+    keys.bind(keys.WINDOW_BINDING, "ALT-B")
+    expect(keys.keysOf(keys.WINDOW_BINDING)).toEqual({ "ALT-B" })
+    keys.bind(keys.WINDOW_BINDING, nil)
+    expect(#keys.keysOf(keys.WINDOW_BINDING)).toBe(0)
+end
+
+@test("the suggested keys: once, for a paladin, only free keys for unbound actions")
+local function suggested()
+    M:CharData().keysOffered = nil
+    keys.offer(M)
+    -- a warrior: nothing
+    expect(#keys.keysOf(keys.WINDOW_BINDING)).toBe(0)
+    mock.setPlayer({ class = "PALADIN" })
+    M:ReadRoster()
+    -- Shift-F taken by something of the player's
+    SetBinding("SHIFT-F", "TOGGLEBACKPACK")
+    -- (Forever binds Shift-B to Open all bags by default: freed here)
+    expect(GetBindingAction("SHIFT-B")).toBe("OPENALLBAGS")
+    SetBinding("SHIFT-B")
+    keys.offer(M)
+    expect(keys.keysOf(keys.WINDOW_BINDING)[1]).toBe("SHIFT-B")
+    expect(#keys.keysOf(keys.AUTO_BINDING)).toBe(0)
+    expect(GetBindingAction("SHIFT-F")).toBe("TOGGLEBACKPACK")
+    -- once only
+    keys.bind(keys.WINDOW_BINDING, nil)
+    keys.offer(M)
+    expect(#keys.keysOf(keys.WINDOW_BINDING)).toBe(0)
+    SetBinding("SHIFT-F")
+    SetBinding("SHIFT-B", "OPENALLBAGS")
+end
+
+@test("a key taken by the game's own default is left alone (Shift-B opens all bags on Forever)")
+local function takenByDefault()
+    M:CharData().keysOffered = nil
+    mock.setPlayer({ class = "PALADIN" })
+    M:ReadRoster()
+    keys.offer(M)
+    expect(#keys.keysOf(keys.WINDOW_BINDING)).toBe(0)
+    expect(GetBindingAction("SHIFT-B")).toBe("OPENALLBAGS")
+end
+
+@test("the Auto buff key: says why while there's no bar to click")
+local function autoKey()
+    mock.printed()
+    mock.pressBinding(keys.AUTO_BINDING)
+    local out = table.concat(mock.printed(), "\n")
+    expect(out:find("Auto buff works with the blessing bar", 1, true)).never.toBeNil()
+end
