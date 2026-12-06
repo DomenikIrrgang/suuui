@@ -245,20 +245,20 @@ end
 
 @test("apiAtLeast: the same major, at least that minor and patch")
 @cases({
+    { "0.51", true },
+    { "0.51.0", true },
     { "0.50", true },
-    { "0.50.0", true },
-    { "0.49", true },
     { "0.1", true },
     { "0", true },
-    { "0.49.9", true },
-    { "0.50.1", false },
-    { "0.51", false },
+    { "0.50.9", true },
+    { "0.51.1", false },
+    { "0.52", false },
     { "1.0", false },
     { "bad", false },
-    { "0.50.0.1", false },
+    { "0.51.0.1", false },
 })
 local function apiAtLeast(wanted: string, out: boolean)
-    expect(modules.API_VERSION).toBe("0.50.0")
+    expect(modules.API_VERSION).toBe("0.51.0")
     expect(modules.apiAtLeast(wanted)).toBe(out)
 end
 
@@ -925,7 +925,7 @@ local function incompatible()
     local out = printedBy(function()
         register({ id = "zzmlater", name = "ZZ Later", api = "2.3", addon = "Plug" })
     end)
-    expect(out).toEqual({ P .. "ZZ Later (Plug) can't load: it needs SuuUI API 2.3; this SuuUI has 0.50.0." })
+    expect(out).toEqual({ P .. "ZZ Later (Plug) can't load: it needs SuuUI API 2.3; this SuuUI has 0.51.0." })
     local m = modules.get("zzmlater") :: Module
     expect(m.state).toBe(State.Incompatible)
     m:Set("enabled", false)
@@ -935,9 +935,9 @@ local function incompatible()
         printedBy(function()
             mock.slash("/suu enable zzmlater")
         end)
-    ).toEqual({ P .. "ZZ Later needs SuuUI API 2.3; this SuuUI has 0.50.0." })
+    ).toEqual({ P .. "ZZ Later needs SuuUI API 2.3; this SuuUI has 0.51.0." })
     expect(line(m)).toBe(
-        "  zzmlater  ZZ Later  |cffff9a80incompatible|r  - Plug  (needs SuuUI API 2.3; this SuuUI has 0.50.0)"
+        "  zzmlater  ZZ Later  |cffff9a80incompatible|r  - Plug  (needs SuuUI API 2.3; this SuuUI has 0.51.0)"
     )
 end
 
@@ -1503,6 +1503,33 @@ local function ownedAddonMessages()
     m:Set("enabled", true)
     expect(comm.count(m)).toBe(2)
     m:Set("enabled", false)
+end
+
+@test("OnPrefixMessage and SendPrefixMessage (0.51): another prefix's whole texts, gone when it turns off")
+local function ownedPrefixMessages()
+    local heard: string[] = {}
+    local m = register({
+        id = nextId(),
+        name = "ZZ Prefix",
+        OnEnable = function(self: Module)
+            self:OnPrefixMessage("ZZPRE", nil, function(text, sender, channel, own)
+                heard[#heard + 1] = text .. "|" .. sender .. "|" .. channel .. "|" .. tostring(own)
+            end)
+        end,
+    })
+    expect(comm.count(m)).toBe(1)
+    mock.receiveAddonMessage("ZZPRE", "ASSIGN Somebody 3 2", "PARTY", "Member1")
+    expect(heard).toEqual({ "ASSIGN Somebody 3 2|Member1|PARTY|false" })
+    local before = #mock.sentAddonMessages()
+    m:SendPrefixMessage("ZZPRE", "REQ", "WHISPER", "Member1")
+    local sent = mock.sentAddonMessages()
+    expect(#sent).toBe(before + 1)
+    expect(sent[#sent].prefix).toBe("ZZPRE")
+    expect(sent[#sent].message).toBe("REQ")
+    m:Set("enabled", false)
+    expect(comm.count(m)).toBe(0)
+    mock.receiveAddonMessage("ZZPRE", "REQ", "PARTY", "Member1")
+    expect(#heard).toBe(1)
 end
 
 @test("turned off through the registry, a module leaves nothing behind, and nothing is doubled when it is on again")

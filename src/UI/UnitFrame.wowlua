@@ -607,6 +607,10 @@ export type Indicator = {
     -- 2026-11-17: Forever's pets can't take buffs, so a missing Mark of the
     -- Wild showed on every pet; both the default, asked the same day)
     units?: string,
+    -- 0.51: (a marker's, never saved) whether it shows on a unit at all,
+    -- asked out of combat: a module's own choice of whom it marks (the
+    -- players missing your blessing: only those you give it)
+    only?: (unit: string) -> boolean,
 }
 
 export const INDICATOR_POINTS: FramePoint[] = {
@@ -850,14 +854,53 @@ end
 
 -- The indicators SuuUI shows on group frames (set by the Buff indicators
 -- module; empty while it is off), and a counter that changes with them.
+-- 0.51: markers, a module's own indicators beside them (by owner: the
+-- blessing assignments' "missing your blessing"), come after them.
 local indicators: Indicator[], indicatorsVersion = {}, 0
+local markers: { [string]: Indicator[] } = {}
+local combined: Indicator[]? = nil
 export function groupIndicators(): (Indicator[], number)
-    return indicators, indicatorsVersion
+    if next(markers) == nil then
+        return indicators, indicatorsVersion
+    end
+    local list = combined
+    if not list then
+        local made: Indicator[] = {}
+        for _, ind in ipairs(indicators) do
+            made[#made + 1] = ind
+        end
+        local owners: string[] = {}
+        for owner in pairs(markers) do
+            owners[#owners + 1] = owner
+        end
+        table.sort(owners)
+        for _, owner in ipairs(owners) do
+            for _, ind in ipairs(markers[owner] or {}) do
+                made[#made + 1] = ind
+            end
+        end
+        combined = made
+        list = made
+    end
+    return list, indicatorsVersion
 end
 export function setGroupIndicators(list: Indicator[]?)
     indicators = list or {}
+    combined = nil
     indicatorsVersion = indicatorsVersion + 1
     events.emit("SUUUI_INDICATORS_CHANGED")
+end
+-- 0.51: an owner's markers (nil or empty: none); emits
+-- SUUUI_INDICATORS_CHANGED like setGroupIndicators.
+export function setGroupMarkers(owner: string, list: Indicator[]?)
+    markers[owner] = (list and #list > 0) and list or nil
+    combined = nil
+    indicatorsVersion = indicatorsVersion + 1
+    events.emit("SUUUI_INDICATORS_CHANGED")
+end
+-- 0.51: an owner's markers now
+export function groupMarkers(owner: string): Indicator[]
+    return markers[owner] or {}
 end
 
 -- The Defensives list for group frames (set by the Defensives module; empty
@@ -2480,6 +2523,10 @@ export class UnitFrame extends Button
                 return true
             end
             if not indicatorShowsOnUnit(ind, u) then
+                return false
+            end
+            local only = ind.only
+            if only and not only(u) then
                 return false
             end
             local roles = ind.roles

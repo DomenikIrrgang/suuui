@@ -43,6 +43,20 @@
 -- restricted there), and `unlessSame`: not again what this owner sent last
 -- of this verb on this channel (a periodic share that changed nothing).
 --
+-- Other prefixes (0.51): a module may listen on a prefix of another
+-- protocol, one other addons speak (the blessing-assignment protocol,
+-- "PLPWR"): onPrefix(owner, prefix, opts, fn) gets fn(text, sender,
+-- channel, own) for each whole message on it, after the same checks (plain
+-- strings, 255 bytes, the channel set, rank, rate, maxLength on the text);
+-- the player's own messages only with `own = true` (then `own` is true for
+-- them: another addon on this character speaking it). The prefix is
+-- registered with the game when the first handler for it comes, unless
+-- `register = false` (a prefix another addon registered already).
+-- sendPrefix(owner, prefix, text, channel, target) sends the text as it
+-- is, with send's checks. isRegistered(prefix): whether any addon of this
+-- character registered it. unitOf(sender) and membership(sender): the
+-- group's unit a sender is, and whether they lead or assist.
+--
 -- The receiver is an AddonComm: what reaches the game (listening, sending,
 -- the clock, who the player is, the group's ranks) comes in as a CommGame,
 -- and what reports a handler's error as a Reporter, so a test drives one of
@@ -74,6 +88,22 @@ export type VerbOptions = {
     maxLength?: number,
 }
 
+-- What a handler on another prefix accepts (0.51): a verb's options, and
+-- `own` (the player's own messages too), `register` (false: leave the
+-- prefix's registration to whoever made it).
+export type PrefixOptions = {
+    channels?: string[],
+    rank?: "lead" | "assist",
+    rate?: { count: number, seconds: number },
+    maxLength?: number,
+    own?: boolean,
+    register?: boolean,
+}
+
+-- A handler on another prefix: the whole text, the sender, the channel,
+-- and whether it is the player's own.
+export type PrefixHandler = (text: string, sender: string, channel: string, own: boolean) -> ()
+
 -- A verb's handler: the payload (after the verb's tab, "" for a bare verb),
 -- the sender as the game named them, the channel it came on.
 export type Handler = (payload: string, sender: string, channel: string) -> ()
@@ -95,6 +125,8 @@ export interface CommGame
     -- registers the prefix and calls `receive` with each CHAT_MSG_ADDON's
     -- values from now on
     function listen(@deferred receive: (...unknown) -> ())
+    -- registers another prefix (0.51); whether the game took it
+    function register(prefix: string): boolean
     -- sends; the call's success (no error) and what it returned or raised
     function send(prefix: string, text: string, channel: string, target: string?): (boolean, unknown)
     function now(): number
@@ -135,6 +167,49 @@ local function names(sender: string, unit: string): boolean
         return sender == first .. "-" .. realm or sender == first .. " " .. realm
     end
     return sender == first
+end
+
+-- The group's unit a sender is ("raid3", "party1"), or nil (0.51).
+export function unitOf(sender: unknown): string?
+    local s = plainText(sender)
+    if not s then
+        return nil
+    end
+    local raid = secret.flag(IsInRaid())
+    local kind, size = raid and "raid" or "party", raid and 40 or 4
+    for i = 1, size do
+        local unit = kind .. i
+        if secret.flag(UnitExists(unit)) and names(s, unit) then
+            return unit
+        end
+    end
+    return nil
+end
+
+-- What a sender is in the group: "lead", "assist", "member", or nil when
+-- not found in it (0.51).
+export function membership(sender: unknown): Membership?
+    local unit = unitOf(sender)
+    if not unit then
+        return nil
+    end
+    if secret.flag(UnitIsGroupLeader(unit)) then
+        return "lead"
+    end
+    if secret.flag(UnitIsGroupAssistant(unit)) then
+        return "assist"
+    end
+    return "member"
+end
+
+-- Whether an addon of this character registered the prefix (0.51).
+export function isRegistered(prefix: string): boolean
+    local f = C_ChatInfo and C_ChatInfo.IsAddonMessagePrefixRegistered
+    if not f then
+        return false
+    end
+    local ok, r = pcall(f, prefix)
+    return ok and secret.flag(r)
 end
 
 -- Whether a sender is the player (their own message come back).
@@ -183,6 +258,14 @@ export class GameComm implements CommGame
         end, "Comm")
     end
 
+    function register(prefix: string): boolean
+        local fn = C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix
+        if not fn then
+            return false
+        end
+        return (pcall(fn, prefix))
+    end
+
     function send(prefix: string, text: string, channel: string, target: string?): (boolean, unknown)
         local fn = C_ChatInfo and C_ChatInfo.SendAddonMessage
         if not fn then
@@ -214,21 +297,7 @@ export class GameComm implements CommGame
     end
 
     function membership(sender: string): Membership?
-        local raid = secret.flag(IsInRaid())
-        local kind, size = raid and "raid" or "party", raid and 40 or 4
-        for i = 1, size do
-            local unit = kind .. i
-            if secret.flag(UnitExists(unit)) and names(sender, unit) then
-                if secret.flag(UnitIsGroupLeader(unit)) then
-                    return "lead"
-                end
-                if secret.flag(UnitIsGroupAssistant(unit)) then
-                    return "assist"
-                end
-                return "member"
-            end
-        end
-        return nil
+        return membership(sender)
     end
 
     function inRaid(): boolean
@@ -259,6 +328,9 @@ type Entry = {
     swept: number,
     replied: number?,
     live: boolean,
+    -- (0.51) a handler on another prefix: the whole text, own messages too
+    rawFn: PrefixHandler?,
+    own: boolean,
 }
 
 -- What an owner sent last of a verb on a channel.
@@ -303,12 +375,18 @@ export class AddonComm
             swept = self.game:now(),
             replied = nil,
             live = true,
+            rawFn = nil,
+            own = false,
         }
-        local list = self.byVerb[verb] or {}
-        self.byVerb[verb] = list
+        self:add(entry)
+    end
+
+    private function add(entry: Entry)
+        local list = self.byVerb[entry.verb] or {}
+        self.byVerb[entry.verb] = list
         list[#list + 1] = entry
-        local mine = self.byOwner[owner] or {}
-        self.byOwner[owner] = mine
+        local mine = self.byOwner[entry.owner] or {}
+        self.byOwner[entry.owner] = mine
         mine[#mine + 1] = entry
         if not self.listening then
             self.listening = true
@@ -316,6 +394,41 @@ export class AddonComm
                 self:receive(...)
             end)
         end
+    end
+
+    -- (0.51) fn for every message on another prefix (see the top).
+    function onPrefix(owner: unknown, prefix: string, opts: PrefixOptions?, fn: PrefixHandler)
+        assert(owner ~= nil, "SuuUI Comm: an owner is required")
+        assert(
+            type(prefix) == "string" and prefix ~= "" and #prefix <= 16 and prefix ~= PREFIX,
+            "SuuUI Comm: another prefix, at most 16 bytes"
+        )
+        assert(type(fn) == "function", "SuuUI Comm: a handler is required")
+        local o: PrefixOptions = opts or {}
+        local rate = o.rate
+        assert(rate == nil or (rate.count >= 1 and rate.seconds > 0), "SuuUI Comm: a rate is { count, seconds }")
+        local key = "\1" .. prefix
+        if o.register ~= false and not self.byVerb[key] then
+            self.game:register(prefix)
+        end
+        self:add({
+            verb = key,
+            owner = owner,
+            source = ownerName(owner),
+            fn = function() end,
+            channels = setOf(o.channels or GROUP_CHANNELS),
+            rank = o.rank,
+            rate = rate,
+            replyEvery = nil,
+            maxLength = o.maxLength,
+            windows = {},
+            senders = 0,
+            swept = self.game:now(),
+            replied = nil,
+            live = true,
+            rawFn = fn,
+            own = o.own == true,
+        })
     end
 
     -- Every handler of the owner's gone, and what it sent forgotten.
@@ -372,10 +485,14 @@ export class AddonComm
         if secret.isSecret(prefix) or secret.isSecret(text) or secret.isSecret(channel) or secret.isSecret(sender) then
             return
         end
-        if prefix ~= PREFIX or type(text) ~= "string" or type(channel) ~= "string" or type(sender) ~= "string" then
+        if type(prefix) ~= "string" or type(text) ~= "string" or type(channel) ~= "string" or type(sender) ~= "string" then
             return
         end
         if #text > MAX_BYTES or sender == "" then
+            return
+        end
+        if prefix ~= PREFIX then
+            self:receiveOther(prefix, text, channel, sender)
             return
         end
         local verb, payload = text:match("^([^\t]*)\t(.*)$")
@@ -394,6 +511,25 @@ export class AddonComm
         for _, entry in ipairs(entries) do
             if entry.live then
                 self:deliver(entry, payload or "", sender, channel)
+            end
+        end
+    end
+
+    -- (0.51) A message on another prefix: its handlers, the player's own
+    -- only to those that ask for them.
+    private function receiveOther(prefix: string, text: string, channel: string, sender: string)
+        local list = self.byVerb["\1" .. prefix]
+        if not list then
+            return
+        end
+        local own = self.game:isMe(sender)
+        local entries: Entry[] = {}
+        for i, e in ipairs(list) do
+            entries[i] = e
+        end
+        for _, entry in ipairs(entries) do
+            if entry.live and (entry.own or not own) then
+                self:deliver(entry, text, sender, channel, own)
             end
         end
     end
@@ -433,7 +569,7 @@ export class AddonComm
         return true
     end
 
-    private function deliver(entry: Entry, payload: string, sender: string, channel: string)
+    private function deliver(entry: Entry, payload: string, sender: string, channel: string, own: boolean?)
         if not entry.channels[channel] then
             return
         end
@@ -442,7 +578,7 @@ export class AddonComm
             return
         end
         local rank = entry.rank
-        if rank then
+        if rank and not own then
             local is = self.game:membership(sender)
             if not is then
                 return
@@ -466,6 +602,11 @@ export class AddonComm
             end
             entry.replied = now
         end
+        local raw = entry.rawFn
+        if raw then
+            self.reporter:run(entry.source, raw, payload, sender, channel, own == true)
+            return
+        end
         self.reporter:run(entry.source, entry.fn, payload, sender, channel)
     end
 
@@ -488,6 +629,39 @@ export class AddonComm
             return false, "no target", false
         end
         local text = payload ~= nil and (verb .. "\t" .. payload) or verb
+        return self:sendText(owner, PREFIX, text, verb, payload or "", channel, target, opts)
+    end
+
+    -- (0.51) The text as it is on another prefix, with send's checks;
+    -- `unlessSame` compares by the text's first word.
+    function sendPrefix(
+        owner: unknown,
+        prefix: string,
+        text: string,
+        channel: string?,
+        target: string?,
+        opts: SendOptions?
+    ): (boolean, string, boolean)
+        if type(channel) ~= "string" or channel == "" then
+            return false, "no channel", false
+        end
+        if (channel == "WHISPER" or channel == "CHANNEL") and not target then
+            return false, "no target", false
+        end
+        local verb = text:match("^(%S*)") or ""
+        return self:sendText(owner, prefix, text, "\1" .. prefix .. "\1" .. verb, text, channel, target, opts)
+    end
+
+    private function sendText(
+        owner: unknown,
+        prefix: string,
+        text: string,
+        verb: string,
+        body: string,
+        channel: string,
+        target: string?,
+        opts: SendOptions?
+    ): (boolean, string, boolean)
         if #text > MAX_BYTES then
             return false, "too long", false
         end
@@ -496,7 +670,6 @@ export class AddonComm
         end
         local now = self.game:now()
         local key = verb .. "\31" .. channel .. "\31" .. (target or "")
-        local body = payload or ""
         local mine = self.sent[owner]
         local unlessSame = opts and opts.unlessSame
         if unlessSame and mine then
@@ -514,7 +687,7 @@ export class AddonComm
                 end
             end
         end
-        local ok, result = self.game:send(PREFIX, text, channel, target)
+        local ok, result = self.game:send(prefix, text, channel, target)
         if ok then
             if not mine then
                 mine = {}
@@ -546,6 +719,21 @@ end
 
 export function release(owner: unknown)
     comm:release(owner)
+end
+
+export function onPrefix(owner: unknown, prefix: string, opts: PrefixOptions?, fn: PrefixHandler)
+    comm:onPrefix(owner, prefix, opts, fn)
+end
+
+export function sendPrefix(
+    owner: unknown,
+    prefix: string,
+    text: string,
+    channel: string?,
+    target: string?,
+    opts: SendOptions?
+): (boolean, string, boolean)
+    return comm:sendPrefix(owner, prefix, text, channel, target, opts)
 end
 
 export function count(owner: unknown): number
