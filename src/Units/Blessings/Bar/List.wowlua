@@ -1,0 +1,240 @@
+-- Units/Blessings/Bar/List.wowlua
+-- A class button's list (design board "the bar", "Hovering a class"): over
+-- the class button, one secure button per player of the class you give
+-- something, made out of combat: a click casts the normal blessing that
+-- player gets (an exception's, or the class's) on them, in combat too
+-- (after a battle resurrection, say). Each row: the role icon, the name in
+-- the class's colour, and out of combat their time left or "Missing" in
+-- amber, "Out of range" in ember-text and the row dimmed when farther than
+-- your 30 yards; in combat only the time the game draws (an engine aura
+-- container on that player, your blessing's spells), and the player the
+-- class button was prepared with marked. Players who join in a fight get a
+-- row after it.
+--
+-- Shown and hidden by the bar's secure wrap scripts (in combat too); its
+-- rows, their attributes and its size change only out of combat.
+
+import SuuUI from "/Core/API"
+import type Text, UnitAuras from "/Core/API"
+import * as data from "../Data"
+import type BlessingKey from "../Data"
+import * as need from "../Need"
+import type ClassNeed, Target from "../Need"
+import * as face from "./Face"
+
+local UI = SuuUI.UI
+
+export const WIDTH = 210
+export const ROW_H = 20
+export const HEAD_H = 24
+export const FOOT_H = 18
+local PAD = 6
+
+local ROLE_ICON: { [string]: string } = { TANK = "role-tank", HEALER = "role-healer", DAMAGER = "role-damage" }
+
+export type Row = {
+    button: Button,
+    role: Texture,
+    name: Text,
+    state: Text,
+    mark: Texture,
+    timer: UnitAuras?,
+    unit: string?,
+    key: BlessingKey?,
+}
+
+-- A row's state words out of combat: time left or Missing, and Out of
+-- range; their colours.
+export function stateWords(t: Target): (string, string)
+    local words = t.has == false and "Missing" or (t.left and need.short(t.left) or "")
+    local color = t.has == false and "amber" or "ink-muted"
+    if t.near == false then
+        return (words ~= "" and (words .. " \194\183 ") or "") .. "Out of range", "ember-text"
+    end
+    return words, color
+end
+
+local function keyOf(c: ClassNeed): BlessingKey?
+    local key = c.key
+    if not key and c.targets[1] then
+        key = c.targets[1].key
+    end
+    return key
+end
+
+export class ClassList
+    readonly frame: Frame
+    readonly index: number
+    readonly head: Text
+    readonly foot: Text
+    rows: Row[] = {}
+    -- how many rows are in use (prepared)
+    used: number = 0
+
+    constructor(parent: Frame, index: number)
+        self.index = index
+        local f = CreateFrame("Frame", nil, parent, "SecureFrameTemplate")
+        self.frame = f
+        f:SetFrameStrata("DIALOG")
+        f:EnableMouse(true)
+        f:SetSize(WIDTH, HEAD_H + FOOT_H + PAD)
+        f:SetAttribute("suu-index", index)
+        UI.Fill(f, "surface-raised"):SetAllPoints()
+        UI.Border(f, "gilt-hairline")
+        self.head = UI.Text(f, "label", "ink", "OVERLAY")
+        self.head:SetPoint("TOPLEFT", PAD + 2, -PAD)
+        self.head:SetPoint("RIGHT", -PAD, 0)
+        self.head:SetJustifyH("LEFT")
+        self.foot = UI.Text(f, "micro", "ink-muted", "OVERLAY")
+        self.foot:SetPoint("BOTTOMLEFT", PAD + 2, PAD - 2)
+        self.foot:SetPoint("RIGHT", -PAD, 0)
+        self.foot:SetJustifyH("LEFT")
+        f:Hide()
+    end
+
+    -- A row's secure button and its regions (out of combat).
+    function Row(i: number, wrap: (b: Button) -> ()): Row
+        local row = self.rows[i]
+        if row then
+            return row
+        end
+        local b = CreateFrame("Button", nil, self.frame, "SecureActionButtonTemplate")
+        b:RegisterForClicks("AnyUp", "AnyDown")
+        b:SetSize(WIDTH - 2 * PAD, ROW_H)
+        b:SetPoint("TOPLEFT", PAD, -(HEAD_H + (i - 1) * ROW_H))
+        b:SetAttribute("suu-index", self.index)
+        local hover = b:CreateTexture(nil, "BACKGROUND")
+        hover:SetAllPoints()
+        UI.PaintFill(hover, "ink", 0.08)
+        hover:SetAlpha(0)
+        b:HookScript("OnEnter", function()
+            hover:SetAlpha(1)
+        end)
+        b:HookScript("OnLeave", function()
+            hover:SetAlpha(0)
+        end)
+        local mark = b:CreateTexture(nil, "ARTWORK")
+        mark:SetPoint("TOPLEFT", 0, -2)
+        mark:SetPoint("BOTTOMLEFT", 0, 2)
+        mark:SetWidth(2)
+        UI.PaintFill(mark, "ink")
+        mark:SetAlpha(0)
+        local role = b:CreateTexture(nil, "ARTWORK")
+        role:SetSize(12, 12)
+        role:SetPoint("LEFT", 6, 0)
+        local name = UI.Text(b, "caption", "ink", "OVERLAY")
+        name:SetPoint("LEFT", role, "RIGHT", 6, 0)
+        name:SetJustifyH("LEFT")
+        local state = UI.Text(b, "caption", "ink-muted", "OVERLAY")
+        state:SetPoint("RIGHT", -4, 0)
+        state:SetJustifyH("RIGHT")
+        local timer = UI.AuraContainer(b, "none", {
+            size = 14,
+            anchor = "TOPRIGHT",
+            groups = { { key = "b", filter = { "HELPFUL", "PLAYER" }, max = 1, digits = true, include = { 0 } } },
+        })
+        if timer then
+            timer.container:SetPoint("TOPRIGHT", b, "TOPRIGHT", -4, -3)
+            timer.container:SetAlpha(0)
+        end
+        row = { button = b, role = role, name = name, state = state, mark = mark, timer = timer, unit = nil, key = nil }
+        self.rows[i] = row
+        wrap(b)
+        return row
+    end
+
+    -- The class's players as rows: attributes, places, the list's size.
+    -- Out of combat only.
+    function Prepare(c: ClassNeed, wrap: (b: Button) -> ())
+        if InCombatLockdown() then
+            return
+        end
+        for i, t in ipairs(c.targets) do
+            local row = self:Row(i, wrap)
+            local b = data.BLESSINGS[t.key]
+            row.button:SetAttribute("type", "spell")
+            row.button:SetAttribute("spell", b.spell)
+            row.button:SetAttribute("unit", t.player.unit)
+            row.button:Show()
+            row.unit, row.key = t.player.unit, t.key
+            local timer = row.timer
+            if timer then
+                timer:SetGroupSpells("b", data.allIds(t.key))
+                timer:SetUnit(t.player.unit)
+            end
+        end
+        for i = #c.targets + 1, #self.rows do
+            local row = self.rows[i]
+            row.button:Hide()
+            row.button:SetAttribute("type", nil)
+            row.unit, row.key = nil, nil
+            local timer = row.timer
+            if timer then
+                timer:SetUnit("none")
+            end
+        end
+        self.used = #c.targets
+        self.frame:SetHeight(HEAD_H + self.used * ROW_H + FOOT_H + PAD)
+    end
+
+    -- The words and colours (in combat too: regions only).
+    function Draw(c: ClassNeed, combat: boolean)
+        local key = keyOf(c)
+        local bname = key and data.BLESSINGS[key].name or ""
+        local plural = data.PLURAL[c.class] or c.class
+        local head = face.classColored(plural, c.class) .. "  |cff" .. UI.Hex("ink-muted") .. "\194\183 " .. bname
+        local prepared: string? = nil
+        for _, t in ipairs(c.targets) do
+            if t.player.unit == c.leftUnit then
+                prepared = face.firstName(t.player.name)
+            end
+        end
+        if combat and prepared then
+            head = head .. " \194\183 on " .. prepared
+        end
+        self.head:SetValue(head .. "|r")
+        local anyFar = false
+        for i = 1, self.used do
+            local row = self.rows[i]
+            local t = c.targets[i]
+            if row and t and t.player.unit == row.unit then
+                local role = t.player.role
+                local icon = role and ROLE_ICON[role] or nil
+                if icon then
+                    UI.Skin(row.role, icon)
+                    UI.Paint(row.role, icon == "role-damage" and "ink-muted" or "ink")
+                    row.role:SetAlpha(1)
+                else
+                    row.role:SetAlpha(0)
+                end
+                row.name:SetValue(face.firstName(t.player.name))
+                row.name:SetColor("class-" .. t.player.class:lower())
+                local timer = row.timer
+                if combat then
+                    row.state:SetValue("")
+                    if timer then
+                        timer.container:SetAlpha(1)
+                    end
+                    row.mark:SetAlpha(t.player.unit == c.leftUnit and 1 or 0)
+                else
+                    local words, color = stateWords(t)
+                    row.state:SetValue(words)
+                    row.state:SetColor(color)
+                    if timer then
+                        timer.container:SetAlpha(0)
+                    end
+                    row.mark:SetAlpha(0)
+                    row.button:SetAlpha(t.near == false and 0.5 or 1)
+                    anyFar = anyFar or t.near == false
+                end
+            end
+        end
+        if combat then
+            self.foot:SetValue("Made before the pull: a click blesses that player.")
+        elseif anyFar then
+            self.foot:SetValue("Out of range: farther than 30 yards from you.")
+        else
+            self.foot:SetValue("Click a name: Blessing of " .. bname .. " on them.")
+        end
+    end
+end

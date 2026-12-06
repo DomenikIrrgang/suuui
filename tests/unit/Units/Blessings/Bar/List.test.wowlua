@@ -1,0 +1,101 @@
+-- Units/Blessings/Bar/List: a class's list of secure buttons, one per
+-- player: each casts the normal blessing that player gets on them; the
+-- words (time, Missing, Out of range; in combat only the timers and the
+-- prepared player marked); made and changed only out of combat.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import ClassList, stateWords from "/Units/Blessings/Bar/List"
+import type ClassNeed, Target from "/Units/Blessings/Need"
+import expectNoErrors from "../../../../helpers"
+
+@afterEach
+local function cleanup()
+    if InCombatLockdown() then
+        mock.player:leaveCombat()
+    end
+    expectNoErrors()
+end
+
+local function target(name: string, unit: string, key: "kings" | "might" | "wisdom", has: boolean?, left: number?, near: boolean?): Target
+    return {
+        player = { name = name, unit = unit, class = "PRIEST", role = "HEALER", you = false },
+        key = key,
+        exception = key ~= "kings",
+        has = has,
+        left = left,
+        needs = has ~= true,
+        near = near,
+    }
+end
+
+local function priests(targets: Target[]): ClassNeed
+    return {
+        class = "PRIEST",
+        index = 3,
+        key = "kings",
+        targets = targets,
+        have = 0,
+        of = #targets,
+        shortest = nil,
+        tone = "some",
+        soon = false,
+        greater = true,
+        leftSpell = "Greater Blessing of Kings",
+        leftUnit = "party1",
+        rightSpell = "Blessing of Kings",
+        rightUnit = "party1",
+        anyNear = true,
+    }
+end
+
+@test("state words: Missing in amber, the time, Out of range in ember-text")
+local function words()
+    local w, c = stateWords(target("Oren", "party1", "kings", false, nil, true))
+    expect(w).toBe("Missing")
+    expect(c).toBe("amber")
+    w, c = stateWords(target("Oren", "party1", "kings", true, 2880, true))
+    expect(w).toBe("48m")
+    expect(c).toBe("ink-muted")
+    w, c = stateWords(target("Oren", "party1", "kings", false, nil, false))
+    expect(w).toBe("Missing \194\183 Out of range")
+    expect(c).toBe("ember-text")
+end
+
+@test("rows: the normal blessing each gets on each; fewer players hide the rest; words; combat leaves them")
+local function rows()
+    local parent = CreateFrame("Frame", nil, UIParent, "SecureHandlerStateTemplate")
+    local list = ClassList.new(parent, 3)
+    local wrapped = 0
+    local function wrap(_: Button)
+        wrapped += 1
+    end
+    local c = priests({ target("Oren Ashdown", "party1", "kings", false, nil, true), target("Ysolde Fair", "party2", "might", true, 600, false) })
+    list:Prepare(c, wrap)
+    expect(wrapped).toBe(2)
+    expect(list.used).toBe(2)
+    local r1, r2 = assert(list.rows[1]), assert(list.rows[2])
+    expect(r1.button:GetAttribute("spell")).toBe("Blessing of Kings")
+    expect(r1.button:GetAttribute("unit")).toBe("party1")
+    expect(r2.button:GetAttribute("spell")).toBe("Blessing of Might")
+    expect(r2.button:GetAttribute("unit")).toBe("party2")
+    list:Draw(c, false)
+    expect(mock.textOf(r1.name)).toBe("Oren")
+    expect(mock.textOf(r1.state)).toBe("Missing")
+    expect(mock.textOf(r2.state)).toBe("10m \194\183 Out of range")
+    expect(mock.textOf(list.foot)).toBe("Out of range: farther than 30 yards from you.")
+    -- one player: the second row hidden, no new wrap
+    list:Prepare(priests({ target("Oren Ashdown", "party1", "kings", false, nil, true) }), wrap)
+    expect(wrapped).toBe(2)
+    expect(r2.button:IsShown()).toBe(false)
+    expect(r2.button:GetAttribute("type")).toBeNil()
+    -- in combat: nothing prepared; only timers, the prepared one marked
+    mock.player:enterCombat()
+    list:Prepare(c, wrap)
+    expect(list.used).toBe(1)
+    list:Draw(priests({ target("Oren Ashdown", "party1", "kings", false, nil, true) }), true)
+    expect(mock.textOf(r1.state)).toBe("")
+    expect(r1.mark:GetAlpha()).toBe(1)
+    expect((mock.textOf(list.head) or ""):find("on Oren", 1, true)).never.toBeNil()
+    expect(mock.textOf(list.foot)).toBe("Made before the pull: a click blesses that player.")
+end

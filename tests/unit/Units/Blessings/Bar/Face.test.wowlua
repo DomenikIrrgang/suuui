@@ -1,0 +1,128 @@
+-- Units/Blessings/Bar/Face: what the bar's squares show: a class's count,
+-- border and words by its state (and nothing but timers in combat), the
+-- "N" flag, the range veil; Auto buff's art and the words beside it.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as face from "/Units/Blessings/Bar/Face"
+import type ClassNeed, NeedState, Target from "/Units/Blessings/Need"
+import expectNoErrors from "../../../../helpers"
+
+@afterEach
+local function noErrors()
+    expectNoErrors()
+end
+
+local function target(name: string, class: string, key: "kings" | "might" | "wisdom", exception: boolean): Target
+    return {
+        player = { name = name, unit = "party1", class = class, role = "HEALER", you = false },
+        key = key,
+        exception = exception,
+        has = false,
+        left = nil,
+        needs = true,
+        near = true,
+    }
+end
+
+local function classNeed(have: number, of: number, shortest: number?, soon: boolean, near: boolean?, greater: boolean): ClassNeed
+    return {
+        class = "PRIEST",
+        index = 3,
+        key = "kings",
+        targets = {},
+        have = have,
+        of = of,
+        shortest = shortest,
+        tone = have == of and "all" or (have == 0 and "none" or "some"),
+        soon = soon,
+        greater = greater,
+        leftSpell = nil,
+        leftUnit = nil,
+        rightSpell = nil,
+        rightUnit = nil,
+        anyNear = near,
+    }
+end
+
+@test("a class square: everyone, some, nobody; ending soon; out of range; normal blessings; in combat")
+local function classLooks()
+    local all = face.classLook(classNeed(2, 2, 2880, false, true, true), false)
+    expect(all.count).toBe("2/2")
+    expect(all.countColor).toBe("ink-muted")
+    expect(all.border).toBe("gilt-hairline")
+    expect(all.under).toBe("48m")
+    expect(all.flag).toBe(false)
+    local some = face.classLook(classNeed(1, 2, 220, true, true, true), false)
+    expect(some.countColor).toBe("amber")
+    expect(some.border).toBe("amber")
+    expect(some.under).toBe("3:40")
+    expect(some.underColor).toBe("amber")
+    local none = face.classLook(classNeed(0, 2, nil, false, true, false), false)
+    expect(none.countColor).toBe("ember-text")
+    expect(none.border).toBe("ember")
+    expect(none.under).toBe("none")
+    expect(none.flag).toBe(true)
+    local far = face.classLook(classNeed(0, 2, nil, false, false, true), false)
+    expect(far.under).toBe("range")
+    expect(far.far).toBe(true)
+    local combat = face.classLook(classNeed(0, 2, nil, false, false, false), true)
+    expect(combat.count).toBe("")
+    expect(combat.under).toBe("")
+    expect(combat.flag).toBe(false)
+    expect(combat.far).toBe(false)
+end
+
+@test("beside Auto buff: Next with Greater or Normal, an exception, no Symbols, nothing to cast, Kept in combat")
+local function words()
+    local t = target("Oren Ashdown", "PRIEST", "kings", false)
+    local st: NeedState = { classes = {}, next = { target = t, greater = true, spell = "Greater Blessing of Kings" }, toBless = 3, symbols = 37 }
+    local l1, l2, c = face.nextWords(st, false, nil)
+    expect(l1:find("Next: ", 1, true)).never.toBeNil()
+    expect(l1:find("Oren", 1, true)).never.toBeNil()
+    expect(l1:find("Ashdown", 1, true)).toBeNil()
+    expect(l1:find("Kings", 1, true)).never.toBeNil()
+    expect(l2).toBe("Greater \194\183 3 to bless")
+    expect(c).toBe("arcane")
+    st.next = { target = t, greater = false, spell = "Blessing of Kings" }
+    st.symbols = 0
+    l1, l2, c = face.nextWords(st, false, nil)
+    expect(l2).toBe("Normal \194\183 no Symbols: normal blessings")
+    expect(c).toBe("amber")
+    st.next = { target = target("Brakka Stone", "DRUID", "might", true), greater = false, spell = "Blessing of Might" }
+    l1, l2 = face.nextWords(st, false, nil)
+    expect(l2).toBe("Normal \194\183 an exception, on Brakka alone")
+    st.next = nil
+    l1, l2 = face.nextWords(st, false, nil)
+    expect(l1).toBe("Everyone blessed")
+    expect(l2).toBe("nothing to cast")
+    l1, l2 = face.nextWords(st, true, { target = t, greater = true, spell = "Greater Blessing of Kings" })
+    expect(l1:find("Kept: ", 1, true)).never.toBeNil()
+    expect(l2).toBe("prepared before the pull")
+    l1 = face.nextWords(nil, true, nil)
+    expect(l1).toBe("Auto buff")
+    expect(face.autoArt(nil)).toBe(135995)
+    expect(face.autoArt({ target = t, greater = true, spell = "x" })).toBe(135993)
+    expect(face.firstName("Oren Ashdown")).toBe("Oren")
+end
+
+@test("the faces: words and colours on their regions")
+local function faces()
+    local host = CreateFrame("Frame", nil, UIParent)
+    host:SetSize(36, 36)
+    local f = face.ClassFace.new(host)
+    f:SetClass("MAGE")
+    f:Draw(face.classLook(classNeed(0, 2, nil, false, false, false), false))
+    expect(mock.textOf(f.count)).toBe("0/2")
+    expect(mock.textOf(f.under)).toBe("range")
+    expect(f.flag:GetAlpha()).toBe(1)
+    expect(f.veil:GetAlpha()).toBe(1)
+    local auto = CreateFrame("Frame", nil, UIParent)
+    auto:SetSize(36, 36)
+    local a = face.AutoFace.new(auto)
+    a:Draw(135995, "SF", 0, true, "Next", "Greater", "arcane")
+    expect(mock.textOf(a.key)).toBe("SF")
+    expect(mock.textOf(a.symbols)).toBe("0")
+    expect(mock.textOf(a.line1)).toBe("Next")
+    expect(mock.textOf(a.label)).toBe("Auto")
+end
