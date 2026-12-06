@@ -10,6 +10,7 @@
 - Blessing bar, always there for paladins: one button per class you bless, with how many have your blessing and the shortest time left. Left click casts the Greater Blessing, right click the normal one, and hovering shows a button for each player. Auto buff (Shift-F when that key is free) casts the next blessing someone lacks and shows who is next. In combat the buttons keep casting what was set before the pull. Move it in edit mode, as a row or a column.
 - Frame markers: party and raid frames can show who is missing your blessing, out of combat.
 - A note when someone else changes what you give.
+- Your own blessing assignments are kept across a reload and a login, and told to the group again (except when another blessing addon on your character handles them).
 
 ### Fixed
 

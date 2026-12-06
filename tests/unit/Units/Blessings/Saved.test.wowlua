@@ -1,0 +1,118 @@
+-- Units/Blessings/Saved: your own assignments as saved for this character
+-- (classes, exceptions, aura), read back field by field: what isn't of the
+-- shape left out, the rest kept; put back into the store as yours.
+
+import test, expect, afterEach from "wowlua:test"
+import Store from "/Units/Blessings/Store"
+import type BlessingKey from "/Units/Blessings/Data"
+import pack, unpack, apply from "/Units/Blessings/Saved"
+import expectNoErrors from "../../../helpers"
+
+@afterEach
+local function noErrors()
+    expectNoErrors()
+end
+
+@test("packed: classes, exceptions and aura as plain values, copies; nothing given: nil")
+local function packing()
+    local s = Store.new()
+    local p = s:Ensure("Aldric", true)
+    expect(pack(p)).toBeNil()
+    s:SetClass("Aldric", 1, "might")
+    s:SetClass("Aldric", 7, "kings")
+    s:SetException("Aldric", "Brakka", 4, "wisdom")
+    s:SetAura("Aldric", 3)
+    local out = assert(pack(p))
+    expect(out).toEqual({
+        classes = { [1] = "might", [7] = "kings" },
+        exceptions = { Brakka = { class = 4, blessing = "wisdom" } },
+        aura = 3,
+    })
+    -- (a copy: the store's tables aren't saved themselves)
+    expect(out.classes).never.toBe(p.classes)
+    expect(out.exceptions).never.toBe(p.exceptions)
+    -- only an aura: still saved
+    s:Clear("Aldric", true)
+    expect(pack(p)).toEqual({ classes = {}, exceptions = {}, aura = 3 })
+    s:Clear("Aldric", false)
+    expect(pack(p)).toBeNil()
+end
+
+@test("read back: the same again; a whole store's paladin round trip")
+local function roundTrip()
+    local s = Store.new()
+    local p = s:Ensure("Aldric", true)
+    s:SetEvery("Aldric", "kings")
+    s:SetClass("Aldric", 3, "wisdom")
+    s:SetException("Aldric", "Seraphe Dawnward", 5, "might")
+    s:SetAura("Aldric", 6)
+    local back = assert(unpack(pack(p)))
+    local fresh = Store.new()
+    fresh:Ensure("Aldric", true)
+    expect(apply(fresh, "Aldric", back)).toBe(true)
+    local q = assert(fresh:Get("Aldric"))
+    expect(q.classes).toEqual(p.classes)
+    expect(q.exceptions).toEqual(p.exceptions)
+    expect(q.aura).toBe(6)
+    -- the same again: nothing changes
+    expect(apply(fresh, "Aldric", back)).toBe(false)
+end
+
+@test("bad shapes: nothing usable is nil; the parts that are wrong left out, the rest kept")
+local function badShapes()
+    for _, v in ipairs({ "kings", 3, true, {}, { classes = "x", exceptions = 4, aura = "1" } } :: { unknown }) do
+        expect(unpack(v)).toBeNil()
+    end
+    expect(unpack(nil)).toBeNil()
+    local back = assert(
+        unpack(
+            {
+                classes = {
+                    [1] = "kings",
+                    [2] = "salvation",
+                    [3] = 3,
+                    [10] = "might",
+                    [0] = "might",
+                    x = "wisdom",
+                    [9] = "wisdom",
+                },
+                exceptions = {
+                    Brakka = { class = 4, blessing = "might" },
+                    Seraphe = { class = 12, blessing = "might" },
+                    Halden = { class = 2.5, blessing = "kings" },
+                    Oswin = { class = 1, blessing = "light" },
+                    Tamsin = "might",
+                    [""] = { class = 1, blessing = "kings" },
+                    [5] = { class = 1, blessing = "kings" },
+                },
+                aura = 9,
+            } :: unknown
+        )
+    )
+    local want: { [number]: BlessingKey } = {}
+    want[1], want[9] = "kings", "wisdom"
+    expect(back.classes).toEqual(want)
+    expect(back.exceptions).toEqual({ Brakka = { class = 4, blessing = "might" } })
+    expect(back.aura).toBe(0)
+    -- an aura alone, a whole number of the auras' (1-8)
+    expect(assert(unpack({ aura = 8 } :: unknown)).aura).toBe(8)
+    expect(unpack({ aura = 0 } :: unknown)).toBeNil()
+    expect(unpack({ aura = 1.5 } :: unknown)).toBeNil()
+    expect(unpack({ aura = -1 } :: unknown)).toBeNil()
+end
+
+@test("put back over what was given: the classes and exceptions not saved cleared")
+local function applyOver()
+    local s = Store.new()
+    s:Ensure("Aldric", true)
+    s:SetEvery("Aldric", "might")
+    s:SetException("Aldric", "Brakka", 4, "wisdom")
+    s:SetAura("Aldric", 2)
+    local only: { [number]: BlessingKey } = {}
+    only[5] = "kings"
+    expect(apply(s, "Aldric", { classes = only, exceptions = {}, aura = 0 })).toBe(true)
+    local p = assert(s:Get("Aldric"))
+    expect(p.classes).toEqual(only)
+    expect(next(p.exceptions)).toBeNil()
+    expect(p.aura).toBe(0)
+end

@@ -6,6 +6,8 @@
 -- a fight holds what arrives until it ends; your edits sent; REQ answered
 -- by whisper; Clear mine sent as your cleared assignments; auto-assign; quiet when another blessing addon here speaks
 -- the protocol; the service and the micro menu's access; off and on.
+-- Your own assignments saved for the character: put back and told after a
+-- /reload, cleared with Clear, not while quiet, bad saved values ignored.
 
 import test, expect, afterEach, beforeEach from "wowlua:test"
 import * as mock from "wowlua:mock"
@@ -84,7 +86,23 @@ local function cleanup()
     mock.setPlayer({ class = "WARRIOR" })
     M:ReadRoster()
     mock.advanceFrames(2)
+    M:CharData().mine = nil
     expectNoErrors()
+end
+
+-- The module turned off and on with a fresh store, as after a /reload
+-- (`before` runs while it is off: the saved value set, quiet), the
+-- protocol started a second later.
+local function restart(before: (() -> ())?)
+    settings.set("blessings", "enabled", false)
+    M.store = Store.new()
+    M.restored = false
+    M.sync.askedAt = -1000
+    if before then
+        before()
+    end
+    settings.set("blessings", "enabled", true)
+    mock.advanceTime(1.5)
 end
 
 @test("alone as a warrior: nothing to give, no micro menu button; the command and the service there")
@@ -337,4 +355,185 @@ local function offAndOn()
     expect(#SuuUI.UI.GroupMarkers("blessings")).toBe(0)
     settings.set("blessings", "enabled", true)
     M.sync:Start()
+end
+
+@test("your own assignments saved as they change, others' not; after a /reload put back as yours and told to the group")
+local function savedAcrossReload()
+    if mock.reloads() == 0 then
+        becomePaladin()
+        partyPaladin()
+        mock.advanceTime(6)
+        expect(M:SetClass(me(), 7, "kings")).toBe(true)
+        expect(M:SetException(me(), "Seraphe Dawnward", 5, "might")).toBe(true)
+        expect(M:SetAura(me(), 3)).toBe(true)
+        -- (you lead: hers changed too, not saved)
+        expect(M:SetClass("Seraphe Dawnward", 1, "wisdom")).toBe(true)
+        expect(M:CharData().mine).toEqual({
+            classes = { [7] = "kings" },
+            exceptions = { ["Seraphe Dawnward"] = { class = 5, blessing = "might" } },
+            aura = 3,
+        })
+        mock.reloadUI()
+    end
+    expect(mock.reloads()).toBe(1)
+    -- a fresh client: nothing in the store until you're read as a paladin
+    expect(M.store:Count()).toBe(0)
+    mock.setPlayer({ class = "PALADIN" })
+    mock.player:learn({ KINGS, GREATER_KINGS, MIGHT }, { quiet = true })
+    partyPaladin()
+    local mine = assert(M.store:Get(me()))
+    expect(mine.classes[7]).toBe("kings")
+    expect(next(mine.classes, 7)).toBeNil()
+    expect(next(mine.classes)).toBe(7)
+    expect(assert(mine.exceptions["Seraphe Dawnward"]).blessing).toBe("might")
+    expect(mine.aura).toBe(3)
+    expect(assert(M.store:Get("Seraphe Dawnward")).classes[1]).toBeNil()
+    -- told to the group with the question
+    expect(hasSent("PLPWR", "PARTY:REQ")).toBe(true)
+    expect(hasSent("PLPWR", "@nnnnnn3nn")).toBe(true)
+    expect(hasSent("PLPWR", "PARTY:ASELF ")).toBe(true)
+    expect(hasSent("PLPWR", "PARTY:NASSIGN " .. me():gsub(" ", "_") .. " 5 Seraphe_Dawnward 2")).toBe(true)
+    -- and on REQ again
+    mock.advanceTime(3)
+    mock.receiveAddonMessage("PLPWR", "REQ", "PARTY", "Seraphe Dawnward")
+    expect(hasSent("PLPWR", "WHISPER:SELF ")).toBe(true)
+end
+
+@test("turned on in a group (a login): nothing told before the protocol starts; then the saved ones, put back first")
+local function savedAtStart()
+    becomePaladin()
+    partyPaladin()
+    mock.advanceTime(6)
+    expect(M:SetClass(me(), 1, "might")).toBe(true)
+    expect(M:SetAura(me(), 2)).toBe(true)
+    settings.set("blessings", "enabled", false)
+    M.store = Store.new()
+    M.restored = false
+    M.sync.askedAt = -1000
+    local before = #mock.sentAddonMessages()
+    settings.set("blessings", "enabled", true)
+    -- read as a paladin in a party, the protocol not started: nothing sent
+    expect(M:IsPaladin()).toBe(true)
+    expect(M.restored).toBe(false)
+    expect(#mock.sentAddonMessages()).toBe(before)
+    mock.advanceTime(1.5)
+    expect(M.restored).toBe(true)
+    local mine = assert(M.store:Get(me()))
+    expect(mine.classes[1]).toBe("might")
+    expect(mine.aura).toBe(2)
+    -- the first state told is the saved one
+    local selfs: string[] = {}
+    local sent = mock.sentAddonMessages()
+    for i = before + 1, #sent do
+        local s = sent[i]
+        if s.prefix == "PLPWR" and s.message:find("^A?SELF ") then
+            selfs[#selfs + 1] = s.chatType .. ":" .. s.message
+        end
+    end
+    expect(#selfs).toBe(2)
+    expect(selfs[1]:find("^PARTY:SELF .*@2nnnnnnnn$")).never.toBeNil()
+    expect(selfs[2]:find("^PARTY:ASELF .*@2$")).never.toBeNil()
+end
+
+@test("Clear mine, a leader's change of yours and their CLEAR: the saved copy follows; CLEAR SKIP keeps the aura")
+local function savedFollowsClear()
+    becomePaladin()
+    partyPaladin()
+    expect(M:SetClass(me(), 2, "might")).toBe(true)
+    expect(M:ClearAssignments()).toBe(true)
+    expect(M:CharData().mine).toBeNil()
+    -- Seraphe leads now: her change of yours is saved, her CLEAR clears it
+    C_PartyInfo.PromoteToLeader("party1")
+    mock.advanceTime(1)
+    M:ReadRoster()
+    mock.receiveAddonMessage("PLPWR", "ASSIGN " .. me() .. " 3 3", "PARTY", "Seraphe Dawnward")
+    mock.receiveAddonMessage("PLPWR", "AASSIGN " .. me() .. " 2", "PARTY", "Seraphe Dawnward")
+    expect(M:CharData().mine).toEqual({ classes = { [3] = "kings" }, exceptions = {}, aura = 2 })
+    mock.receiveAddonMessage("PLPWR", "CLEAR SKIP", "PARTY", "Seraphe Dawnward")
+    expect(M:CharData().mine).toEqual({ classes = {}, exceptions = {}, aura = 2 })
+    mock.receiveAddonMessage("PLPWR", "CLEAR", "PARTY", "Seraphe Dawnward")
+    expect(M:CharData().mine).toBeNil()
+    -- Clear mine as a member
+    expect(M:SetAura(me(), 1)).toBe(true)
+    expect(M:CharData().mine).never.toBeNil()
+    expect(M:ClearAssignments()).toBe(true)
+    expect(M:CharData().mine).toBeNil()
+end
+
+@test("not a paladin: nothing put back or saved; once read as one, put back")
+local function savedOnlyForPaladins()
+    restart(function()
+        M:CharData().mine = { classes = { [1] = "kings" }, exceptions = {}, aura = 2 }
+    end)
+    expect(M.store:Count()).toBe(0)
+    expect(M.restored).toBe(false)
+    becomePaladin()
+    expect(M.restored).toBe(true)
+    local mine = assert(M.store:Get(me()))
+    expect(mine.classes[1]).toBe("kings")
+    expect(mine.aura).toBe(2)
+end
+
+@test("what you set before the saved ones came back stays, and is saved")
+local function savedAfterOwnEdit()
+    becomePaladin()
+    restart(function()
+        M:CharData().mine = { classes = { [1] = "kings" }, exceptions = {}, aura = 2 }
+    end)
+    -- (turned on: you read, the protocol not started yet)
+    M.store = Store.new()
+    M.restored = false
+    M.sync.started = false
+    M:ReadRoster()
+    expect(M.restored).toBe(false)
+    expect(M:SetClass(me(), 4, "wisdom")).toBe(true)
+    -- (not saved yet: the saved ones not looked at)
+    expect(assert(M:CharData().mine :: { [string]: unknown }).aura).toBe(2)
+    -- the protocol starts (as Blessings/Sync's Start does)
+    M.sync.started = true
+    M:RestoreMine()
+    expect(M.restored).toBe(true)
+    local mine = assert(M.store:Get(me()))
+    expect(mine.classes[4]).toBe("wisdom")
+    expect(mine.classes[1]).toBeNil()
+    expect(M:CharData().mine).toEqual({ classes = { [4] = "wisdom" }, exceptions = {}, aura = 0 })
+end
+
+@test("quiet: another blessing addon here owns them; the saved ones not put back nor told, nothing saved")
+local function savedNotWhenQuiet()
+    becomePaladin()
+    partyPaladin()
+    local kept = { classes = { [1] = "kings" }, exceptions = {}, aura = 2 }
+    local before = #sentOf("PLPWR")
+    restart(function()
+        M.quiet = true
+        M:CharData().mine = kept
+    end)
+    expect(M.restored).toBe(false)
+    expect(assert(M.store:Get(me())).classes[1]).toBeNil()
+    expect(#sentOf("PLPWR")).toBe(before)
+    -- the other addon's own state shows as yours: not saved
+    mock.receiveAddonMessage("PLPWR", "SELF nnnn10nnnnnn@222222222", "PARTY", me())
+    expect(assert(M.store:Get(me())).classes[1]).toBe("might")
+    expect(M:CharData().mine).toBe(kept)
+end
+
+@test("a bad saved value: ignored without errors, dropped; the next change saved")
+local function savedBadValue()
+    becomePaladin()
+    local bads = { "garbage", 7, { classes = { [1] = "nope" }, aura = "x", exceptions = { Brakka = 3 } } } :: { unknown }
+    for _, bad in ipairs(bads) do
+        restart(function()
+            M:CharData().mine = bad
+        end)
+        expect(M.restored).toBe(true)
+        local mine = assert(M.store:Get(me()))
+        expect(next(mine.classes)).toBeNil()
+        expect(next(mine.exceptions)).toBeNil()
+        expect(mine.aura).toBe(0)
+        expect(M:CharData().mine).toBeNil()
+        expectNoErrors()
+    end
+    expect(M:SetAura(me(), 1)).toBe(true)
+    expect(M:CharData().mine).toEqual({ classes = {}, exceptions = {}, aura = 1 })
 end

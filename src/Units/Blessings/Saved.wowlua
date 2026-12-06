@@ -1,0 +1,106 @@
+-- Units/Blessings/Saved.wowlua
+-- Your own assignments kept for this character (the module's CharData,
+-- never a profile: profiles are shared between characters): the Greater
+-- Blessing per class, the exceptions (a normal blessing on one player)
+-- and the aura. Other paladins' aren't kept: their addons tell them again
+-- when asked (REQ). Nobody tells yours again after a /reload or a login,
+-- so the module puts these back as yours and announces them.
+--
+-- Saved shape (CharData().mine; nil while you give nothing):
+--   { classes = { [class 1-9] = "kings" | "might" | "wisdom" },
+--     exceptions = { [player] = { class = 1-9, blessing = key } },
+--     aura = 1-8 (0 or nil: none) }
+-- Read back field by field: what isn't of that shape is left out, the
+-- rest kept.
+
+import * as data from "./Data"
+import type BlessingKey from "./Data"
+import type Store, Paladin, ExceptionEntry from "./Store"
+
+export type SavedMine = { classes: { [number]: BlessingKey }, exceptions: { [string]: ExceptionEntry }, aura: number }
+
+local function keyOf(v: unknown): BlessingKey?
+    for _, key in ipairs(data.BLESSING_ORDER) do
+        if v == key then
+            return key
+        end
+    end
+    return nil
+end
+
+local function classOf(v: unknown): number?
+    if type(v) == "number" and v % 1 == 0 and v >= 1 and v <= #data.CLASSES then
+        return v
+    end
+    return nil
+end
+
+-- What a paladin gives, as saved; nil when nothing.
+export function pack(p: Paladin): { [string]: unknown }?
+    local classes: { [number]: string } = {}
+    local any = false
+    for i = 1, #data.CLASSES do
+        local key = p.classes[i]
+        if key then
+            classes[i] = key
+            any = true
+        end
+    end
+    local exceptions: { [string]: { [string]: unknown } } = {}
+    for target, e in pairs(p.exceptions) do
+        exceptions[target] = { class = e.class, blessing = e.blessing }
+        any = true
+    end
+    if not any and p.aura == 0 then
+        return nil
+    end
+    return { classes = classes, exceptions = exceptions, aura = p.aura }
+end
+
+-- The saved value read back; nil when it holds nothing usable.
+export function unpack(raw: unknown): SavedMine?
+    if type(raw) ~= "table" then
+        return nil
+    end
+    local t = raw :: { [string]: unknown }
+    local out: SavedMine = { classes = {}, exceptions = {}, aura = 0 }
+    local any = false
+    local classes = t.classes
+    if type(classes) == "table" then
+        for i = 1, #data.CLASSES do
+            local key = keyOf((classes :: { [number]: unknown })[i])
+            if key then
+                out.classes[i] = key
+                any = true
+            end
+        end
+    end
+    local exceptions = t.exceptions
+    if type(exceptions) == "table" then
+        for target, e in pairs(exceptions :: { [unknown]: unknown }) do
+            if type(target) == "string" and target ~= "" and type(e) == "table" then
+                local entry = e :: { [string]: unknown }
+                local class, key = classOf(entry.class), keyOf(entry.blessing)
+                if class and key then
+                    out.exceptions[target] = { class = class, blessing = key }
+                    any = true
+                end
+            end
+        end
+    end
+    local aura = t.aura
+    if type(aura) == "number" and aura % 1 == 0 and data.auraOf(aura) then
+        out.aura = aura
+        any = true
+    end
+    return any and out or nil
+end
+
+-- Saved assignments put back as `name`'s (all of them: the classes not
+-- saved given nothing). Whether anything changed.
+export function apply(s: Store, name: string, saved: SavedMine): boolean
+    local a = s:SetClasses(name, saved.classes)
+    local b = s:SetExceptions(name, saved.exceptions)
+    local c = s:SetAura(name, saved.aura)
+    return a or b or c
+end
