@@ -16,8 +16,10 @@
 -- something else, "+1 exception", so nothing folded away goes unnoticed.
 -- The chevron or a click on the class opens it to its players ("with the
 -- class", or an Exception right where it applies). Expand all and
--- Collapse all at the head. Folding is only a view (the module's
--- openRows): it works in combat too and is never shared.
+-- Collapse all in their own row above the table's head, so the head's
+-- whole width is the columns' (a paladin's column is headed by their
+-- name). Folding is only a view (the module's openRows): it works in
+-- combat too and is never shared.
 --
 -- A click on a paladin's cell you may change opens its menu: the three
 -- blessings ("Kings · <name> gives it" greyed when another paladin gives
@@ -63,6 +65,7 @@ export class BlessingWindow
     readonly frame: WindowFrame
     readonly banners: Banner[] = {}
     readonly chips: Chip[] = {}
+    readonly tools: Frame
     readonly head: Frame
     readonly headTexts: Text[] = {}
     readonly expand: SuuButton
@@ -99,9 +102,12 @@ export class BlessingWindow
             end
         end)
         local content = w.content
+        -- Expand all and Collapse all: their own row, right-aligned, above
+        -- the table's head
+        self.tools = CreateFrame("Frame", nil, content)
         self.head = CreateFrame("Frame", nil, content)
         self.head:SetSize(INNER, HEAD_H)
-        self.expand = UI.Button(self.head, {
+        self.expand = UI.Button(self.tools, {
             text = "Expand all",
             variant = "quiet",
             icon = "chevronDown",
@@ -112,7 +118,7 @@ export class BlessingWindow
                 self:Refresh()
             end,
         })
-        self.collapse = UI.Button(self.head, {
+        self.collapse = UI.Button(self.tools, {
             text = "Collapse all",
             variant = "quiet",
             icon = "chevronRight",
@@ -121,7 +127,8 @@ export class BlessingWindow
                 self:Refresh()
             end,
         })
-        self.collapse:SetPoint("RIGHT", self.head, "RIGHT", 0, 0)
+        self.tools:SetSize(INNER, math.max(self.expand:GetHeight(), self.collapse:GetHeight()))
+        self.collapse:SetPoint("RIGHT", self.tools, "RIGHT", 0, 0)
         self.expand:SetPoint("RIGHT", self.collapse, "LEFT", -S["space-2"], 0)
         self.empty = UI.Text(content, "caption", "ink-faint")
         local footer = assert(w.footer)
@@ -576,11 +583,14 @@ export class BlessingWindow
         -- the table
         local present = m:PresentClasses()
         local colW = columnWidth(#pals)
+        self.tools:ClearAllPoints()
+        self.tools:SetPoint("TOPLEFT", 0, -y)
+        y += self.tools:GetHeight() + S["space-2"]
         self.head:ClearAllPoints()
         self.head:SetPoint("TOPLEFT", 0, -y)
         local heads: string[] = { "Class \194\183 player" }
         for _, p in ipairs(pals) do
-            heads[#heads + 1] = "From " .. p.name
+            heads[#heads + 1] = p.name
         end
         heads[#heads + 1] = "Gets"
         for i, h in ipairs(heads) do
