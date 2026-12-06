@@ -1,0 +1,709 @@
+-- Diagnostics/WhispersProbe.wowlua
+-- "/suu probe whispers": what SuuUI's Whisper windows (design page
+-- "Whisper windows", option B) need to know of the client, before they
+-- rely on it. Names are never kept: a name is "readable: name#<hash>"
+-- (a checksum of it in lower case), so two whispers from one player read
+-- the same and nobody's name is in the saved data.
+--
+-- Armed, it records every whisper (CHAT_MSG_WHISPER, _WHISPER_INFORM,
+-- CHAT_MSG_BN_WHISPER, _BN_WHISPER_INFORM), each answer as "secret",
+-- "nil", "readable: …", "error: …" or "missing" (no such function):
+--   context       combat (PLAYER_REGEN_DISABLED to _ENABLED), lockdown
+--                 (InCombatLockdown), instance type, an encounter going on,
+--                 the chat's messaging lockdown
+--   text          secret, or readable and how long
+--   sender        the event's name (masked), lineID, guid (its kind)
+--   lineGuid      C_ChatInfo.GetChatLineSenderGUID(lineID): secret, its
+--                 kind, and whether it equals the event's
+--   byGuid        GetPlayerInfoByGUID(guid): class and race tokens as they
+--                 are (not personal), name and realm presence only
+--   location      C_PlayerInfo.GetClass/GetRace from the GUID's location
+--   lists         C_FriendList.IsFriend(guid), IsGuildMember(guid),
+--                 C_BattleNet.GetAccountInfoByGUID(guid), and
+--                 C_FriendList.GetFriendInfo(name): which fields it fills
+--   bnet          (a Battle.net whisper) bnSenderID's kind, and
+--                 C_BattleNet.GetAccountInfoByID(it): battleTag and account
+--                 name presence, away and busy, the character's name
+--                 presence, class, race, level, zone presence, online,
+--                 client program
+--   line          the chat line it made (ChatFrame1's newest, a frame
+--                 later): readable, a Battle.net name link in it, a |K code
+--                 in it, and whether SuuUI's kept chat would keep it (a
+--                 readable line without |K and with a player link)
+-- CHAT_MSG_SYSTEM's "No player named … is currently playing" (the offline
+-- line) and CHAT_MSG_AFK/_DND are counted, readable or secret.
+--
+-- Sending from an addon's own box (`send`): a small box of the probe's
+-- own; type a line and press Enter, and it goes out with
+-- C_ChatInfo.SendChatMessage (else SendChatMessage) as a whisper to
+-- yourself, or (`send bnet`) with C_BattleNet.SendWhisper (else
+-- BNSendWhisper) to the Battle.net friend who last whispered you this
+-- session. Recorded: the call's result (ok or the error), its context,
+-- whether the whisper's echo (_INFORM) came within 2 s, the blocked
+-- actions in those 2 s, and the chat's taint before and 2 s after (the
+-- chat edit boxes' fields and the chat globals addon code must not
+-- write). SuuUI's blocked actions are recorded for the rest of the
+-- session too (whether a line typed in a fight afterwards goes out).
+--
+--   /suu probe whispers            arm (records from now on)
+--   /suu probe whispers send       the box: whisper yourself
+--   /suu probe whispers send bnet  the box: whisper the last Battle.net friend
+--   /suu probe whispers status     how much so far
+--   /suu probe whispers off        stop recording
+--   /suu probe whispers reset      forget what was recorded
+-- Saved in SuuUIProbe.whispers on /reload.
+
+import * as DB from "/Core/DB"
+import * as events from "/Core/Events"
+import fletcher16 from "/Core/Serialize"
+import print from "/Core/Init"
+import isSecret from "wowlua:secret"
+import * as tbl from "wowlua:table"
+import * as timer from "wowlua:timer"
+
+local OWNER = {}
+local MAX_RECENT = 60
+local WAIT = 2
+
+export type Answers = { [string]: string }
+export type Sample = { at: string, event: string, context: Answers, answers: Answers }
+export type SendResult = {
+    at: string,
+    kind: string,
+    context: Answers,
+    call: string,
+    echo: string,
+    blocked: string[],
+    taintBefore: string[],
+    taintAfter: string[],
+}
+export type Store = {
+    recent: Sample[],
+    sends: SendResult[],
+    blocked: string[],
+    counts: { [string]: number },
+}
+
+local armed = false
+-- between PLAYER_REGEN_DISABLED and _ENABLED (the lockdown starts only
+-- after the first's handlers)
+local fighting = false
+-- the Battle.net friend who last whispered (this session only, never saved)
+local lastBnet: number? = nil
+-- a send under way: its echo and blocked actions are collected here
+local pending: SendResult? = nil
+
+local function store(): Store
+    local s = DB.probeData("whispers", function(): Store
+        return { recent = {}, sends = {}, blocked = {}, counts = {} }
+    end)
+    s.recent = s.recent or {}
+    s.sends = s.sends or {}
+    s.blocked = s.blocked or {}
+    s.counts = s.counts or {}
+    return s
+end
+
+local function stamp(): string
+    return date("%Y-%m-%d %H:%M:%S")
+end
+
+-- A name as "name#<checksum>": the same name reads the same, never itself.
+export function mask(name: string): string
+    return ("name#%04x"):format(fletcher16(name:lower()))
+end
+
+local function describe(v: unknown): string
+    if isSecret(v) then
+        return "secret"
+    end
+    if v == nil then
+        return "nil"
+    end
+    return "readable: " .. tostring(v)
+end
+
+local function presence(v: unknown): string
+    if isSecret(v) then
+        return "secret"
+    end
+    if v == nil then
+        return "nil"
+    end
+    if v == "" then
+        return "readable: empty"
+    end
+    return "readable"
+end
+
+export function maskedName(v: unknown): string
+    if isSecret(v) then
+        return "secret"
+    end
+    if type(v) ~= "string" then
+        return describe(v)
+    end
+    if v == "" then
+        return "readable: empty"
+    end
+    return "readable: " .. mask(v :: string)
+end
+
+export function guidKind(v: unknown): string
+    if isSecret(v) then
+        return "secret"
+    end
+    if type(v) ~= "string" then
+        return describe(v)
+    end
+    if v == "" then
+        return "readable: empty"
+    end
+    return "readable: " .. ((v :: string):match("^(%a+)%-") or "?")
+end
+
+local function errText(e: unknown): string
+    local text = tostring(e):gsub("^Interface[^:]*:%d+: ", "")
+    return "error: " .. text:sub(1, 120)
+end
+
+local function fn(path: string): unknown
+    local v: unknown = _G
+    for part in path:gmatch("[^%.]+") do
+        if type(v) ~= "table" then
+            return nil
+        end
+        v = tbl.field(v, part)
+    end
+    return v
+end
+
+-- A call by its path: (true, its results) or (false, the answer to keep).
+local function call(path: string, ...: unknown): (boolean, unknown, unknown, unknown, unknown, unknown, unknown, unknown)
+    local f = fn(path)
+    if type(f) ~= "function" then
+        return false, "missing"
+    end
+    local ok, a, b, c, d, e, g, h = pcall(f, ...)
+    if not ok then
+        return false, errText(a)
+    end
+    return true, a, b, c, d, e, g, h
+end
+
+local function context(): Answers
+    local lockdown = InCombatLockdown() == true
+    local inInstance, kind = IsInInstance()
+    local _, chatLock = call("C_ChatInfo.InChatMessagingLockdown")
+    local _, encounter = call("IsEncounterInProgress")
+    return {
+        combat = tostring(lockdown or fighting),
+        lockdown = tostring(lockdown),
+        instance = inInstance and tostring(kind) or "none",
+        encounter = describe(encounter),
+        chatLockdown = describe(chatLock),
+    }
+end
+
+local function contextKey(c: Answers): string
+    local inst = c.instance or "none"
+    local where = inst ~= "none" and ("in " .. inst) or "open world"
+    return where .. (c.combat == "true" and " · in combat" or " · out of combat")
+end
+
+local function count(key: string)
+    local s = store()
+    s.counts[key] = (s.counts[key] or 0) + 1
+end
+
+local function keep(smp: Sample)
+    local s = store()
+    table.insert(s.recent, smp)
+    while #s.recent > MAX_RECENT do
+        table.remove(s.recent, 1)
+    end
+end
+
+--------------------------------------------------------------------------------
+-- A whisper's answers
+--------------------------------------------------------------------------------
+
+-- GetPlayerInfoByGUID and the GUID's player location: class and race as
+-- tokens, the name and realm present or not.
+local function askGuid(a: Answers, guid: unknown)
+    local ok, class, english, race, raceToken, _, name, realm = call("GetPlayerInfoByGUID", guid)
+    if not ok then
+        a.byGuid = tostring(class)
+    else
+        a.byGuidClass = presence(class)
+        a.byGuidClassToken = describe(english)
+        a.byGuidRace = presence(race)
+        a.byGuidRaceToken = describe(raceToken)
+        a.byGuidName = presence(name)
+        a.byGuidRealm = presence(realm)
+    end
+    local make = fn("PlayerLocation.CreateFromGUID")
+    if type(make) ~= "function" then
+        a.location = "missing"
+        return
+    end
+    local okL, loc = pcall(make, PlayerLocation, guid)
+    if not okL then
+        a.location = errText(loc)
+        return
+    end
+    local okC, _, classFile = call("C_PlayerInfo.GetClass", loc)
+    a.locationClass = okC and describe(classFile) or tostring(classFile)
+    local okR, raceID = call("C_PlayerInfo.GetRace", loc)
+    a.locationRace = okR and describe(raceID) or tostring(raceID)
+end
+
+-- What the friends list, the guild and Battle.net say of a GUID and name.
+local function askLists(a: Answers, guid: unknown, sender: unknown)
+    local ok, friend = call("C_FriendList.IsFriend", guid)
+    a.isFriend = ok and describe(friend) or tostring(friend)
+    local okG, member = call("IsGuildMember", guid)
+    a.isGuildMember = okG and describe(member) or tostring(member)
+    local okB, account = call("C_BattleNet.GetAccountInfoByGUID", guid)
+    a.bnetByGuid = okB and presence(account) or tostring(account)
+    if type(sender) == "string" and not isSecret(sender) then
+        local okF, info = call("C_FriendList.GetFriendInfo", sender)
+        if not okF then
+            a.friendInfo = tostring(info)
+        elseif type(info) ~= "table" then
+            a.friendInfo = describe(info)
+        else
+            a.friendInfo = "readable"
+            a.friendLevel = describe(tbl.field(info, "level"))
+            a.friendClass = presence(tbl.field(info, "className"))
+            a.friendArea = presence(tbl.field(info, "area"))
+            a.friendConnected = describe(tbl.field(info, "connected"))
+        end
+    end
+end
+
+local function askBnet(a: Answers, id: unknown)
+    a.bnSenderID = isSecret(id) and "secret" or (type(id) == "number" and "readable: number" or describe(id))
+    if type(id) ~= "number" or isSecret(id) then
+        return
+    end
+    lastBnet = id :: number
+    local ok, info = call("C_BattleNet.GetAccountInfoByID", id)
+    if not ok then
+        a.bnetInfo = tostring(info)
+        return
+    end
+    if type(info) ~= "table" then
+        a.bnetInfo = describe(info)
+        return
+    end
+    a.bnetInfo = "readable"
+    a.battleTag = presence(tbl.field(info, "battleTag"))
+    a.accountName = presence(tbl.field(info, "accountName"))
+    a.bnetAway = describe(tbl.field(info, "isAFK"))
+    a.bnetBusy = describe(tbl.field(info, "isDND"))
+    local game = tbl.field(info, "gameAccountInfo")
+    if type(game) ~= "table" then
+        a.bnetGame = describe(game)
+        return
+    end
+    a.bnetCharacter = presence(tbl.field(game, "characterName"))
+    a.bnetClass = describe(tbl.field(game, "className"))
+    a.bnetRace = describe(tbl.field(game, "raceName"))
+    a.bnetLevel = describe(tbl.field(game, "characterLevel"))
+    a.bnetArea = presence(tbl.field(game, "areaName"))
+    a.bnetOnline = describe(tbl.field(game, "isOnline"))
+    a.bnetGuid = guidKind(tbl.field(game, "playerGuid"))
+    a.bnetClient = describe(tbl.field(game, "clientProgram"))
+end
+
+-- The newest line of the main chat window, as SuuUI's kept chat would
+-- judge it: never the text itself.
+-- (a player link's start, spelt so no scan reads it as a name's link)
+local PLAYER_LINK = "|H" .. "player:"
+local function askLine(a: Answers)
+    local cf = ChatFrame1
+    local ok, n = pcall(cf.GetNumMessages, cf)
+    if not ok or type(n) ~= "number" or n < 1 then
+        a.line = "none"
+        return
+    end
+    local okM, text = pcall(cf.GetMessageInfo, cf, n)
+    if not okM then
+        a.line = errText(text)
+        return
+    end
+    if isSecret(text) then
+        a.line = "secret"
+        a.keptByKeptChat = "no (secret)"
+        return
+    end
+    if type(text) ~= "string" then
+        a.line = describe(text)
+        return
+    end
+    local t = text :: string
+    a.line = "readable"
+    a.lineBnetLink = tostring(t:find("|HBNplayer:", 1, true) ~= nil)
+    a.linePlayerLink = tostring(t:find(PLAYER_LINK, 1, true) ~= nil)
+    a.lineK = tostring(t:find("|K", 1, true) ~= nil)
+    local kept = t:find("|K", 1, true) == nil and t:find(PLAYER_LINK, 1, true) ~= nil
+    a.keptByKeptChat = kept and "yes" or "no"
+end
+
+-- CHAT_MSG_WHISPER and its kin: (text, sender, …, lineID 11, guid 12,
+-- bnSenderID 13)
+local function onWhisper(event: string, ...: unknown)
+    local c = context()
+    local a: Answers = {}
+    local text, sender = (select(1, ...)), (select(2, ...))
+    local lineID, guid, bnID = (select(11, ...)), (select(12, ...)), (select(13, ...))
+    a.text = isSecret(text) and "secret" or (type(text) == "string" and ("readable (%d chars)"):format(#(text :: string)) or describe(text))
+    a.sender = maskedName(sender)
+    a.lineID = isSecret(lineID) and "secret" or (type(lineID) == "number" and "readable: number" or describe(lineID))
+    a.guid = guidKind(guid)
+    if type(lineID) == "number" and not isSecret(lineID) then
+        local ok, g = call("C_ChatInfo.GetChatLineSenderGUID", lineID)
+        a.lineGuid = ok and guidKind(g) or tostring(g)
+        if ok and not isSecret(g) and not isSecret(guid) then
+            a.lineGuidSame = tostring(g == guid)
+        end
+    end
+    if event == "CHAT_MSG_BN_WHISPER" or event == "CHAT_MSG_BN_WHISPER_INFORM" then
+        askBnet(a, bnID)
+    elseif isSecret(guid) or guid ~= nil then
+        askGuid(a, guid)
+        askLists(a, guid, sender)
+    end
+    local smp: Sample = { at = stamp(), event = event, context = c, answers = a }
+    count(event .. " · " .. contextKey(c) .. (a.sender == "secret" and " · sender secret" or ""))
+    keep(smp)
+    local p = pending
+    if p and (event == "CHAT_MSG_WHISPER_INFORM" or event == "CHAT_MSG_BN_WHISPER_INFORM") then
+        p.echo = event .. " (sender " .. (a.sender or "?") .. ")"
+    end
+    -- the chat line it made, once the chat drew it
+    timer.after(0, function()
+        askLine(a)
+    end)
+end
+
+local NOT_FOUND: string? = nil
+local function notFoundPattern(): string?
+    if NOT_FOUND then
+        return NOT_FOUND
+    end
+    local f = fn("ERR_CHAT_PLAYER_NOT_FOUND_S")
+    if type(f) ~= "string" then
+        return nil
+    end
+    local p = "^" .. (f :: string):gsub("%%s", "\001"):gsub("%p", "%%%0"):gsub("\001", ".-") .. "$"
+    NOT_FOUND = p
+    return p
+end
+
+local function onSystem(_: string, text: unknown)
+    if isSecret(text) then
+        count("CHAT_MSG_SYSTEM · secret")
+        return
+    end
+    local p = notFoundPattern()
+    if p and type(text) == "string" and (text :: string):match(p) then
+        count("offline line · readable · " .. contextKey(context()))
+    end
+end
+
+local function onAway(event: string, _: unknown, sender: unknown)
+    count(event .. " · sender " .. (isSecret(sender) and "secret" or "readable"))
+end
+
+local function onBlocked(event: string, addon: unknown, func: unknown)
+    if addon ~= "SuuUI" then
+        return
+    end
+    local line = ("%s %s %s (%s)"):format(stamp(), event, tostring(func), contextKey(context()))
+    local s = store()
+    if #s.blocked < 80 then
+        s.blocked[#s.blocked + 1] = line
+    end
+    local p = pending
+    if p then
+        p.blocked[#p.blocked + 1] = line
+    end
+end
+
+--------------------------------------------------------------------------------
+-- The chat's taint: the chat edit boxes' fields and the chat globals that
+-- addon code must not write (the same check as the chat palette's probe)
+--------------------------------------------------------------------------------
+
+local GLOBALS = {
+    "ACTIVE_CHAT_EDIT_BOX",
+    "LAST_ACTIVE_CHAT_EDIT_BOX",
+    "CHAT_FOCUS_OVERRIDE",
+    "ChatEdit_CustomTabPressed",
+}
+
+local function secureText(t: unknown, key: string?): string
+    local ok, secure, by
+    if key == nil then
+        ok, secure, by = pcall(issecurevariable, t :: string)
+    else
+        ok, secure, by = pcall(issecurevariable, t :: table, key)
+    end
+    if not ok then
+        return "error"
+    end
+    return secure and "secure" or ("tainted by " .. tostring(by))
+end
+
+export function chatTaint(): string[]
+    local out: string[] = {}
+    for i = 1, NUM_CHAT_WINDOWS or 10 do
+        local eb = fn("ChatFrame" .. i .. "EditBox")
+        if type(eb) == "table" then
+            for k in pairs(eb :: table) do
+                if type(k) == "string" then
+                    local s = secureText(eb, k)
+                    if s ~= "secure" then
+                        out[#out + 1] = ("ChatFrame%dEditBox.%s (%s)"):format(i, k, s)
+                    end
+                end
+            end
+        end
+    end
+    for _, name in ipairs(GLOBALS) do
+        local s = secureText(name)
+        if s ~= "secure" then
+            out[#out + 1] = name .. " (" .. s .. ")"
+        end
+    end
+    table.sort(out)
+    return out
+end
+
+--------------------------------------------------------------------------------
+-- Sending from an addon's own box
+--------------------------------------------------------------------------------
+
+type Box = { frame: Frame, edit: EditBox, label: FontString, kind: string }
+local box: Box? = nil
+
+-- The whisper goes out: (the call's answer).
+local function sendNow(kind: string, text: string): string
+    if kind == "bnet" then
+        local id = lastBnet
+        if not id then
+            return "no Battle.net friend whispered you this session"
+        end
+        local ok, r = call("C_BattleNet.SendWhisper", id, text)
+        if not ok and r == "missing" then
+            ok, r = call("BNSendWhisper", id, text)
+        end
+        return ok and ("ok: " .. describe(r)) or tostring(r)
+    end
+    local me = GetUnitName("player", true)
+    local ok, r = call("C_ChatInfo.SendChatMessage", text, "WHISPER", nil, me)
+    if not ok and r == "missing" then
+        ok, r = call("SendChatMessage", text, "WHISPER", nil, me)
+    end
+    return ok and "ok" or tostring(r)
+end
+
+export function send(kind: string, text: string): SendResult
+    local result: SendResult = {
+        at = stamp(),
+        kind = kind,
+        context = context(),
+        call = "",
+        echo = "none in " .. WAIT .. " s",
+        blocked = {},
+        taintBefore = chatTaint(),
+        taintAfter = {},
+    }
+    pending = result
+    result.call = sendNow(kind, text)
+    local s = store()
+    s.sends[#s.sends + 1] = result
+    while #s.sends > 20 do
+        table.remove(s.sends, 1)
+    end
+    timer.after(WAIT, function()
+        result.taintAfter = chatTaint()
+        if pending == result then
+            pending = nil
+        end
+        print(
+            ("Whispers probe: sent (%s): %s; echo %s; %d blocked; chat taint %d before, %d after. /reload to save."):format(
+                kind,
+                result.call,
+                result.echo,
+                #result.blocked,
+                #result.taintBefore,
+                #result.taintAfter
+            )
+        )
+    end)
+    return result
+end
+
+local function boxOf(): Box
+    local b = box
+    if b then
+        return b
+    end
+    local f = CreateFrame("Frame", nil, UIParent)
+    f:SetSize(340, 64)
+    f:SetPoint("CENTER", 0, 120)
+    f:SetFrameStrata("DIALOG")
+    local bg = f:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints()
+    bg:SetColorTexture(0, 0, 0, 0.8)
+    local label = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    label:SetPoint("TOPLEFT", 10, -8)
+    local edit = CreateFrame("EditBox", nil, f)
+    edit:SetFontObject("ChatFontNormal")
+    edit:SetPoint("BOTTOMLEFT", 10, 8)
+    edit:SetPoint("BOTTOMRIGHT", -10, 8)
+    edit:SetHeight(24)
+    edit:SetAutoFocus(false)
+    local editBg = edit:CreateTexture(nil, "BACKGROUND")
+    editBg:SetAllPoints()
+    editBg:SetColorTexture(1, 1, 1, 0.08)
+    local made: Box = { frame = f, edit = edit, label = label, kind = "player" }
+    edit:SetScript("OnEnterPressed", function(e: EditBox)
+        local text = e:GetText()
+        if text == "" then
+            text = "SuuUI probe"
+        end
+        e:ClearFocus()
+        f:Hide()
+        send(made.kind, text)
+    end)
+    edit:SetScript("OnEscapePressed", function(e: EditBox)
+        e:ClearFocus()
+        f:Hide()
+    end)
+    box = made
+    return made
+end
+
+export function openBox(kind: string): Box
+    local b = boxOf()
+    b.kind = kind
+    b.label:SetText(
+        kind == "bnet" and "Whisper the last Battle.net friend: type, Enter (Esc closes)" or
+            "Whisper yourself: type, Enter (Esc closes)"
+    )
+    b.edit:SetText("")
+    b.frame:Show()
+    b.edit:SetFocus()
+    return b
+end
+
+--------------------------------------------------------------------------------
+-- The command
+--------------------------------------------------------------------------------
+
+local WHISPER_EVENTS: EventName[] = {
+    "CHAT_MSG_WHISPER",
+    "CHAT_MSG_WHISPER_INFORM",
+    "CHAT_MSG_BN_WHISPER",
+    "CHAT_MSG_BN_WHISPER_INFORM",
+}
+
+export function arm()
+    if armed then
+        return
+    end
+    armed = true
+    for _, e in ipairs(WHISPER_EVENTS) do
+        events.onGame(e, function(name: string, ...: unknown)
+            onWhisper(name, ...)
+        end, OWNER)
+    end
+    events.onGame("CHAT_MSG_SYSTEM", function(name: string, text: unknown)
+        onSystem(name, text)
+    end, OWNER)
+    for _, e in ipairs({ "CHAT_MSG_AFK", "CHAT_MSG_DND" } :: EventName[]) do
+        events.onGame(e, function(name: string, text: unknown, sender: unknown)
+            onAway(name, text, sender)
+        end, OWNER)
+    end
+    for _, e in ipairs({ "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN" } :: EventName[]) do
+        events.onGame(e, function(name: string, addon: unknown, func: unknown)
+            onBlocked(name, addon, func)
+        end, OWNER)
+    end
+    events.onGame("PLAYER_REGEN_DISABLED", function()
+        fighting = true
+    end, OWNER)
+    events.onGame("PLAYER_REGEN_ENABLED", function()
+        fighting = false
+    end, OWNER)
+end
+
+export function disarm()
+    armed = false
+    fighting = false
+    pending = nil
+    events.offAll(OWNER)
+end
+
+export function isArmed(): boolean
+    return armed
+end
+
+local function status()
+    local s = store()
+    print(
+        ("Whispers probe: %s, %d whispers kept, %d sends, %d blocked."):format(
+            armed and "armed" or "off",
+            #s.recent,
+            #s.sends,
+            #s.blocked
+        )
+    )
+    local keys: string[] = {}
+    for k in pairs(s.counts) do
+        keys[#keys + 1] = k
+    end
+    table.sort(keys)
+    for _, k in ipairs(keys) do
+        print(("  %s: %d"):format(k, s.counts[k] or 0))
+    end
+end
+
+export function command(arg: string?)
+    local word, rest = (arg or ""):match("^%s*(%S*)%s*(.-)%s*$")
+    if word == "off" then
+        disarm()
+        print("Whispers probe: off. /reload to save.")
+        return
+    elseif word == "reset" then
+        DB.probe.whispers = nil
+        lastBnet = nil
+        local b = box
+        if b then
+            b.frame:Hide()
+        end
+        print("Whispers probe: forgotten.")
+        return
+    elseif word == "status" then
+        status()
+        return
+    elseif word == "send" then
+        arm()
+        if rest == "bnet" and not lastBnet then
+            print("Whispers probe: no Battle.net friend whispered you this session; have one whisper you first.")
+            return
+        end
+        openBox(rest == "bnet" and "bnet" or "player")
+        return
+    end
+    arm()
+    store()
+    print(
+        "Whispers probe: armed. Have a friend whisper you (and a Battle.net friend) out of combat, in a fight, in a dungeon and in a boss fight; answer them; /suu probe whispers send (and send bnet) out of and in a fight; then type a line in a fight yourself; /reload to save."
+    )
+end
