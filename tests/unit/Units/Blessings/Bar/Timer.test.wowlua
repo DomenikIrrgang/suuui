@@ -1,0 +1,77 @@
+-- Units/Blessings/Bar/Timer: a class button's time and swipe in combat:
+-- an engine aura container on the prepared player, your blessing only; on
+-- its button the time centred over the square in the face's digits and a
+-- swipe the engine sets (taken here); the time's font at a new size;
+-- shown or out of sight.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import ClassTimer from "/Units/Blessings/Bar/Timer"
+import * as face from "/Units/Blessings/Bar/Face"
+import expectNoErrors from "../../../../helpers"
+
+local GREATER_KINGS = 25898
+
+@afterEach
+local function noErrors()
+    if InCombatLockdown() then
+        mock.player:leaveCombat()
+    end
+    mock.player:removeAura(GREATER_KINGS)
+    mock.advanceFrames(2)
+    expectNoErrors()
+end
+
+local function square(): (Frame, Frame)
+    local host = CreateFrame("Frame", nil, UIParent)
+    host:SetSize(44, 44)
+    host:SetPoint("CENTER")
+    local over = CreateFrame("Frame", nil, host)
+    over:SetAllPoints(host)
+    return host, over
+end
+
+@test("your blessing on the player: the time centred over the square and the engine's swipe; hidden until shown")
+local function hangs()
+    local host, over = square()
+    local t = ClassTimer.new(host, over, over, 44, 300)
+    local auras = assert(t.auras)
+    expect(auras.container:GetAlpha()).toBe(0)
+    mock.player:applyAura({ spellId = GREATER_KINGS, name = "Greater Blessing of Kings", duration = 3600, sourceUnit = "player", isHelpful = true })
+    t:SetUnit("player", { GREATER_KINGS })
+    mock.advanceFrames(2)
+    expect(#t.hung > 0).toBe(true)
+    expect(t.swipe).toBe(true)
+    local h = assert(t.hung[1])
+    local point, rel = h.text:GetPoint(1)
+    expect(point).toBe("CENTER")
+    expect(rel).toBe(over)
+    local _, px, flags = h.text:GetFont()
+    expect(px).toBeCloseTo(face.timePx(44))
+    expect(flags).toBe("OUTLINE")
+    -- above the face's own swipe, under its words
+    expect(h.cooldown:GetFrameLevel()).toBe(over:GetFrameLevel() + face.LEVEL_ENGINE)
+    t:SetShown(true)
+    expect(auras.container:GetAlpha()).toBe(1)
+    t:SetShown(false)
+    expect(auras.container:GetAlpha()).toBe(0)
+end
+
+@test("a new size and new minutes out of combat: the time's font follows; in combat nothing errors")
+local function restyle()
+    local host, over = square()
+    local t = ClassTimer.new(host, over, over, 44, 300)
+    mock.player:applyAura({ spellId = GREATER_KINGS, name = "Greater Blessing of Kings", duration = 3600, sourceUnit = "player", isHelpful = true })
+    t:SetUnit("player", { GREATER_KINGS })
+    mock.advanceFrames(2)
+    t:Restyle(60, 600)
+    expect(t.size).toBe(60)
+    expect(t.expiring).toBe(600)
+    local _, px = assert(t.hung[1]).text:GetFont()
+    expect(px).toBeCloseTo(face.timePx(60))
+    mock.player:enterCombat()
+    t:SetShown(true)
+    mock.advanceFrames(2)
+    t:SetUnit("none")
+    mock.advanceFrames(2)
+end

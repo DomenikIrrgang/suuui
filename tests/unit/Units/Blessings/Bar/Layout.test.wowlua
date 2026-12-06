@@ -1,6 +1,6 @@
 -- Units/Blessings/Bar/Layout: where the bar's squares go in a row or a
--- column, the bar's size, and the side a class's list opens to by where
--- the bar sits.
+-- column at a size, the bar's size, and the side a class's list opens to
+-- by where the bar sits.
 
 import test, cases, expect, afterEach from "wowlua:test"
 import * as layout from "/Units/Blessings/Bar/Layout"
@@ -12,24 +12,36 @@ local function noErrors()
     expectNoErrors()
 end
 
-@test("a row: left to right; a column: top to bottom, each time under its square")
-local function slots()
-    expect({ layout.slot("horizontal", 1) }).toEqual({ 0, 0 })
-    expect({ layout.slot("horizontal", 3) }).toEqual({ 2 * (face.SIZE + face.GAP), 0 })
-    expect({ layout.slot("vertical", 1) }).toEqual({ 0, 0 })
-    expect({ layout.slot("vertical", 3) }).toEqual({ 0, -2 * (face.SIZE + face.UNDER + face.GAP) })
+@test("a row: left to right; a column: top to bottom (the times inside the squares); the room between follows the size")
+@cases({ { 28 }, { 36 }, { 44 }, { 64 } })
+local function slots(px: number)
+    local step = px + face.gapOf(px)
+    expect({ layout.slot("horizontal", 1, px) }).toEqual({ 0, 0 })
+    expect({ layout.slot("horizontal", 3, px) }).toEqual({ 2 * step, 0 })
+    expect({ layout.slot("vertical", 1, px) }).toEqual({ 0, 0 })
+    expect({ layout.slot("vertical", 3, px) }).toEqual({ 0, -2 * step })
 end
 
-@test("the bar's size: the squares and Auto buff's words beside them")
-local function sizes()
-    local w, h = layout.size("horizontal", 10)
-    expect(w).toBe(10 * face.SIZE + 9 * face.GAP + layout.TEXT_GAP + layout.TEXT_W)
-    expect(h).toBe(face.SIZE + face.UNDER)
-    w, h = layout.size("vertical", 10)
-    expect(w).toBe(face.SIZE + layout.TEXT_GAP + layout.TEXT_W)
-    expect(h).toBe(10 * (face.SIZE + face.UNDER) + 9 * face.GAP)
+@test("the room between squares: a sixth of the side")
+local function gaps()
+    expect(face.gapOf(36)).toBe(6)
+    expect(face.gapOf(44)).toBe(7)
+    expect(face.gapOf(28)).toBe(5)
+    expect(face.gapOf(64)).toBe(11)
+end
+
+@test("the bar's size: the squares, Auto buff's words beside them and its label under it")
+@cases({ { 28 }, { 44 }, { 64 } })
+local function sizes(px: number)
+    local gap = face.gapOf(px)
+    local w, h = layout.size("horizontal", 10, px)
+    expect(w).toBe(10 * px + 9 * gap + layout.TEXT_GAP + layout.TEXT_W)
+    expect(h).toBe(px + face.UNDER)
+    w, h = layout.size("vertical", 10, px)
+    expect(w).toBe(px + layout.TEXT_GAP + layout.TEXT_W)
+    expect(h).toBe(10 * px + 9 * gap + face.UNDER)
     -- never less than one square
-    expect({ layout.size("vertical", 0) }).toEqual({ layout.size("vertical", 1) })
+    expect({ layout.size("vertical", 0, px) }).toEqual({ layout.size("vertical", 1, px) })
 end
 
 @test("the side a list opens to")
@@ -43,12 +55,12 @@ local function sides(o: layout.Orientation, cx: number, cy: number, side: layout
     expect(layout.listSide(o, cx, cy, 2560, 1440)).toBe(side)
 end
 
-@test("a list's anchor per side; the orientation read from a setting")
+@test("a list's anchor per side, at the size; the orientation read from a setting")
 local function anchors()
-    expect({ layout.listAnchor("up") }).toEqual({ "BOTTOMLEFT", "TOPLEFT", 0, 2 })
-    expect({ layout.listAnchor("down") }).toEqual({ "TOPLEFT", "BOTTOMLEFT", 0, -(face.UNDER + 2) })
-    expect({ layout.listAnchor("right") }).toEqual({ "TOPLEFT", "TOPRIGHT", face.GAP, 0 })
-    expect({ layout.listAnchor("left") }).toEqual({ "TOPRIGHT", "TOPLEFT", -face.GAP, 0 })
+    expect({ layout.listAnchor("up", 44) }).toEqual({ "BOTTOMLEFT", "TOPLEFT", 0, 2 })
+    expect({ layout.listAnchor("down", 44) }).toEqual({ "TOPLEFT", "BOTTOMLEFT", 0, -2 })
+    expect({ layout.listAnchor("right", 44) }).toEqual({ "TOPLEFT", "TOPRIGHT", 7, 0 })
+    expect({ layout.listAnchor("left", 64) }).toEqual({ "TOPRIGHT", "TOPLEFT", -11, 0 })
     expect(layout.orientationOf("vertical")).toBe("vertical")
     expect(layout.orientationOf("sideways")).toBe("horizontal")
     expect(layout.orientationOf(nil)).toBe("horizontal")

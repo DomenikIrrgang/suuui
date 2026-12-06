@@ -2,11 +2,15 @@
 -- The blessing bar (design board "the bar", option B "Icons", chosen
 -- 2026-12-06): one square class button for each class you give a blessing
 -- to (in the group), then Auto buff, and beside it what its next press
--- does. About 560px, real size; it moves in edit mode, its place kept per
--- screen size like every HUD element's. Always shown for a paladin (asked
--- 2026-12-06), alone too; off while another blessing addon runs on this
--- character (quiet). Its squares in a row or a column (Orientation,
--- Bar/Layout), the player lists opening to the side that fits.
+-- does. Each square shows inside it the shortest time left of the class's
+-- blessing and a swipe for it (Bar/Face). Real size, its squares' side a
+-- setting (Button size, 28-64px, 44 by default; kept per screen size with
+-- the orientation; changed in a fight, it waits for the end); it moves in
+-- edit mode, its place kept per screen size like every HUD element's.
+-- Always shown for a paladin (asked 2026-12-06), alone too; off while
+-- another blessing addon runs on this character (quiet). Its squares in a
+-- row or a column (Orientation, Bar/Layout), the player lists opening to
+-- the side that fits.
 --
 -- Each class button is a secure action button prepared out of combat:
 -- left click the class's Greater Blessing on a player of the class within
@@ -21,13 +25,14 @@
 --
 -- In combat targets can't change: the buttons keep what they were set to
 -- before the pull ("Kept: …"), counts and "Missing" go (the game hides
--- auras from addons), and only the timers the game draws itself show (an
--- engine aura container on each prepared player). Every attribute, every
--- secure button made, shown, hidden or moved: out of combat only; in a
--- fight only words and colours change, and what waits is done after.
+-- auras from addons), and only the time the game draws itself shows,
+-- inside each square, with its swipe (Bar/Timer: an engine aura container
+-- on each prepared player); where the client refuses the game's swipe, the
+-- one set before the pull runs on. Every attribute, every secure button
+-- made, shown, hidden, sized or moved: out of combat only; in a fight only
+-- words, colours and alphas change, and what waits is done after.
 
 import SuuUI from "/Core/API"
-import type UnitAuras from "/Core/API"
 import * as data from "./Data"
 import type BlessingKey from "./Data"
 import * as need from "./Need"
@@ -36,13 +41,12 @@ import * as keys from "./Keys"
 import * as face from "./Bar/Face"
 import ClassFace, AutoFace from "./Bar/Face"
 import ClassList from "./Bar/List"
+import ClassTimer from "./Bar/Timer"
 import * as layout from "./Bar/Layout"
 import type Orientation from "./Bar/Layout"
 import type BlessingsModule from "../Blessings"
 
 local UI = SuuUI.UI
-
--- the line beside Auto buff
 
 -- The blessing a class's button stands for: its Greater's, else its
 -- first exception's.
@@ -58,7 +62,7 @@ end
 type ClassButton = {
     button: Button,
     face: ClassFace,
-    timer: UnitAuras?,
+    timer: ClassTimer,
     list: ClassList,
     -- what it shows (its class index in the protocol's order)
     index: number,
@@ -98,15 +102,19 @@ export class BlessingBar
     -- the preview's own faces
     preview: Frame? = nil
     previewHosts: Frame[] = {}
+    previewFaces: ClassFace[] = {}
+    previewAuto: AutoFace? = nil
     -- as the last Prepare laid it out: the orientation, the lists' side
     orientation: Orientation = "horizontal"
     side: layout.Side = "up"
+    -- the squares' side as the last Prepare set it
+    size: number = face.DEFAULT_SIZE
 
     constructor(m: BlessingsModule)
         self.m = m
         local f = CreateFrame("Frame", "SuuUIBlessingBar", SuuUI.Root, "SecureHandlerStateTemplate")
         self.frame = f
-        f:SetSize(layout.size("horizontal", 1))
+        f:SetSize(layout.size("horizontal", 1, face.DEFAULT_SIZE))
         f:SetPoint("LEFT", SuuUI.Root, "LEFT", 28, 60)
         f:Hide()
     end
@@ -130,19 +138,12 @@ export class BlessingBar
         end
         local b = CreateFrame("Button", "SuuUIBlessingClass" .. index, self.frame, "SecureActionButtonTemplate")
         b:RegisterForClicks("AnyUp", "AnyDown")
-        b:SetSize(face.SIZE, face.SIZE)
+        local size = self:Size()
+        b:SetSize(size, size)
         b:SetAttribute("suu-index", index)
-        local fc = ClassFace.new(b)
+        local fc = ClassFace.new(b, size)
         fc:SetClass(data.CLASSES[index])
-        local timer = UI.AuraContainer(b, "none", {
-            size = 14,
-            anchor = "TOP",
-            groups = { { key = "b", filter = { "HELPFUL", "PLAYER" }, max = 1, digits = true, include = { 0 } } },
-        })
-        if timer then
-            timer.container:SetPoint("TOP", b, "BOTTOM", 0, -1)
-            timer.container:SetAlpha(0)
-        end
+        local timer = ClassTimer.new(b, fc.icon, fc.icon.art, size, self:Expiring())
         local list = ClassList.new(self.frame, index)
         self.frame:SetFrameRef("list" .. index, list.frame)
         self.frame:SetFrameRef("class" .. index, b)
@@ -166,8 +167,8 @@ export class BlessingBar
         end
         local made = CreateFrame("Button", keys.AUTO_BUTTON, self.frame, "SecureActionButtonTemplate")
         made:RegisterForClicks("AnyUp", "AnyDown")
-        made:SetSize(face.SIZE, face.SIZE)
-        self.autoFace = AutoFace.new(made)
+        made:SetSize(self:Size(), self:Size())
+        self.autoFace = AutoFace.new(made, self:Size())
         made:HookScript("OnEnter", function()
             UI.ShowTooltip(made, {
                 title = "Auto buff",
@@ -236,9 +237,12 @@ export class BlessingBar
         local used: { [number]: boolean } = {}
         self.shownIndices = {}
         local o = self:Orientation()
+        local size = self:Size()
+        local expiring = self:Expiring()
         local side = self:ListSide(o)
-        local point, relative, lx, ly = layout.listAnchor(side)
+        local point, relative, lx, ly = layout.listAnchor(side, size)
         self.side = side
+        self.size = size
         local n = 0
         for _, c in ipairs(list) do
             local cb = self:ClassButtonOf(c.index)
@@ -246,8 +250,11 @@ export class BlessingBar
             self.shownIndices[#self.shownIndices + 1] = c.index
             local b = cb.button
             n += 1
+            b:SetSize(size, size)
+            cb.face:SetSize(size)
+            cb.timer:Restyle(size, expiring)
             b:ClearAllPoints()
-            b:SetPoint("TOPLEFT", self.frame, "TOPLEFT", layout.slot(o, n))
+            b:SetPoint("TOPLEFT", self.frame, "TOPLEFT", layout.slot(o, n, size))
             cb.list.frame:ClearAllPoints()
             cb.list.frame:SetPoint(point, b, relative, lx, ly)
             b:SetAttribute("type1", c.leftSpell and "spell" or nil)
@@ -257,11 +264,9 @@ export class BlessingBar
             b:SetAttribute("spell2", c.rightSpell)
             b:SetAttribute("unit2", c.rightUnit)
             b:Show()
-            local timer = cb.timer
             local key = keyOf(c)
-            if timer and key and c.leftUnit then
-                timer:SetGroupSpells("b", data.allIds(key))
-                timer:SetUnit(c.leftUnit)
+            if key and c.leftUnit then
+                cb.timer:SetUnit(c.leftUnit, data.allIds(key))
             end
             cb.list:Prepare(c, function(btn: Button)
                 self:wrapHover(btn)
@@ -273,23 +278,25 @@ export class BlessingBar
                 cb.list.frame:Hide()
                 cb.button:SetAttribute("type1", nil)
                 cb.button:SetAttribute("type2", nil)
-                local timer = cb.timer
-                if timer then
-                    timer:SetUnit("none")
-                end
+                cb.timer:SetUnit("none")
             end
         end
         -- Auto buff, last
         local auto = self:AutoButton()
+        auto:SetSize(size, size)
+        local af = self.autoFace
+        if af then
+            af:SetSize(size)
+        end
         auto:ClearAllPoints()
-        auto:SetPoint("TOPLEFT", self.frame, "TOPLEFT", layout.slot(o, n + 1))
+        auto:SetPoint("TOPLEFT", self.frame, "TOPLEFT", layout.slot(o, n + 1, size))
         local nx = st and st.next
         auto:SetAttribute("type", nx and "spell" or nil)
         auto:SetAttribute("spell", nx and nx.spell or nil)
         auto:SetAttribute("unit", nx and nx.target.player.unit or nil)
         auto:Show()
         self.kept = nx
-        self.frame:SetSize(layout.size(o, n + 1))
+        self.frame:SetSize(layout.size(o, n + 1, size))
         self.orientation = o
     end
 
@@ -309,11 +316,18 @@ export class BlessingBar
             local cb = self.classes[index]
             local c = byIndex[index]
             if cb and c then
-                cb.face:Draw(face.classLook(c, combat))
-                local timer = cb.timer
-                if timer then
-                    timer.container:SetAlpha(combat and 1 or 0)
+                local fc = cb.face
+                fc:Draw(face.classLook(c, combat))
+                -- the swipe: the shortest blessing's out of combat; in
+                -- combat the game's, or (refused) the one set before the
+                -- pull, running on
+                if combat then
+                    fc:SetSwipeShown(not cb.timer.swipe)
+                else
+                    fc:SetSwipe(face.swipeOf(c))
+                    fc:SetSwipeShown(true)
                 end
+                cb.timer:SetShown(combat)
                 cb.list:Draw(c, combat)
             end
         end
@@ -350,6 +364,16 @@ export class BlessingBar
 
     function Orientation(): Orientation
         return layout.orientationOf(self.m:Get("orientation"))
+    end
+
+    -- The squares' side, from the setting.
+    function Size(): number
+        return face.sizeOf(self.m:Get("iconSize"))
+    end
+
+    -- Seconds: a time below them counts as missing (amber).
+    function Expiring(): number
+        return self.m:Get("missingUnder") * 60
     end
 
     -- The side the lists open to, by where the bar sits now (its centre on
@@ -405,11 +429,15 @@ export class BlessingBar
                 return self:Wanted()
             end,
         })
-        m:WatchAll({ "orientation", "position" }, function()
+        m:WatchAll({ "orientation", "position", "iconSize" }, function()
             self:Apply()
+            -- (the preview's plain frames: at once, in combat too)
+            self:PlacePreview()
         end)
         m:Watch("missingUnder", function()
             self:Draw()
+            -- the game's times turn amber at the new minutes (out of combat)
+            self:Apply()
         end)
         self:Apply()
     end
@@ -430,6 +458,13 @@ export class BlessingBar
     -- What it shows changed: drawn again, prepared again out of combat.
     function Changed(what: string)
         if what == "theme" then
+            -- the time's font size and the swipes' shade follow the theme
+            for _, cb in pairs(self.classes) do
+                cb.face:SetSize(cb.face.size)
+            end
+            for _, fc in ipairs(self.previewFaces) do
+                fc:SetSize(fc.size)
+            end
             self:Draw()
             return
         end
@@ -455,21 +490,27 @@ export class BlessingBar
         end
         local view = CreateFrame("Frame", nil, parent)
         self.preview = view
-        local rows = previewClasses()
+        local rows = previewClasses(GetTime())
+        local size = self:Size()
         local hosts: Frame[] = {}
+        local faces: ClassFace[] = {}
         for i, c in ipairs(rows) do
             local host = CreateFrame("Frame", nil, view)
-            host:SetSize(face.SIZE, face.SIZE)
+            host:SetSize(size, size)
             hosts[i] = host
-            local fc = ClassFace.new(host)
+            local fc = ClassFace.new(host, size)
             fc:SetClass(c.class)
             fc:Draw(face.classLook(c, false))
+            fc:SetSwipe(face.swipeOf(c))
+            faces[i] = fc
         end
         local host = CreateFrame("Frame", nil, view)
-        host:SetSize(face.SIZE, face.SIZE)
+        host:SetSize(size, size)
         hosts[#hosts + 1] = host
         self.previewHosts = hosts
-        local af = AutoFace.new(host)
+        self.previewFaces = faces
+        local af = AutoFace.new(host, size)
+        self.previewAuto = af
         af:Draw(
             data.BLESSINGS.kings.greaterIcon,
             UI.ShortKey(keys.keysOf(keys.AUTO_BINDING)[1] or keys.AUTO_KEY),
@@ -483,24 +524,34 @@ export class BlessingBar
         return view
     end
 
-    -- The preview's squares in the orientation chosen (the settings' row
-    -- changes it live).
+    -- The preview's squares in the orientation and at the size chosen
+    -- (the settings' rows change them live: plain frames, in combat too).
     function PlacePreview()
         local view = self.preview
         if not view then
             return
         end
         local o = self:Orientation()
+        local size = self:Size()
         for i, host in ipairs(self.previewHosts) do
+            host:SetSize(size, size)
             host:ClearAllPoints()
-            host:SetPoint("TOPLEFT", view, "TOPLEFT", layout.slot(o, i))
+            host:SetPoint("TOPLEFT", view, "TOPLEFT", layout.slot(o, i, size))
         end
-        view:SetSize(layout.size(o, #self.previewHosts))
+        for _, fc in ipairs(self.previewFaces) do
+            fc:SetSize(size)
+        end
+        local af = self.previewAuto
+        if af then
+            af:SetSize(size)
+        end
+        view:SetSize(layout.size(o, #self.previewHosts, size))
     end
 end
 
--- The preview's classes: your Kings on a raid of 20, before the pull.
-export function previewClasses(): ClassNeed[]
+-- The preview's classes: your Kings on a raid of 20, before the pull
+-- (`now`: GetTime's clock, for the swipes; an hour's blessings).
+export function previewClasses(now: number): ClassNeed[]
     local function c(class: string, have: number, of: number, shortest: number?, soon: boolean?): ClassNeed
         local index = assert(data.classIndex(class))
         return {
@@ -511,6 +562,8 @@ export function previewClasses(): ClassNeed[]
             have = have,
             of = of,
             shortest = shortest,
+            full = shortest and 3600 or nil,
+            expires = shortest and (now + shortest) or nil,
             tone = have == of and "all" or (have == 0 and "none" or "some"),
             soon = soon == true,
             greater = true,

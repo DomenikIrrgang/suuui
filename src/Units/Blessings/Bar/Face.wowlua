@@ -5,21 +5,29 @@
 --   - a class square: the class's icon, the count "have/of" in the corner
 --     (ink-muted when everyone has it, amber when some don't, ember-text
 --     when nobody does), the border by the same state (amber too when one
---     ends within the "counts as missing" minutes), the shortest time under
---     it (amber within those minutes), "none" or "range" (ember-text)
---     there, an ember veil while nobody of the class is within your 30
+--     ends within the "counts as missing" minutes); inside it, centred, the
+--     shortest time left in large outlined digits that grow with the square
+--     (ink, amber within those minutes), or "none" or "range" (ember-text)
+--     in smaller letters there; a swipe over the art for that shortest
+--     blessing, darkening clockwise as it runs out (reversed, as the game's
+--     own buff timers: the bright part is what is left), none while nobody
+--     has it; an ember veil while nobody of the class is within your 30
 --     yards, and "N" in amber when its left click casts normal blessings
---     (no Symbol of Kings, or the Greater not learnt). In combat no count
---     and no Missing: only the timers the game draws;
+--     (no Symbol of Kings, or the Greater not learnt). In combat no count,
+--     no Missing and none of these words: the time and the swipe are the
+--     game's (Bar/Timer), or the swipe set before the pull runs on;
 --   - Auto buff: the next blessing's art, its key short ("SF") and your
 --     Symbols of Kings (amber at 0), an arcane edge while someone needs a
---     blessing; beside it "Next: <name> · <blessing>" and what the press
---     does ("Greater · 3 to bless", "Normal · …", "no Symbols: normal
---     blessings" in amber, "Everyone blessed · nothing to cast"); in combat
---     "Kept: <name> · <blessing>", "prepared before the pull".
--- The words and colours are worked out by the pure functions below; the
--- faces only put them on regions (text and colour: allowed in combat on
--- a secure button's own regions).
+--     blessing, "Auto" under it; beside it "Next: <name> · <blessing>" and
+--     what the press does ("Greater · 3 to bless", "Normal · …", "no
+--     Symbols: normal blessings" in amber, "Everyone blessed · nothing to
+--     cast"); in combat "Kept: <name> · <blessing>", "prepared before the
+--     pull".
+-- The squares' side is a setting (Button size, MIN_SIZE to MAX_SIZE); the
+-- room between them and the time's digits follow it. The words and colours
+-- are worked out by the pure functions below; the faces only put them on
+-- regions (text, colour and the swipe: allowed in combat on a secure
+-- button's own regions).
 
 import SuuUI from "/Core/API"
 import type Icon, Text from "/Core/API"
@@ -30,18 +38,53 @@ import type ClassNeed, NeedState, Next from "../Need"
 
 local UI = SuuUI.UI
 
--- a square's side, the room between squares, the line under one
-export const SIZE = 36
-export const GAP = 6
+-- a square's side: the setting's default and range (px)
+export const DEFAULT_SIZE = 44
+export const MIN_SIZE = 28
+export const MAX_SIZE = 64
+export const SIZE_STEP = 2
+-- the line under Auto buff ("Auto", micro: it doesn't grow)
 export const UNDER = 14
+
+-- over a class square's icon, in this order: its own swipe, the game's
+-- time and swipe in combat (Bar/Timer), then the count, "N" and the time
+export const LEVEL_SWIPE = 1
+export const LEVEL_ENGINE = 3
+export const LEVEL_WORDS = 6
+
+-- The setting as a side: a number within the range, on the step
+-- (anything else: the default).
+export function sizeOf(v: unknown): number
+    if type(v) ~= "number" or v ~= v then
+        return DEFAULT_SIZE
+    end
+    local n = math.min(MAX_SIZE, math.max(MIN_SIZE, v :: number))
+    return MIN_SIZE + math.floor((n - MIN_SIZE) / SIZE_STEP + 0.5) * SIZE_STEP
+end
+
+-- The room between squares: a sixth of the side (6 at 36).
+export function gapOf(size: number): number
+    return math.floor(size / 6 + 0.5)
+end
+
+-- The time's digits (px on the numeric style's design size): about a third
+-- of the side (16 at 44); "none" and "range" smaller, never under micro's.
+export function timePx(size: number): number
+    return math.floor(size * 0.36 + 0.5)
+end
+export function wordPx(size: number): number
+    return math.max(10, math.floor(size * 0.27 + 0.5))
+end
 
 -- What a class square shows.
 export type ClassLook = {
     count: string,
     countColor: string,
     border: string,
-    under: string,
-    underColor: string,
+    -- inside it, centred: the shortest time, or a word ("none", "range")
+    time: string,
+    timeColor: string,
+    word: boolean,
     -- "N": the left click casts normal blessings
     flag: boolean,
     -- nobody of the class within range: the veil
@@ -54,8 +97,9 @@ export function classLook(c: ClassNeed, combat: boolean): ClassLook
             count = "",
             countColor = "ink-muted",
             border = "gilt-hairline",
-            under = "",
-            underColor = "ink-muted",
+            time = "",
+            timeColor = "ink",
+            word = false,
             flag = false,
             far = false,
         }
@@ -63,23 +107,35 @@ export function classLook(c: ClassNeed, combat: boolean): ClassLook
     local far = c.anyNear == false
     local countColor = c.tone == "all" and "ink-muted" or (c.tone == "some" and "amber" or "ember-text")
     local border = c.tone == "none" and "ember" or ((c.tone == "some" or c.soon) and "amber" or "gilt-hairline")
-    local under, underColor = "", "ink-muted"
+    local time, timeColor, word = "", "ink", false
     if far then
-        under, underColor = "range", "ember-text"
+        time, timeColor, word = "range", "ember-text", true
     elseif c.shortest then
-        under, underColor = need.short(c.shortest), c.soon and "amber" or "ink-muted"
+        time, timeColor = need.short(c.shortest), c.soon and "amber" or "ink"
     elseif c.tone == "none" then
-        under, underColor = "none", "ember-text"
+        time, timeColor, word = "none", "ember-text", true
     end
     return {
         count = c.have .. "/" .. c.of,
         countColor = countColor,
         border = border,
-        under = under,
-        underColor = underColor,
+        time = time,
+        timeColor = timeColor,
+        word = word,
         flag = c.key ~= nil and not c.greater,
         far = far,
     }
+end
+
+-- The swipe out of combat: the shortest blessing's start and whole
+-- duration (GetTime's clock), the time written in the square; nil while
+-- nobody has it or its duration isn't known.
+export function swipeOf(c: ClassNeed): (number?, number?)
+    local full, expires = c.full, c.expires
+    if c.have <= 0 or not c.shortest or not full or not expires or full <= 0 then
+        return nil, nil
+    end
+    return expires - full, full
 end
 
 -- A player's first name ("Oren" of "Oren Ashdown").
@@ -155,18 +211,49 @@ export function setClassArt(tex: Texture, class: string)
     end
 end
 
+-- The time's font at a side, outlined so it reads on the art (the theme's
+-- size of the numeric style: set again when a theme changes it).
+export function setTimeFont(fs: FontString, size: number, word: boolean)
+    local px = word and wordPx(size) or timePx(size)
+    fs:SetFont(SuuUI.Fonts.File("numeric"), SuuUI.Fonts.Size("numeric", px), "OUTLINE")
+end
+
+-- A swipe over an icon's art: reversed (it darkens as the time runs out),
+-- no edge, no bling, no numbers of the game's (the square writes its own).
+export function makeSwipe(parent: Frame, art: Region): Cooldown
+    local cd = CreateFrame("Cooldown", nil, parent, "CooldownFrameTemplate")
+    cd:SetAllPoints(art)
+    cd:SetDrawEdge(false)
+    cd:SetDrawBling(false)
+    cd:SetReverse(true)
+    cd:SetHideCountdownNumbers(true)
+    cd:EnableMouse(false)
+    cd:SetSwipeColor(UI.RGBA("shade", 0.7))
+    return cd
+end
+
 -- A class square's regions, on `host` (a secure button, or a plain frame
--- in the preview).
+-- in the preview), `size` px.
 export class ClassFace
     readonly icon: Icon
+    readonly swipe: Cooldown
+    -- over the swipes: the count, the flag, the time
+    readonly words: Frame
     readonly count: Text
     readonly flag: Text
-    readonly under: Text
+    readonly time: Text
     readonly veil: Texture
     class: string? = nil
+    size: number
+    -- the time's font as last set: a word's or digits'
+    word: boolean = false
+    -- the swipe as last set (nil: none)
+    swipeStart: number? = nil
+    swipeDuration: number? = nil
 
-    constructor(host: Frame)
-        local icon = UI.Icon(host, SIZE)
+    constructor(host: Frame, size: number)
+        self.size = size
+        local icon = UI.Icon(host, size)
         icon:SetAllPoints(host)
         icon:EnableMouse(false)
         self.icon = icon
@@ -174,16 +261,39 @@ export class ClassFace
         self.veil:SetAllPoints(icon.art)
         UI.PaintFill(self.veil, "ember", 0.4)
         self.veil:SetAlpha(0)
-        self.count = UI.Text(icon, "micro", "ink-muted", "OVERLAY")
+        self.swipe = makeSwipe(icon, icon.art)
+        self.swipe:SetFrameLevel(icon:GetFrameLevel() + LEVEL_SWIPE)
+        local words = CreateFrame("Frame", nil, icon)
+        words:SetAllPoints(icon)
+        words:EnableMouse(false)
+        words:SetFrameLevel(icon:GetFrameLevel() + LEVEL_WORDS)
+        self.words = words
+        self.count = UI.Text(words, "micro", "ink-muted", "OVERLAY")
         self.count:SetShadowed(true)
         self.count:SetPoint("BOTTOMRIGHT", -2, 2)
-        self.flag = UI.Text(icon, "micro", "amber", "OVERLAY")
+        self.flag = UI.Text(words, "micro", "amber", "OVERLAY")
         self.flag:SetShadowed(true)
         self.flag:SetPoint("TOPLEFT", 2, -2)
         self.flag:SetValue("N")
         self.flag:SetAlpha(0)
-        self.under = UI.Text(icon, "micro", "ink-muted", "OVERLAY")
-        self.under:SetPoint("TOP", icon, "BOTTOM", 0, -2)
+        self.time = UI.Text(words, "numeric", "ink", "OVERLAY")
+        self.time:SetShadowed(true)
+        self.time:SetPoint("CENTER", icon, "CENTER", 0, 0)
+        self.time:SetJustifyH("CENTER")
+        setTimeFont(self.time, size, false)
+    end
+
+    -- Its side (the host is sized by its owner; the icon covers it): the
+    -- time's font follows. Also on a theme change (the font's size, the
+    -- swipe's shade; in combat only these: the icon hangs on a secure
+    -- button).
+    function SetSize(size: number)
+        self.size = size
+        if not InCombatLockdown() then
+            self.icon:SetSize(size, size)
+        end
+        setTimeFont(self.time, size, self.word)
+        self.swipe:SetSwipeColor(UI.RGBA("shade", 0.7))
     end
 
     function SetClass(class: string)
@@ -198,14 +308,37 @@ export class ClassFace
         self.count:SetValue(look.count)
         self.count:SetColor(look.countColor)
         self.icon:SetBorder(look.border)
-        self.under:SetValue(look.under)
-        self.under:SetColor(look.underColor)
+        if look.word ~= self.word then
+            self.word = look.word
+            setTimeFont(self.time, self.size, look.word)
+        end
+        self.time:SetValue(look.time)
+        self.time:SetColor(look.timeColor)
         self.flag:SetAlpha(look.flag and 1 or 0)
         self.veil:SetAlpha(look.far and 1 or 0)
     end
+
+    -- The swipe from `start` for `duration` seconds (GetTime's clock); nil:
+    -- none. Set again only when it changed (a Cooldown runs on by itself).
+    function SetSwipe(start: number?, duration: number?)
+        if start == self.swipeStart and duration == self.swipeDuration then
+            return
+        end
+        self.swipeStart, self.swipeDuration = start, duration
+        if start and duration then
+            self.swipe:SetCooldown(start, duration)
+        else
+            self.swipe:Clear()
+        end
+    end
+
+    -- Shown or not (alpha: its start and duration run on underneath).
+    function SetSwipeShown(on: boolean)
+        self.swipe:SetAlpha(on and 1 or 0)
+    end
 end
 
--- Auto buff's square and the words beside it, on `host`.
+-- Auto buff's square and the words beside it, on `host`, `size` px.
 export class AutoFace
     readonly icon: Icon
     readonly key: Text
@@ -214,8 +347,8 @@ export class AutoFace
     readonly line1: Text
     readonly line2: Text
 
-    constructor(host: Frame)
-        local icon = UI.Icon(host, SIZE)
+    constructor(host: Frame, size: number)
+        local icon = UI.Icon(host, size)
         icon:SetAllPoints(host)
         icon:EnableMouse(false)
         self.icon = icon
@@ -234,6 +367,11 @@ export class AutoFace
         self.line2 = UI.Text(icon, "micro", "ink-muted", "OVERLAY")
         self.line2:SetPoint("TOPLEFT", icon, "RIGHT", 8, -1)
         self.line2:SetJustifyH("LEFT")
+    end
+
+    -- Its side (the host is sized by its owner; the icon covers it).
+    function SetSize(size: number)
+        self.icon:SetSize(size, size)
     end
 
     -- art: the next blessing's; key: the key short; symbols: your count;

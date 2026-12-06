@@ -39,6 +39,17 @@
 --             samples whose answers changed kept (the last 40).
 --   group     on command: in a group, a raid, an instance group; whether
 --             you lead or assist; how the leader is found.
+--   swipe     (asked 2026-12-06, the bar's swipe in combat) whether the
+--             engine drives a Cooldown of SuuUI's from an aura's duration,
+--             as the blessing bar's class buttons have it do in combat
+--             (Bar/Timer): an engine aura container on you with your
+--             blessings, made when armed, a Cooldown hung on its first
+--             button and given to SetDurationCooldown ("taken", the error,
+--             or "missing"); in every sample of you whether that button
+--             and the Cooldown show and what GetCooldownTimes gives
+--             (running, 0, secret or an error). Bless yourself, then fight:
+--             a running swipe in combat means the bar's swipe follows the
+--             game there.
 --
 --   /suu probe blessings          arm (listen, sample) and sample now
 --   /suu probe blessings status   counts so far
@@ -48,6 +59,8 @@
 import * as DB from "/Core/DB"
 import * as events from "/Core/Events"
 import print from "/Core/Init"
+import auraContainer from "/UI/Auras"
+import type AuraButton, UnitAuras from "/UI/Auras"
 import isSecret from "wowlua:secret"
 import * as tbl from "wowlua:table"
 import * as timer from "wowlua:timer"
@@ -452,6 +465,99 @@ local function ask(path: string, ...: unknown): string
     return describe(v)
 end
 
+--------------------------------------------------------------------------------
+-- The swipe: a Cooldown the engine drives from your blessing's duration
+--------------------------------------------------------------------------------
+
+export type SwipeCheck = { auras?: UnitAuras, button?: AuraButton, cooldown?: Cooldown, taken: string }
+local swipeCheck: SwipeCheck? = nil
+
+-- Made once, when armed: an engine container on you, your blessings only;
+-- a Cooldown hung on its first button, given to the engine.
+local function makeSwipeCheck(): SwipeCheck
+    local made = swipeCheck
+    if made then
+        return made
+    end
+    local sc: SwipeCheck = { taken = "no button made" }
+    swipeCheck = sc
+    local ids = tbl.keys(BLESSING_IDS)
+    table.sort(ids)
+    sc.auras = auraContainer(UIParent, "player", {
+        size = 1,
+        anchor = "TOPLEFT",
+        groups = {
+            {
+                key = "b",
+                filter = { "HELPFUL", "PLAYER" },
+                max = 1,
+                include = ids,
+                initialize = function(button: AuraButton)
+                    pcall(button.SetSize, button, 1, 1)
+                    pcall(button.SetMouseClickEnabled, button, false)
+                    pcall(button.SetMouseMotionEnabled, button, false)
+                    if sc.button then
+                        return
+                    end
+                    local cd = CreateFrame("Cooldown", nil, button, "CooldownFrameTemplate")
+                    cd:SetSize(16, 16)
+                    cd:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 0, 0)
+                    sc.button, sc.cooldown = button, cd
+                    local set = button.SetDurationCooldown
+                    if not set then
+                        sc.taken = "missing"
+                        return
+                    end
+                    local ok, e = pcall(set, button, cd)
+                    sc.taken = ok and "taken" or errText(e)
+                end,
+            },
+        },
+    })
+    local auras = sc.auras
+    if auras then
+        auras.container:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 0, 0)
+        auras.container:SetAlpha(0)
+    else
+        sc.taken = "no aura container"
+    end
+    return sc
+end
+
+-- A value's kind, never its number (they change every sample).
+local function kindOfValue(v: unknown): string
+    if isSecret(v) then
+        return "secret"
+    end
+    if type(v) == "number" then
+        return (v :: number) > 0 and "readable, running" or "readable: 0"
+    end
+    return describe(v)
+end
+
+local function readSwipe(a: Answers)
+    local sc = swipeCheck
+    if not sc then
+        return
+    end
+    a.swipe = sc.taken
+    local b, cd = sc.button, sc.cooldown
+    if not (b and cd) then
+        return
+    end
+    local ok, shown = pcall(b.IsShown, b)
+    a.swipeButtonShown = ok and describe(shown) or errText(shown)
+    ok, shown = pcall(cd.IsShown, cd)
+    a.swipeShown = ok and describe(shown) or errText(shown)
+    local okT, start, duration = pcall(cd.GetCooldownTimes, cd)
+    if okT then
+        a.swipeStart = kindOfValue(start)
+        a.swipeDuration = kindOfValue(duration)
+    else
+        a.swipeStart = errText(start)
+    end
+end
+
 local function sampleUnit(u: string): UnitSample
     local a: Answers = {}
     readAuras(a, u, "HELPFUL", "helpful")
@@ -460,6 +566,9 @@ local function sampleUnit(u: string): UnitSample
     a.inRange = ask("UnitInRange", u)
     a.class = ask("UnitClassBase", u)
     a.role = ask("UnitGroupRolesAssigned", u)
+    if u == "player" then
+        readSwipe(a)
+    end
     return { kind = kindOf(u), answers = a }
 end
 
@@ -571,6 +680,7 @@ local function arm()
         return
     end
     armed = true
+    makeSwipeCheck()
     events.onGame("CHAT_MSG_ADDON", function(_, prefix, text, channel, sender)
         hear(prefix, text, channel, sender)
     end, OWNER)

@@ -1,8 +1,9 @@
 -- Diagnostics/BlessingsProbe: "/suu probe blessings" records whether the
 -- blessing-assignment prefix "PLPWR" is registered (and registers it), the
 -- PLPWR messages heard (verb, channel, the sender's shape only), Symbols of
--- Kings in the bags, the blessing and aura spells known, and what the
--- group's auras and range read like in and out of combat.
+-- Kings in the bags, the blessing and aura spells known, what the group's
+-- auras and range read like in and out of combat, and whether the engine
+-- drives a Cooldown from your blessing's duration (the swipe check).
 
 import test, expect, afterEach from "wowlua:test"
 import * as mock from "wowlua:mock"
@@ -110,6 +111,24 @@ local function fight()
     mock.advanceTime(1.5)
     expect(last().trigger).toBe("1s after the fight")
     expect(store().summary["you · in combat"]).never.toBeNil()
+end
+
+@test("the swipe: a Cooldown given to the engine for your blessing; its state sampled out of combat and in")
+local function swipe()
+    mock.player:applyAura({ spellId = 25898, name = "Greater Blessing of Kings", duration = 3600, sourceUnit = "player", isHelpful = true })
+    probe.command("")
+    mock.advanceFrames(2)
+    probe.sample("again", true)
+    local you = assert(last().units.player)
+    expect(you.answers.swipe).toBe("taken")
+    expect(you.answers.swipeStart).never.toBeNil()
+    expect(you.answers.swipeShown).never.toBeNil()
+    mock.player:enterCombat()
+    local inFight = assert(last().units.player)
+    expect(inFight.answers.swipe).toBe("taken")
+    expect(inFight.answers.swipeStart).never.toBeNil()
+    mock.player:leaveCombat()
+    mock.player:removeAura(25898)
 end
 
 @test("status, off and reset")

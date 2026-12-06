@@ -1,0 +1,169 @@
+-- Units/Blessings/Bar/Timer.wowlua
+-- A class button's time and swipe in combat, where the game hides auras
+-- from addons: an engine aura container on the player the button was
+-- prepared with, your blessing's spells only, at most one. Its button
+-- draws nothing and takes no mouse (1px: the class button under it keeps
+-- its clicks and its hover); what hangs on it covers the class square by
+-- anchors alone, as the frames' debuff-type badges do (UI/UnitFrame): the
+-- time left centred in the square, in the face's digits (Face.timePx,
+-- amber within the "counts as missing" minutes), and a swipe over the art
+-- (reversed, as the face's own) that the engine sets from the aura's
+-- duration (SetDurationCooldown). The engine shows them while the aura
+-- is up, in combat too; the bar shows the container only in combat (its
+-- own time and swipe out of it).
+--
+-- `swipe`: whether the engine took the swipe. If the client refuses it,
+-- the face's swipe, set before the pull, runs on through the fight (a
+-- Cooldown animates by itself); `/suu probe blessings` records what the
+-- client does with it (the swipe check).
+--
+-- Made and changed out of combat only (its size, its minutes): the
+-- engine's regions refuse changes once their aura is secret.
+
+import SuuUI from "/Core/API"
+import type UnitAuras, AuraButton from "/Core/API"
+import * as face from "./Face"
+
+local UI = SuuUI.UI
+
+-- What hangs on one engine button.
+export type Hung = { button: AuraButton, text: FontString, cooldown: Cooldown, swipe: boolean }
+
+export class ClassTimer
+    readonly auras: UnitAuras?
+    -- the class square's icon: what the time and the swipe cover
+    readonly over: Frame
+    readonly art: Region
+    hung: Hung[] = {}
+    -- the engine took a swipe (on any of its buttons so far)
+    swipe: boolean = false
+    size: number
+    -- seconds: the time turns amber below
+    expiring: number
+    -- a font string the duration bindings are made on (the engine copies
+    -- them onto its own)
+    private scratch: FontString
+
+    constructor(host: Frame, over: Frame, art: Region, size: number, expiring: number)
+        self.over = over
+        self.art = art
+        self.size = size
+        self.expiring = expiring
+        self.scratch = over:CreateFontString(nil, "OVERLAY")
+        self.scratch:Hide()
+        local auras = UI.AuraContainer(host, "none", {
+            size = 1,
+            anchor = "TOPLEFT",
+            groups = {
+                {
+                    key = "b",
+                    filter = { "HELPFUL", "PLAYER" },
+                    max = 1,
+                    include = { 0 },
+                    initialize = function(button: AuraButton)
+                        self:Hang(button)
+                    end,
+                },
+            },
+        })
+        self.auras = auras
+        if auras then
+            auras.container:SetPoint("TOPLEFT", host, "TOPLEFT", 0, 0)
+            auras.container:SetAlpha(0)
+        end
+    end
+
+    -- The time's text on an engine button: the face's format through a
+    -- duration binding, amber below `expiring` seconds; the engine's own
+    -- format when it refuses the binding.
+    private function register(h: Hung)
+        local b = h.button
+        local binding = UI.DurationTextBinding(self.scratch, self.expiring)
+        if binding and pcall(b.SetDurationText, b, h.text, { binding = binding }) then
+            return
+        end
+        pcall(b.SetDurationText, b, h.text, {})
+    end
+
+    -- The engine made a button (ten up front, most never shown): no size,
+    -- no mouse; the swipe and the time over the square when it first
+    -- shows.
+    function Hang(button: AuraButton)
+        pcall(button.SetSize, button, 1, 1)
+        pcall(button.SetMouseClickEnabled, button, false)
+        pcall(button.SetMouseMotionEnabled, button, false)
+        if button:IsShown() then
+            self:hangOn(button)
+            return
+        end
+        local hung = false
+        button:HookScript("OnShow", function()
+            if not hung then
+                hung = true
+                self:hangOn(button)
+            end
+        end)
+    end
+
+    private function hangOn(button: AuraButton)
+        local level = self.over:GetFrameLevel()
+        local cd = face.makeSwipe(button, self.art)
+        cd:SetFrameLevel(level + face.LEVEL_ENGINE)
+        local holder = CreateFrame("Frame", nil, button)
+        holder:SetAllPoints(self.over)
+        holder:EnableMouse(false)
+        holder:SetFrameLevel(level + face.LEVEL_ENGINE + 1)
+        local text = holder:CreateFontString(nil, "OVERLAY")
+        face.setTimeFont(text, self.size, false)
+        text:SetShadowColor(0, 0, 0, 0.9)
+        text:SetShadowOffset(0, -1)
+        text:SetPoint("CENTER", self.over, "CENTER", 0, 0)
+        local h: Hung = { button = button, text = text, cooldown = cd, swipe = false }
+        self.hung[#self.hung + 1] = h
+        self:register(h)
+        local set = button.SetDurationCooldown
+        if set and pcall(set, button, cd) then
+            h.swipe = true
+            self.swipe = true
+        else
+            cd:Hide()
+        end
+    end
+
+    -- Its side and minutes, out of combat (the bar's Prepare): the time's
+    -- font, and its amber from the minutes.
+    function Restyle(size: number, expiring: number)
+        if size ~= self.size then
+            self.size = size
+            for _, h in ipairs(self.hung) do
+                pcall(face.setTimeFont, h.text, size, false)
+            end
+        end
+        if expiring ~= self.expiring then
+            self.expiring = expiring
+            for _, h in ipairs(self.hung) do
+                self:register(h)
+            end
+        end
+    end
+
+    -- Whose blessing it follows: `ids` on `unit` ("none": nobody).
+    function SetUnit(unit: string, ids: number[]?)
+        local auras = self.auras
+        if not auras then
+            return
+        end
+        if ids then
+            auras:SetGroupSpells("b", ids)
+        end
+        auras:SetUnit(unit)
+    end
+
+    -- Shown in combat, out of sight otherwise (the face's own then).
+    function SetShown(on: boolean)
+        local auras = self.auras
+        if auras then
+            auras.container:SetAlpha(on and 1 or 0)
+        end
+    end
+end

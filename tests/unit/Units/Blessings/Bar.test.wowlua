@@ -1,12 +1,14 @@
 -- Units/Blessings/Bar: the blessing bar (option B). As a paladin giving
 -- Kings to a party: a class button per class with its count, tone and
--- time; the secure attributes (the Greater on the prepared player, the
+-- time inside it, and the swipe of the shortest blessing; the secure attributes (the Greater on the prepared player, the
 -- normal one on the right click; normal blessings without a Symbol of
 -- Kings, "N"); each class's list of secure buttons; Auto buff's spell and
 -- unit, "Next:" beside it, and its key onto the button; in combat the
 -- attributes kept, counts gone, "Kept:"; always shown for a paladin, quiet
 -- hides it; a row or a column, the lists opening to the side that fits;
--- its edit mode mover; the settings' preview.
+-- its edit mode mover; the settings' preview; the Button size setting
+-- (the squares, their places, the bar's frame and the preview, live;
+-- waiting for the end of a fight).
 
 import test, expect, afterEach, beforeEach from "wowlua:test"
 import * as mock from "wowlua:mock"
@@ -84,6 +86,7 @@ local function cleanup()
     M.sync.incoming, M.sync.outbox, M.sync.echoes = {}, {}, {}
     M.store = Store.new()
     settings.reset("blessings", "orientation")
+    settings.reset("blessings", "iconSize")
     settings.reset("blessings", "position")
     mock.setPlayer({ class = "WARRIOR" })
     M:ReadRoster()
@@ -106,13 +109,13 @@ local function classButtons()
     expect(p.button:GetAttribute("spell2")).toBe("Blessing of Kings")
     expect(p.button:GetAttribute("unit2")).toBe("party1")
     expect(mock.textOf(p.face.count)).toBe("0/1")
-    expect(mock.textOf(p.face.under)).toBe("none")
-    -- the priest blessed: 1/1, the time under the button
+    expect(mock.textOf(p.face.time)).toBe("none")
+    -- the priest blessed: 1/1, the time inside the button
     priest:applyAura({ spellId = GREATER_KINGS, name = "Greater Blessing of Kings", duration = 3600, sourceUnit = "player", isHelpful = true })
     M:ReadNeed()
     mock.advanceFrames(2)
     expect(mock.textOf(p.face.count)).toBe("1/1")
-    expect((mock.textOf(p.face.under) or ""):match("^%d+m$")).never.toBeNil()
+    expect((mock.textOf(p.face.time) or ""):match("^%d+m$")).never.toBeNil()
     expect(p.face.flag:GetAlpha()).toBe(0)
 end
 
@@ -242,13 +245,14 @@ local function horizontal()
     local first, second = assert(b.classes[b.shownIndices[1]]).button, assert(b.classes[b.shownIndices[2]]).button
     local _, _, _, x1, y1 = first:GetPoint(1)
     local _, _, _, x2, y2 = second:GetPoint(1)
-    expect(x2 - x1).toBe(face.SIZE + face.GAP)
+    expect(x2 - x1).toBe(44 + face.gapOf(44))
     expect(y2).toBe(y1)
-    local w, h = layout.size("horizontal", 4)
+    expect(first:GetWidth()).toBe(44)
+    local w, h = layout.size("horizontal", 4, 44)
     expect(b.frame:GetWidth()).toBe(w)
     expect(b.frame:GetHeight()).toBe(h)
     local _, _, _, ax = assert(b.auto):GetPoint(1)
-    expect(ax).toBe(3 * (face.SIZE + face.GAP))
+    expect(ax).toBe(3 * (44 + face.gapOf(44)))
     -- the default place, the left edge's middle (just above it): up
     expect(b.side).toBe("down")
     settings.set("blessings", "position", { point = "BOTTOM", x = 0, y = 120 })
@@ -260,7 +264,7 @@ local function horizontal()
     expect(relPoint).toBe("TOPLEFT")
 end
 
-@test("vertical: the squares in a column, each time under its square; the lists open right from the left half, left from the right")
+@test("vertical: the squares in a column, each time inside its square; the lists open right from the left half, left from the right")
 local function vertical()
     party(true)
     local b = bar()
@@ -270,8 +274,8 @@ local function vertical()
     local _, _, _, x1, y1 = first:GetPoint(1)
     local _, _, _, x2, y2 = second:GetPoint(1)
     expect(x2).toBe(x1)
-    expect(y1 - y2).toBe(face.SIZE + face.UNDER + face.GAP)
-    local w, h = layout.size("vertical", 4)
+    expect(y1 - y2).toBe(44 + face.gapOf(44))
+    local w, h = layout.size("vertical", 4, 44)
     expect(b.frame:GetWidth()).toBe(w)
     expect(b.frame:GetHeight()).toBe(h)
     expect(b.side).toBe("right")
@@ -322,6 +326,156 @@ local function preview()
     local parent = CreateFrame("Frame", nil, UIParent)
     local view = bar():PreviewView(parent)
     expect(view:GetParent()).toBe(parent)
-    expect(view:GetWidth() > 9 * 36).toBe(true)
+    expect(view:GetWidth() > 9 * 44).toBe(true)
     expect(bar():PreviewView(parent)).toBe(view)
+    -- the swipes and times of the made-up raid
+    local first = assert(bar().previewFaces[1])
+    expect(first.swipeDuration).toBe(3600)
+    expect(mock.textOf(first.time)).toBe("48m")
+    -- the size follows the setting, live
+    settings.set("blessings", "iconSize", 30)
+    local host = assert(bar().previewHosts[2])
+    expect(host:GetWidth()).toBe(30)
+    local _, _, _, x = host:GetPoint(1)
+    expect(x).toBe(30 + face.gapOf(30))
+    expect(view:GetWidth()).toBe((layout.size("horizontal", 10, 30)))
+end
+
+@test("Button size: the squares, their places and the bar's size follow it, in a row and a column")
+local function sized()
+    party(true)
+    local b = bar()
+    local function check(o: layout.Orientation, px: number)
+        local first, second = assert(b.classes[b.shownIndices[1]]).button, assert(b.classes[b.shownIndices[2]]).button
+        expect(first:GetWidth()).toBe(px)
+        expect(first:GetHeight()).toBe(px)
+        expect(assert(b.auto):GetWidth()).toBe(px)
+        local _, _, _, x1, y1 = first:GetPoint(1)
+        local _, _, _, x2, y2 = second:GetPoint(1)
+        if o == "vertical" then
+            expect(x2).toBe(x1)
+            expect(y1 - y2).toBe(px + face.gapOf(px))
+        else
+            expect(y2).toBe(y1)
+            expect(x2 - x1).toBe(px + face.gapOf(px))
+        end
+        local w, h = layout.size(o, 4, px)
+        expect(b.frame:GetWidth()).toBe(w)
+        expect(b.frame:GetHeight()).toBe(h)
+        -- the time's digits grow with the square
+        local _, fontPx = assert(b.classes[b.shownIndices[1]]).face.time:GetFont()
+        expect(fontPx).toBeCloseTo(face.wordPx(px))
+    end
+    check("horizontal", 44)
+    settings.set("blessings", "iconSize", 60)
+    expect(b.size).toBe(60)
+    check("horizontal", 60)
+    settings.set("blessings", "orientation", "vertical")
+    check("vertical", 60)
+    settings.set("blessings", "iconSize", 28)
+    check("vertical", 28)
+    -- the list beside a column keeps the room between squares
+    local list = assert(b.classes[b.shownIndices[1]]).list.frame
+    local _, _, _, lx = list:GetPoint(1)
+    expect(lx).toBe(face.gapOf(28))
+    -- kept per screen size, as the orientation
+    expect(settings.isLayout("blessings", "iconSize")).toBe(true)
+end
+
+@test("Button size changed in a fight: applied when it ends")
+local function sizedInCombat()
+    party(true)
+    local b = bar()
+    local first = assert(b.classes[b.shownIndices[1]]).button
+    mock.player:enterCombat()
+    mock.advanceFrames(2)
+    settings.set("blessings", "iconSize", 56)
+    mock.advanceFrames(2)
+    expect(first:GetWidth()).toBe(44)
+    mock.player:leaveCombat()
+    mock.advanceFrames(3)
+    expect(first:GetWidth()).toBe(56)
+    expect(b.size).toBe(56)
+end
+
+@test("the swipe: the shortest blessing's, set from its start and duration; none while nobody has it")
+local function swipe()
+    local priest, mage = party(true)
+    local b = bar()
+    local p = assert(b.classes[3])
+    -- nobody of the class has it: no swipe, "none" inside
+    expect(p.face.swipeStart).toBeNil()
+    expect(p.face.swipeDuration).toBeNil()
+    expect(mock.textOf(p.face.time)).toBe("none")
+    priest:applyAura({ spellId = GREATER_KINGS, name = "Greater Blessing of Kings", duration = 3600, sourceUnit = "player", isHelpful = true })
+    mage:applyAura({ spellId = GREATER_KINGS, name = "Greater Blessing of Kings", duration = 1800, sourceUnit = "player", isHelpful = true })
+    M:ReadNeed()
+    mock.advanceFrames(2)
+    local now = GetTime()
+    expect(p.face.swipeDuration).toBe(3600)
+    expect(math.abs(assert(p.face.swipeStart) - now) < 1).toBe(true)
+    expect(p.face.swipe:GetAlpha()).toBe(1)
+    local m = assert(b.classes[7])
+    expect(m.face.swipeDuration).toBe(1800)
+end
+
+@test("in combat: the game's time and swipe over the square, or the swipe set before the pull runs on; nothing errors")
+local function swipeInCombat()
+    local priest = party(true)
+    priest:applyAura({ spellId = GREATER_KINGS, name = "Greater Blessing of Kings", duration = 3600, sourceUnit = "player", isHelpful = true })
+    M:ReadNeed()
+    mock.advanceFrames(2)
+    local b = bar()
+    local p = assert(b.classes[3])
+    local start, duration = p.face.swipeStart, p.face.swipeDuration
+    expect(duration).toBe(3600)
+    local container = assert(p.timer.auras).container
+    expect(container:GetAlpha()).toBe(0)
+    mock.player:enterCombat()
+    mock.advanceFrames(2)
+    -- the game's timer shows; the face's own words go
+    expect(container:GetAlpha()).toBe(1)
+    expect(mock.textOf(p.face.time)).toBe("")
+    -- the face's swipe kept as set before the pull (shown unless the game took it)
+    expect(p.face.swipeStart).toBe(start)
+    expect(p.face.swipeDuration).toBe(duration)
+    expect(p.face.swipe:GetAlpha()).toBe(p.timer.swipe and 0 or 1)
+    -- what hangs on the engine's button (forbidden to addon code once the
+    -- engine has it): the time centred on the square, the swipe taken
+    expect(#p.timer.hung > 0).toBe(true)
+    expect(p.timer.swipe).toBe(true)
+    for _, h in ipairs(p.timer.hung) do
+        local point, rel = h.text:GetPoint(1)
+        expect(point).toBe("CENTER")
+        expect(rel).toBe(p.face.icon)
+    end
+    -- its list still opens over the square
+    mock.hover(p.button)
+    expect(p.list.frame:IsShown()).toBe(true)
+    mock.player:leaveCombat()
+    mock.advanceFrames(3)
+    expect(container:GetAlpha()).toBe(0)
+    expect(p.face.swipe:GetAlpha()).toBe(1)
+end
+
+@test("in combat, where the client refuses the game's swipe: the one set before the pull runs on, unchanged")
+local function frozenSwipe()
+    local priest = party(true)
+    priest:applyAura({ spellId = GREATER_KINGS, name = "Greater Blessing of Kings", duration = 3600, sourceUnit = "player", isHelpful = true })
+    M:ReadNeed()
+    mock.advanceFrames(2)
+    local p = assert(bar().classes[3])
+    p.timer.swipe = false
+    local start = p.face.swipeStart
+    mock.player:enterCombat()
+    mock.advanceFrames(2)
+    expect(p.face.swipe:GetAlpha()).toBe(1)
+    expect(p.face.swipeStart).toBe(start)
+    local _, dms = p.face.swipe:GetCooldownTimes()
+    expect(dms).toBe(3600 * 1000)
+    -- what the fight brings changes nothing of it
+    M:ReadNeed()
+    mock.advanceFrames(2)
+    expect(p.face.swipeStart).toBe(start)
+    p.timer.swipe = true
 end

@@ -1,7 +1,8 @@
 -- Units/Blessings/Need: who needs your blessings, per class and for Auto
 -- buff, from a reader of the test's own (the auras on each unit, the
 -- range, the clock, what you know): counts, tones, the shortest time and
--- "counts as missing"; the class button's spells and units (the Greater
+-- "counts as missing", with the shortest one's whole duration and end
+-- (the bar's swipe); the class button's spells and units (the Greater
 -- on whoever needs it within range, normal without a Symbol); exceptions
 -- as normal blessings; out of range skipped; secret values not known.
 
@@ -18,7 +19,7 @@ local function noErrors()
     expectNoErrors()
 end
 
-type Aura = { spellId: unknown, expirationTime: unknown }
+type Aura = { spellId: unknown, expirationTime: unknown, duration?: unknown }
 
 local function rig(auras: { [string]: Aura[] }, far: { [string]: boolean }, knowsGreater: boolean): Reader
     return {
@@ -160,4 +161,28 @@ local function nothingAndTimes()
     expect(need.short(220)).toBe("3:40")
     expect(need.short(12.4)).toBe("12s")
     expect(need.short(nil)).toBe("")
+end
+
+@test("the shortest one's whole duration and end, for the swipe; a secret or missing duration not known")
+local function swipeTimes()
+    local s = kingsStore()
+    local auras: { [string]: Aura[] } = {
+        party1 = { { spellId = 25898, expirationTime = 1000 + 2880, duration = 3600 } },
+        party2 = { { spellId = 25898, expirationTime = 1000 + 600, duration = 1800 } },
+        party3 = { { spellId = 25898, expirationTime = 1000 + 900, duration = mock.secret(3600) } },
+        player = { { spellId = 25898, expirationTime = 1000 + 3000 } },
+    }
+    local st = need.compute(s, "Aldric", PLAYERS, 5, 12, rig(auras, {}, true))
+    local priests = st.classes[1]
+    expect(priests.shortest).toBe(600)
+    expect(priests.full).toBe(1800)
+    expect(priests.expires).toBe(1600)
+    expect(st.classes[2].full).toBeNil()
+    expect(st.classes[2].expires).toBe(4000)
+    expect(st.classes[3].full).toBeNil()
+    expect(st.classes[3].shortest).toBe(900)
+    -- nobody has it: none
+    st = need.compute(s, "Aldric", PLAYERS, 5, 12, rig({}, {}, true))
+    expect(st.classes[1].full).toBeNil()
+    expect(st.classes[1].expires).toBeNil()
 end

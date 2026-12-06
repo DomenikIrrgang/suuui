@@ -1,7 +1,8 @@
 -- Units/Blessings/Settings: Settings › Frames › Blessing assignments: its
 -- groups and rows as the design has them, the key rows bound to the game's
--- bindings (reset to the suggested key), and the preview: the bar at real
--- size and three raid frames, Oren's with the marker in the settings' look.
+-- bindings (reset to the suggested key), Button size's slider, and the
+-- preview: the bar at real size (its Button size) and three raid frames,
+-- Oren's with the marker in the settings' look.
 
 import test, expect, afterEach from "wowlua:test"
 import * as mock from "wowlua:mock"
@@ -16,6 +17,7 @@ import expectNoErrors, newParent from "../../../helpers"
 local function cleanup()
     keys.bind(keys.WINDOW_BINDING, nil)
     settings.reset("blessings", "markerLook")
+    settings.reset("blessings", "iconSize")
     expectNoErrors()
 end
 
@@ -42,6 +44,7 @@ local function rows()
         "Micro menu button",
         "Free assignment",
         "Orientation",
+        "Button size",
         "Counts as missing under",
         "Auto buff key",
         "Show markers",
@@ -61,7 +64,7 @@ local function rows()
     expect(assert(keyRow.isDefault)()).toBe(true)
     -- Auto buff's: reset to Shift-F only while it is free (the game's
     -- default bindings give it to an action bar's button)
-    local autoRow = groups[2].rows[3]
+    local autoRow = groups[2].rows[4]
     local default = GetBindingAction("SHIFT-F")
     expect(default ~= "").toBe(true)
     assert(autoRow.reset)()
@@ -76,6 +79,20 @@ local function rows()
     SetBinding("SHIFT-F", default)
 end
 
+@test("Button size: a slider of 28-64px in steps of 2, 44 by default, waiting for the end of a fight")
+local function sizeRow()
+    local s = settingsPart.section(M)
+    local row = assert(s.groups)[2].rows[2]
+    expect(row.key).toBe("iconSize")
+    expect(row.control).toBe("slider")
+    expect(row.min).toBe(28)
+    expect(row.max).toBe(64)
+    expect(row.step).toBe(2)
+    expect(row.unit).toBe("px")
+    expect(row.combat).toBe(true)
+    expect(M:Get("iconSize")).toBe(44)
+end
+
 @test("the preview: the bar at real size and three frames; a row or a column; Oren's marker follows the look")
 local function preview()
     local view = settingsPart.preview(M, newParent())
@@ -83,13 +100,19 @@ local function preview()
     expect(view:IsShown()).toBe(true)
     local bar = assert(M.bar)
     local pv = assert(bar.preview)
-    local w, h = layout.size("horizontal", 10)
+    local w, h = layout.size("horizontal", 10, 44)
     expect(pv:GetWidth()).toBe(w)
     expect(pv:GetHeight()).toBe(h)
     settings.set("blessings", "orientation", "vertical")
-    w, h = layout.size("vertical", 10)
+    w, h = layout.size("vertical", 10, 44)
     expect(pv:GetWidth()).toBe(w)
     expect(pv:GetHeight()).toBe(h)
+    -- Button size: the preview's squares at the new size, live
+    settings.set("blessings", "iconSize", 52)
+    w, h = layout.size("vertical", 10, 52)
+    expect(pv:GetWidth()).toBe(w)
+    expect(pv:GetHeight()).toBe(h)
+    expect(assert(bar.previewHosts[1]):GetWidth()).toBe(52)
     -- the frames beside the column
     local point = assert(bar.previewHosts[1]):GetPoint(1)
     expect(point).toBe("TOPLEFT")

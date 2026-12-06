@@ -31,6 +31,10 @@ export type Target = {
     has: boolean?,
     -- seconds left (nil: not known)
     left: number?,
+    -- the blessing's whole duration in seconds, and when it ends (the
+    -- game's clock), for the bar's swipe (nil: not known)
+    duration?: number,
+    expires?: number,
     -- counts as missing (not on them, or ending soon)
     needs: boolean,
     -- within your casting range (nil: not known)
@@ -46,6 +50,10 @@ export type ClassNeed = {
     have: number,
     of: number,
     shortest: number?,
+    -- the shortest one's whole duration and when it ends (GetTime's
+    -- clock): the swipe on the class button (nil: not known)
+    full?: number,
+    expires?: number,
     tone: "all" | "some" | "none",
     soon: boolean,
     -- the left click's spell and unit, the right click's
@@ -68,11 +76,14 @@ export type NeedState = {
     symbols: number,
 }
 
--- What reaches the game, for tests: a unit's helpful auras of yours
--- (spell ID and expiration, each maybe secret), its range for a spell,
--- now, whether you know a spell.
+-- One of your auras as the reader gives it: spell ID, expiration and
+-- duration, each maybe secret.
+export type ReadAura = { spellId: unknown, expirationTime: unknown, duration?: unknown }
+
+-- What reaches the game, for tests: a unit's helpful auras of yours, its
+-- range for a spell, now, whether you know a spell.
 export type Reader = {
-    auras: (unit: string) -> { spellId: unknown, expirationTime: unknown }[]?,
+    auras: (unit: string) -> ReadAura[]?,
     inRange: (spell: string, unit: string) -> unknown,
     now: () -> number,
     knows: (key: BlessingKey, greater: boolean) -> boolean,
@@ -81,8 +92,8 @@ export type Reader = {
 -- The game's own.
 export function gameReader(knows: (key: BlessingKey, greater: boolean) -> boolean): Reader
     return {
-        auras = function(unit: string): { spellId: unknown, expirationTime: unknown }[]?
-            local out: { spellId: unknown, expirationTime: unknown }[] = {}
+        auras = function(unit: string): ReadAura[]?
+            local out: ReadAura[] = {}
             for i = 1, 40 do
                 local ok, a = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, "HELPFUL|PLAYER")
                 if not ok or secret.isSecret(a) then
@@ -91,7 +102,7 @@ export function gameReader(knows: (key: BlessingKey, greater: boolean) -> boolea
                 if not a then
                     break
                 end
-                out[#out + 1] = { spellId = a.spellId, expirationTime = a.expirationTime }
+                out[#out + 1] = { spellId = a.spellId, expirationTime = a.expirationTime, duration = a.duration }
             end
             return out
         end,
@@ -108,11 +119,12 @@ export function gameReader(knows: (key: BlessingKey, greater: boolean) -> boolea
     }
 end
 
--- Your blessing `key` on a unit: on it, and seconds left.
-local function find(reader: Reader, unit: string, key: BlessingKey): (boolean?, number?)
+-- Your blessing `key` on a unit: on it, seconds left, its whole duration
+-- and when it ends.
+local function find(reader: Reader, unit: string, key: BlessingKey): (boolean?, number?, number?, number?)
     local list = reader.auras(unit)
     if not list then
-        return nil, nil
+        return nil, nil, nil, nil
     end
     local set = data.spellSet(key)
     for _, a in ipairs(list) do
@@ -120,12 +132,13 @@ local function find(reader: Reader, unit: string, key: BlessingKey): (boolean?, 
         if id and set[id] then
             local exp = secret.asNumber(a.expirationTime)
             if exp and exp > 0 then
-                return true, math.max(0, exp - reader.now())
+                local d = secret.asNumber(a.duration)
+                return true, math.max(0, exp - reader.now()), (d and d > 0) and d or nil, exp
             end
-            return true, nil
+            return true, nil, nil, nil
         end
     end
-    return false, nil
+    return false, nil, nil, nil
 end
 
 local function near(reader: Reader, spell: string, unit: string): boolean?
@@ -156,13 +169,15 @@ export function compute(store: Store, me: string, players: Player[], missingUnde
         local key, exception = store:GivesTo(me, pl.name, pl.class)
         local index = data.classIndex(pl.class)
         if key and index then
-            local has, left = find(reader, pl.unit, key)
+            local has, left, duration, expires = find(reader, pl.unit, key)
             local t: Target = {
                 player = pl,
                 key = key,
                 exception = exception,
                 has = has,
                 left = left,
+                duration = duration,
+                expires = expires,
                 needs = has == false or (has == true and left ~= nil and left < soonSeconds),
                 near = near(reader, data.BLESSINGS[key].spell, pl.unit),
             }
@@ -195,6 +210,8 @@ export function compute(store: Store, me: string, players: Player[], missingUnde
             end
             if left and (not c.shortest or left < (c.shortest :: number)) then
                 c.shortest = left
+                c.full = duration
+                c.expires = expires
             end
             if t.near == true then
                 c.anyNear = true

@@ -1,6 +1,8 @@
 -- Units/Blessings/Bar/Face: what the bar's squares show: a class's count,
 -- border and words by its state (and nothing but timers in combat), the
--- "N" flag, the range veil; Auto buff's art and the words beside it.
+-- time centred inside the square in digits that grow with it, the swipe
+-- of the shortest blessing, the "N" flag, the range veil; the size
+-- setting read; Auto buff's art and the words beside it.
 
 import test, expect, afterEach from "wowlua:test"
 import * as mock from "wowlua:mock"
@@ -27,6 +29,8 @@ end
 
 local function classNeed(have: number, of: number, shortest: number?, soon: boolean, near: boolean?, greater: boolean): ClassNeed
     return {
+        full = shortest and 3600 or nil,
+        expires = shortest and (1000 + shortest) or nil,
         class = "PRIEST",
         index = 3,
         key = "kings",
@@ -51,24 +55,29 @@ local function classLooks()
     expect(all.count).toBe("2/2")
     expect(all.countColor).toBe("ink-muted")
     expect(all.border).toBe("gilt-hairline")
-    expect(all.under).toBe("48m")
+    expect(all.time).toBe("48m")
+    expect(all.timeColor).toBe("ink")
+    expect(all.word).toBe(false)
     expect(all.flag).toBe(false)
     local some = face.classLook(classNeed(1, 2, 220, true, true, true), false)
     expect(some.countColor).toBe("amber")
     expect(some.border).toBe("amber")
-    expect(some.under).toBe("3:40")
-    expect(some.underColor).toBe("amber")
+    expect(some.time).toBe("3:40")
+    expect(some.timeColor).toBe("amber")
     local none = face.classLook(classNeed(0, 2, nil, false, true, false), false)
     expect(none.countColor).toBe("ember-text")
     expect(none.border).toBe("ember")
-    expect(none.under).toBe("none")
+    expect(none.time).toBe("none")
+    expect(none.timeColor).toBe("ember-text")
+    expect(none.word).toBe(true)
     expect(none.flag).toBe(true)
     local far = face.classLook(classNeed(0, 2, nil, false, false, true), false)
-    expect(far.under).toBe("range")
+    expect(far.time).toBe("range")
+    expect(far.word).toBe(true)
     expect(far.far).toBe(true)
     local combat = face.classLook(classNeed(0, 2, nil, false, false, false), true)
     expect(combat.count).toBe("")
-    expect(combat.under).toBe("")
+    expect(combat.time).toBe("")
     expect(combat.flag).toBe(false)
     expect(combat.far).toBe(false)
 end
@@ -110,19 +119,102 @@ end
 local function faces()
     local host = CreateFrame("Frame", nil, UIParent)
     host:SetSize(36, 36)
-    local f = face.ClassFace.new(host)
+    local f = face.ClassFace.new(host, 36)
     f:SetClass("MAGE")
     f:Draw(face.classLook(classNeed(0, 2, nil, false, false, false), false))
     expect(mock.textOf(f.count)).toBe("0/2")
-    expect(mock.textOf(f.under)).toBe("range")
+    expect(mock.textOf(f.time)).toBe("range")
     expect(f.flag:GetAlpha()).toBe(1)
     expect(f.veil:GetAlpha()).toBe(1)
     local auto = CreateFrame("Frame", nil, UIParent)
     auto:SetSize(36, 36)
-    local a = face.AutoFace.new(auto)
+    local a = face.AutoFace.new(auto, 36)
+    expect(a.icon:GetWidth()).toBe(36)
     a:Draw(135995, "SF", 0, true, "Next", "Greater", "arcane")
     expect(mock.textOf(a.key)).toBe("SF")
     expect(mock.textOf(a.symbols)).toBe("0")
     expect(mock.textOf(a.line1)).toBe("Next")
     expect(mock.textOf(a.label)).toBe("Auto")
+end
+
+@test("the size setting: within 28-64 on steps of 2, 44 otherwise")
+local function sizes()
+    expect(face.DEFAULT_SIZE).toBe(44)
+    expect(face.sizeOf(44)).toBe(44)
+    expect(face.sizeOf(50)).toBe(50)
+    expect(face.sizeOf(51)).toBe(52)
+    expect(face.sizeOf(10)).toBe(28)
+    expect(face.sizeOf(200)).toBe(64)
+    expect(face.sizeOf(nil)).toBe(44)
+    expect(face.sizeOf("big")).toBe(44)
+    expect(face.timePx(44)).toBe(16)
+    expect(face.timePx(28)).toBe(10)
+    expect(face.timePx(64)).toBe(23)
+    expect(face.wordPx(28)).toBe(10)
+    expect(face.wordPx(44)).toBe(12)
+end
+
+@test("the time: centred inside the square, outlined, its digits growing with the square; words smaller")
+local function centred()
+    local host = CreateFrame("Frame", nil, UIParent)
+    host:SetSize(44, 44)
+    local f = face.ClassFace.new(host, 44)
+    f:SetClass("PRIEST")
+    f:Draw(face.classLook(classNeed(2, 2, 2880, false, true, true), false))
+    expect(mock.textOf(f.time)).toBe("48m")
+    local point, rel, relPoint, x, y = f.time:GetPoint(1)
+    expect(point).toBe("CENTER")
+    expect(rel).toBe(f.icon)
+    expect(relPoint).toBe("CENTER")
+    expect(x).toBe(0)
+    expect(y).toBe(0)
+    local _, at44, flags = f.time:GetFont()
+    expect(flags).toBe("OUTLINE")
+    expect(at44).toBeCloseTo(16)
+    -- the text sits over the swipe
+    expect(f.words:GetFrameLevel() > f.swipe:GetFrameLevel()).toBe(true)
+    host:SetSize(64, 64)
+    f:SetSize(64)
+    local _, at64 = f.time:GetFont()
+    expect(at64).toBeCloseTo(23)
+    expect(f.icon:GetWidth()).toBe(64)
+    -- "none": smaller letters
+    f:Draw(face.classLook(classNeed(0, 2, nil, false, true, true), false))
+    expect(mock.textOf(f.time)).toBe("none")
+    local _, word = f.time:GetFont()
+    expect(word).toBeCloseTo(face.wordPx(64))
+    -- in combat nothing of its own: the game's timer draws there
+    f:Draw(face.classLook(classNeed(2, 2, 2880, false, true, true), true))
+    expect(mock.textOf(f.time)).toBe("")
+end
+
+@test("the swipe: from the shortest blessing's start for its whole duration; none while nobody has it")
+local function swipes()
+    local start, duration = face.swipeOf(classNeed(1, 2, 220, true, true, true))
+    -- ends at 1000 + 220, an hour's blessing
+    expect(start).toBe(1220 - 3600)
+    expect(duration).toBe(3600)
+    expect(face.swipeOf(classNeed(0, 2, nil, false, true, true))).toBeNil()
+    -- the duration not known: none
+    local c = classNeed(2, 2, 600, false, true, true)
+    c.full = nil
+    expect(face.swipeOf(c)).toBeNil()
+    local host = CreateFrame("Frame", nil, UIParent)
+    host:SetSize(44, 44)
+    local f = face.ClassFace.new(host, 44)
+    expect(f.swipe:GetReverse()).toBe(true)
+    expect(f.swipe:GetHideCountdownNumbers()).toBe(true)
+    local now = GetTime()
+    f:SetSwipe(now - 600, 3600)
+    expect(f.swipeStart).toBe(now - 600)
+    expect(f.swipeDuration).toBe(3600)
+    local ms, dms = f.swipe:GetCooldownTimes()
+    expect(ms).toBeCloseTo((now - 600) * 1000)
+    expect(dms).toBeCloseTo(3600 * 1000)
+    f:SetSwipe(nil, nil)
+    expect(f.swipeStart).toBeNil()
+    local _, cleared = f.swipe:GetCooldownTimes()
+    expect(cleared).toBe(0)
+    f:SetSwipeShown(false)
+    expect(f.swipe:GetAlpha()).toBe(0)
 end
