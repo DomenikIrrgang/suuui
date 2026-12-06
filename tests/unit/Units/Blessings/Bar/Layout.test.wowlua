@@ -1,6 +1,7 @@
 -- Units/Blessings/Bar/Layout: where the bar's squares go in a row or a
 -- column at a size, the bar's size, and the side a class's list opens to
--- by where the bar sits.
+-- by where the bar sits; Auto buff's words hidden, left or right of a
+-- column (the squares moved right of words on the left), right in a row.
 
 import test, cases, expect, afterEach from "wowlua:test"
 import * as layout from "/Units/Blessings/Bar/Layout"
@@ -64,4 +65,36 @@ local function anchors()
     expect(layout.orientationOf("vertical")).toBe("vertical")
     expect(layout.orientationOf("sideways")).toBe("horizontal")
     expect(layout.orientationOf(nil)).toBe("horizontal")
+end
+
+@test("Auto buff's words: hidden, right in a row whatever the side, left or right in a column")
+local function textPlaces()
+    expect(layout.textPlace("horizontal", true, "left")).toBe("right")
+    expect(layout.textPlace("horizontal", true, "right")).toBe("right")
+    expect(layout.textPlace("vertical", true, "left")).toBe("left")
+    expect(layout.textPlace("vertical", true, "right")).toBe("right")
+    expect(layout.textPlace("vertical", true, nil)).toBe("right")
+    expect(layout.textPlace("vertical", false, "left")).toBe("none")
+    expect(layout.textPlace("horizontal", false, "right")).toBe("none")
+end
+
+@test("the words on the left of a column: the squares right of them; hidden: no room for them")
+@cases({ { 28 }, { 32 }, { 64 } })
+local function textRoom(px: number)
+    local room = layout.TEXT_GAP + layout.TEXT_W
+    local step = px + face.gapOf(px)
+    expect({ layout.slot("vertical", 1, px, "left") }).toEqual({ room, 0 })
+    expect({ layout.slot("vertical", 3, px, "left") }).toEqual({ room, -2 * step })
+    expect({ layout.slot("vertical", 3, px, "right") }).toEqual({ 0, -2 * step })
+    expect({ layout.slot("vertical", 3, px, "none") }).toEqual({ 0, -2 * step })
+    -- a row: never moved
+    expect({ layout.slot("horizontal", 3, px, "left") }).toEqual({ 2 * step, 0 })
+    -- the size: the words' room on either side, none when hidden
+    local w, h = layout.size("vertical", 4, px, "left")
+    expect(w).toBe(px + room)
+    expect(h).toBe(4 * px + 3 * face.gapOf(px) + face.UNDER)
+    expect({ layout.size("vertical", 4, px, "right") }).toEqual({ w, h })
+    expect({ layout.size("vertical", 4, px, "none") }).toEqual({ px, h })
+    expect({ layout.size("horizontal", 1, px, "none") }).toEqual({ px, px + face.UNDER })
+    expect({ layout.size("horizontal", 1, px, "right") }).toEqual({ px + room, px + face.UNDER })
 end

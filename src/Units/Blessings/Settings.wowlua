@@ -1,12 +1,15 @@
 -- Units/Blessings/Settings.wowlua
 -- Settings › Frames › Blessing assignments (design board "Settings ·
 -- Blessing assignments"): The window (its key, the micro menu button, Free
--- assignment), Blessing bar (its orientation, Button size, "Counts as
+-- assignment), Blessing bar (its orientation, Button size, Show class
+-- buttons, Show the next blessing and, in a column, its side, "Counts as
 -- missing under", the Auto buff key), Frame markers (on, look, position and
 -- size), Notifications (Notify on change). The preview: the bar at its real
--- size (its Button size too) from the column's left edge (its far end
--- clipped, never scaled), and three raid frames, one of them missing your
--- Kings.
+-- size (its Button size, its class buttons, Auto buff's words where they
+-- go) from the column's left edge (its far end clipped, never scaled), and
+-- three raid frames, one of them missing your Kings: beside a column of
+-- class buttons (by its top, where the room is: clear of Auto buff's words
+-- by its last square), else under the bar.
 
 import SuuUI from "/Core/API"
 import type SettingsSection, UnitFrame, Indicator from "/Core/API"
@@ -150,6 +153,40 @@ export function section(m: BlessingsModule): SettingsSection
                         description = "The class buttons and Auto buff; the time left inside them grows with them.",
                     },
                     {
+                        key = "classButtons",
+                        label = "Show class buttons",
+                        control = "toggle",
+                        combat = true,
+                        description = "A button per class you bless, with its players' list. Off: Auto buff alone.",
+                    },
+                    {
+                        key = "nextText",
+                        label = "Show the next blessing",
+                        control = "toggle",
+                        combat = true,
+                        description = "Beside Auto buff: who its next press blesses, and how.",
+                    },
+                    {
+                        key = "nextSide",
+                        label = "Next blessing side",
+                        control = "segmented",
+                        combat = true,
+                        description = "In a column: left or right of Auto buff, against it. In a row it stays on the right.",
+                        options = {
+                            { value = "left", label = "Left" },
+                            { value = "right", label = "Right" },
+                        },
+                        disabled = function(): (boolean, string?)
+                            if not m:Get("nextText") then
+                                return true, "Show the next blessing is off."
+                            end
+                            if m:Get("orientation") ~= "vertical" then
+                                return true, "Only in a vertical bar."
+                            end
+                            return false, nil
+                        end,
+                    },
+                    {
                         key = "missingUnder",
                         label = "Counts as missing under",
                         control = "slider",
@@ -232,22 +269,32 @@ export function draw(m: BlessingsModule)
     if not p then
         return
     end
-    -- the bar in its orientation; the frames under a row, beside a column
-    local vertical = m:Get("orientation") == "vertical"
+    -- the bar in its orientation; the frames beside a column of class
+    -- buttons, on the side with the room (the words' side when they are
+    -- on the left: they sit only by its last square), else under the bar
     local bar = m.bar
     if bar then
         bar:PlacePreview()
     end
+    local beside = m:Get("orientation") == "vertical" and m:Get("classButtons") ~= false
+    local textLeft = bar ~= nil and bar:TextPlace("vertical") == "left"
+    local barH = p.bar and p.bar:GetHeight() or 58
+    local top = S["space-2"]
+    local under = top + barH + 32
     for i, f in ipairs(p.frames) do
         f:ClearAllPoints()
-        if vertical then
-            f:SetPoint("TOPRIGHT", p.view, "TOPRIGHT", 0, -(S["space-2"] + (i - 1) * 24))
+        if beside then
+            local point: FramePoint = textLeft and "TOPLEFT" or "TOPRIGHT"
+            f:SetPoint(point, p.view, point, 0, -(top + (i - 1) * 24))
         else
-            f:SetPoint("TOP", p.view, "TOP", 0, -(100 + (i - 1) * 24))
+            f:SetPoint("TOP", p.view, "TOP", 0, -(under + (i - 1) * 24))
         end
         f:Refresh()
         f:SetPreviewIndicators((i == 2 and m:Get("markers")) and { previewMarker(m) } or nil)
     end
+    -- as tall as what it holds (the settings' column clips a long column)
+    local framesH = #p.frames * 24
+    p.view:SetHeight(beside and (top + math.max(barH, framesH)) or (under + framesH))
 end
 
 export function preview(m: BlessingsModule, parent: Frame): Frame
@@ -291,7 +338,7 @@ end
 -- The preview follows the markers' settings (the module's watchers: gone
 -- with it).
 export function enable(m: BlessingsModule)
-    m:WatchAll({ "markers", "markerLook", "markerPoint", "markerSize", "orientation", "iconSize" }, function()
+    m:WatchAll({ "markers", "markerLook", "markerPoint", "markerSize", "orientation", "iconSize", "classButtons", "nextText", "nextSide" }, function()
         draw(m)
     end)
 end

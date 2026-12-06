@@ -22,9 +22,11 @@
 --     what the press does ("Greater · 3 to bless", "Normal · …", "no
 --     Symbols: normal blessings" in amber, "Everyone blessed · nothing to
 --     cast"); in combat "Kept: <name> · <blessing>", "prepared before the
---     pull".
--- The squares' side is a setting (Button size, MIN_SIZE to MAX_SIZE); the
--- room between them and the time's digits follow it. The words and colours
+--     pull". The words can be hidden, and in a column sit on the square's
+--     left, right-justified against it (Show the next blessing, Next
+--     blessing side; SetTextPlace, out of combat).
+-- The squares' side is a setting (Button size, MIN_SIZE to MAX_SIZE, 32 by
+-- default); the room between them and the time's digits follow it. The words and colours
 -- are worked out by the pure functions below; the faces only put them on
 -- regions (text, colour and the swipe: allowed in combat on a secure
 -- button's own regions).
@@ -39,12 +41,17 @@ import type ClassNeed, NeedState, Next from "../Need"
 local UI = SuuUI.UI
 
 -- a square's side: the setting's default and range (px)
-export const DEFAULT_SIZE = 44
+export const DEFAULT_SIZE = 32
 export const MIN_SIZE = 28
 export const MAX_SIZE = 64
 export const SIZE_STEP = 2
 -- the line under Auto buff ("Auto", micro: it doesn't grow)
 export const UNDER = 14
+-- between Auto buff and its words
+export const TEXT_GAP = 8
+
+-- Where Auto buff's words are: right of it, left of it, or hidden.
+export type TextPlace = "right" | "left" | "none"
 
 -- over a class square's icon, in this order: its own swipe, the game's
 -- time and swipe in combat (Bar/Timer), then the count, "N" and the time
@@ -62,13 +69,14 @@ export function sizeOf(v: unknown): number
     return MIN_SIZE + math.floor((n - MIN_SIZE) / SIZE_STEP + 0.5) * SIZE_STEP
 end
 
--- The room between squares: a sixth of the side (6 at 36).
+-- The room between squares: a sixth of the side (5 at 32, 6 at 36).
 export function gapOf(size: number): number
     return math.floor(size / 6 + 0.5)
 end
 
 -- The time's digits (px on the numeric style's design size): about a third
--- of the side (16 at 44); "none" and "range" smaller, never under micro's.
+-- of the side (12 at 32, 16 at 44); "none" and "range" smaller, never
+-- under micro's.
 export function timePx(size: number): number
     return math.floor(size * 0.36 + 0.5)
 end
@@ -345,6 +353,8 @@ export class AutoFace
     readonly label: Text
     readonly line1: Text
     readonly line2: Text
+    -- where the words are (SetTextPlace)
+    place: TextPlace = "right"
 
     constructor(host: Frame, size: number)
         local icon = UI.Icon(host, size)
@@ -361,11 +371,37 @@ export class AutoFace
         self.label:SetPoint("TOP", icon, "BOTTOM", 0, -2)
         self.label:SetValue("Auto")
         self.line1 = UI.Text(icon, "label", "ink", "OVERLAY")
-        self.line1:SetPoint("BOTTOMLEFT", icon, "RIGHT", 8, 1)
-        self.line1:SetJustifyH("LEFT")
         self.line2 = UI.Text(icon, "micro", "ink-muted", "OVERLAY")
-        self.line2:SetPoint("TOPLEFT", icon, "RIGHT", 8, -1)
-        self.line2:SetJustifyH("LEFT")
+        self:placeText("right")
+    end
+
+    private function placeText(place: TextPlace)
+        self.place = place
+        local l1, l2 = self.line1, self.line2
+        l1:ClearAllPoints()
+        l2:ClearAllPoints()
+        if place == "left" then
+            l1:SetPoint("BOTTOMRIGHT", self.icon, "LEFT", -TEXT_GAP, 1)
+            l2:SetPoint("TOPRIGHT", self.icon, "LEFT", -TEXT_GAP, -1)
+            l1:SetJustifyH("RIGHT")
+            l2:SetJustifyH("RIGHT")
+        else
+            l1:SetPoint("BOTTOMLEFT", self.icon, "RIGHT", TEXT_GAP, 1)
+            l2:SetPoint("TOPLEFT", self.icon, "RIGHT", TEXT_GAP, -1)
+            l1:SetJustifyH("LEFT")
+            l2:SetJustifyH("LEFT")
+        end
+        l1:SetShown(place ~= "none")
+        l2:SetShown(place ~= "none")
+    end
+
+    -- Its words right or left of the square (right-justified against it
+    -- there), or hidden. Out of combat on the bar (a secure button's
+    -- child); the preview's at once.
+    function SetTextPlace(place: TextPlace)
+        if place ~= self.place then
+            self:placeText(place)
+        end
     end
 
     -- Its side (the host is sized by its owner; the icon covers it).

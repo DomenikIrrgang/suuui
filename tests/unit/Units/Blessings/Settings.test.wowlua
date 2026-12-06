@@ -1,7 +1,9 @@
 -- Units/Blessings/Settings: Settings › Frames › Blessing assignments: its
 -- groups and rows as the design has them, the key rows bound to the game's
--- bindings (reset to the suggested key), Button size's slider, and the
--- preview: the bar at real size (its Button size) and three raid frames,
+-- bindings (reset to the suggested key), Button size's slider (32 by
+-- default), Show class buttons, Show the next blessing and its side (only
+-- in a column, only while shown), and the preview: the bar at real size
+-- (its Button size, its class buttons, its words) and three raid frames,
 -- Oren's with the marker in the settings' look.
 
 import test, expect, afterEach from "wowlua:test"
@@ -18,6 +20,10 @@ local function cleanup()
     keys.bind(keys.WINDOW_BINDING, nil)
     settings.reset("blessings", "markerLook")
     settings.reset("blessings", "iconSize")
+    settings.reset("blessings", "orientation")
+    settings.reset("blessings", "classButtons")
+    settings.reset("blessings", "nextText")
+    settings.reset("blessings", "nextSide")
     expectNoErrors()
 end
 
@@ -45,6 +51,9 @@ local function rows()
         "Free assignment",
         "Orientation",
         "Button size",
+        "Show class buttons",
+        "Show the next blessing",
+        "Next blessing side",
         "Counts as missing under",
         "Auto buff key",
         "Show markers",
@@ -64,7 +73,7 @@ local function rows()
     expect(assert(keyRow.isDefault)()).toBe(true)
     -- Auto buff's: reset to Shift-F only while it is free (the game's
     -- default bindings give it to an action bar's button)
-    local autoRow = groups[2].rows[4]
+    local autoRow = groups[2].rows[7]
     local default = GetBindingAction("SHIFT-F")
     expect(default ~= "").toBe(true)
     assert(autoRow.reset)()
@@ -79,7 +88,7 @@ local function rows()
     SetBinding("SHIFT-F", default)
 end
 
-@test("Button size: a slider of 28-64px in steps of 2, 44 by default, waiting for the end of a fight")
+@test("Button size: a slider of 28-64px in steps of 2, 32 by default, waiting for the end of a fight")
 local function sizeRow()
     local s = settingsPart.section(M)
     local row = assert(s.groups)[2].rows[2]
@@ -90,7 +99,46 @@ local function sizeRow()
     expect(row.step).toBe(2)
     expect(row.unit).toBe("px")
     expect(row.combat).toBe(true)
-    expect(M:Get("iconSize")).toBe(44)
+    expect(M:Get("iconSize")).toBe(32)
+end
+
+@test("Show class buttons, Show the next blessing and its side: on, on, right; the side only for a column with the words shown")
+local function textRows()
+    local s = settingsPart.section(M)
+    local bar = assert(s.groups)[2].rows
+    local classRow, textRow, sideRow = bar[3], bar[4], bar[5]
+    expect(classRow.key).toBe("classButtons")
+    expect(classRow.control).toBe("toggle")
+    expect(classRow.combat).toBe(true)
+    expect(M:Get("classButtons")).toBe(true)
+    expect(textRow.key).toBe("nextText")
+    expect(textRow.control).toBe("toggle")
+    expect(M:Get("nextText")).toBe(true)
+    expect(sideRow.key).toBe("nextSide")
+    expect(sideRow.control).toBe("segmented")
+    expect(M:Get("nextSide")).toBe("right")
+    local values: unknown[] = {}
+    for i, o in ipairs(assert(sideRow.options) :: any :: { { value: unknown } }) do
+        values[i] = o.value
+    end
+    expect(values).toEqual({ "left", "right" })
+    -- a row: the side is disabled (the words stay on the right)
+    local isDisabled = assert(sideRow.disabled)
+    local off, reason = isDisabled()
+    expect(off).toBe(true)
+    expect(reason).toBe("Only in a vertical bar.")
+    settings.set("blessings", "orientation", "vertical")
+    off = isDisabled()
+    expect(off).toBe(false)
+    -- the words hidden: nothing to place
+    settings.set("blessings", "nextText", false)
+    off, reason = isDisabled()
+    expect(off).toBe(true)
+    expect(reason).toBe("Show the next blessing is off.")
+    -- kept per screen size, as the orientation; the class buttons are not
+    expect(settings.isLayout("blessings", "nextText")).toBe(true)
+    expect(settings.isLayout("blessings", "nextSide")).toBe(true)
+    expect(settings.isLayout("blessings", "classButtons")).toBe(false)
 end
 
 @test("the preview: the bar at real size and three frames; a row or a column; Oren's marker follows the look")
@@ -100,11 +148,11 @@ local function preview()
     expect(view:IsShown()).toBe(true)
     local bar = assert(M.bar)
     local pv = assert(bar.preview)
-    local w, h = layout.size("horizontal", 10, 44)
+    local w, h = layout.size("horizontal", 10, 32)
     expect(pv:GetWidth()).toBe(w)
     expect(pv:GetHeight()).toBe(h)
     settings.set("blessings", "orientation", "vertical")
-    w, h = layout.size("vertical", 10, 44)
+    w, h = layout.size("vertical", 10, 32)
     expect(pv:GetWidth()).toBe(w)
     expect(pv:GetHeight()).toBe(h)
     -- Button size: the preview's squares at the new size, live
@@ -121,4 +169,43 @@ local function preview()
     settingsPart.draw(M)
     mock.advanceFrames(1)
     expect(view:IsShown()).toBe(true)
+end
+
+@test("the preview follows Show class buttons and the next blessing's place: Auto buff alone, its words left, right or gone")
+local function previewText()
+    local view = settingsPart.preview(M, newParent())
+    local bar = assert(M.bar)
+    local pv = assert(bar.preview)
+    local hosts = bar.previewHosts
+    local autoHost = assert(hosts[#hosts])
+    local af = assert(bar.previewAuto)
+    -- a column, the words on the left: the squares right of them, the
+    -- words right-justified against Auto buff
+    settings.set("blessings", "orientation", "vertical")
+    settings.set("blessings", "nextSide", "left")
+    expect(af.place).toBe("left")
+    local _, _, _, x = assert(hosts[1]):GetPoint(1)
+    expect(x).toBe(layout.TEXT_GAP + layout.TEXT_W)
+    expect(af.line1:GetJustifyH()).toBe("RIGHT")
+    expect(pv:GetWidth()).toBe((layout.size("vertical", 10, 32, "left")))
+    -- a row: the words back on the right, whatever the side
+    settings.set("blessings", "orientation", "horizontal")
+    expect(af.place).toBe("right")
+    -- hidden
+    settings.set("blessings", "nextText", false)
+    expect(af.place).toBe("none")
+    expect(af.line1:IsShown()).toBe(false)
+    expect(pv:GetWidth()).toBe((layout.size("horizontal", 10, 32, "none")))
+    -- the class buttons hidden: Auto buff alone, first
+    settings.set("blessings", "classButtons", false)
+    expect(assert(hosts[1]):IsShown()).toBe(false)
+    expect(autoHost:IsShown()).toBe(true)
+    local _, _, _, ax, ay = autoHost:GetPoint(1)
+    expect(ax).toBe(0)
+    expect(ay).toBe(0)
+    expect({ pv:GetSize() }).toEqual({ layout.size("horizontal", 1, 32, "none") })
+    settings.reset("blessings", "classButtons")
+    expect(assert(hosts[1]):IsShown()).toBe(true)
+    -- the view as tall as what it holds
+    expect(view:GetHeight() > pv:GetHeight()).toBe(true)
 end

@@ -9,7 +9,10 @@
 -- your 30 yards; in combat only the time the game draws (an engine aura
 -- container on that player, your blessing's spells), and the player the
 -- class button was prepared with marked. Players who join in a fight get a
--- row after it.
+-- row after it. Its foot says what the clicks do (footLines): the class
+-- button's left and right click, then on whom (out of range: why it
+-- fails). It is the class button's only hover help: no tooltip beside it
+-- (seen in game 2026-12-06: both at once).
 --
 -- Shown and hidden by the bar's secure wrap scripts (in combat too); its
 -- rows, their attributes and its size change only out of combat.
@@ -24,10 +27,12 @@ import * as face from "./Face"
 
 local UI = SuuUI.UI
 
-export const WIDTH = 210
+export const WIDTH = 230
 export const ROW_H = 20
 export const HEAD_H = 24
-export const FOOT_H = 18
+-- the foot: three lines of micro (its height never changes in a fight)
+export const FOOT_LINES = 3
+export const FOOT_H = FOOT_LINES * 12 + 4
 local PAD = 6
 
 local ROLE_ICON: { [string]: string } = { TANK = "role-tank", HEALER = "role-healer", DAMAGER = "role-damage" }
@@ -52,6 +57,23 @@ export function stateWords(t: Target): (string, string)
         return (words ~= "" and (words .. " \194\183 ") or "") .. "Out of range", "ember-text"
     end
     return words, color
+end
+
+-- The foot's lines: the class button's left and right click, then on
+-- whom (in combat: as set before the pull) or, a player out of range, why
+-- a cast would fail.
+export function footLines(c: ClassNeed, combat: boolean, anyFar: boolean): string[]
+    local last = "On whoever needs it first, or click a name."
+    if combat then
+        last = "As set before the pull, or click a name."
+    elseif anyFar then
+        last = "Out of range: over 30 yards from you."
+    end
+    return {
+        "Left click: " .. (c.leftSpell or "nothing to cast"),
+        "Right click: " .. (c.rightSpell or "nothing to cast"),
+        last,
+    }
 end
 
 local function keyOf(c: ClassNeed): BlessingKey?
@@ -229,12 +251,6 @@ export class ClassList
                 end
             end
         end
-        if combat then
-            self.foot:SetValue("Made before the pull: a click blesses that player.")
-        elseif anyFar then
-            self.foot:SetValue("Out of range: farther than 30 yards from you.")
-        else
-            self.foot:SetValue("Click a name: Blessing of " .. bname .. " on them.")
-        end
+        self.foot:SetValue(table.concat(footLines(c, combat, anyFar), "\n"))
     end
 end

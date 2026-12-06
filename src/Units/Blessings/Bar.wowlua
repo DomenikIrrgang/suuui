@@ -4,13 +4,17 @@
 -- to (in the group), then Auto buff, and beside it what its next press
 -- does. Each square shows inside it the shortest time left of the class's
 -- blessing and a swipe for it (Bar/Face). Real size, its squares' side a
--- setting (Button size, 28-64px, 44 by default; kept per screen size with
+-- setting (Button size, 28-64px, 32 by default; kept per screen size with
 -- the orientation; changed in a fight, it waits for the end); it moves in
 -- edit mode, its place kept per screen size like every HUD element's.
 -- Always shown for a paladin (asked 2026-12-06), alone too; off while
 -- another blessing addon runs on this character (quiet). Its squares in a
 -- row or a column (Orientation, Bar/Layout), the player lists opening to
--- the side that fits.
+-- the side that fits. The class buttons can be hidden (Show class
+-- buttons): Auto buff alone then. Auto buff's words can be hidden (Show the
+-- next blessing) and in a column sit on its left (Next blessing side); the
+-- bar's frame holds them where they are. All of it waits for the end of a
+-- fight like the size.
 --
 -- Each class button is a secure action button prepared out of combat:
 -- left click the class's Greater Blessing on a player of the class within
@@ -18,10 +22,12 @@
 -- about 80 yards of them; a normal blessing without a Symbol of Kings or
 -- the Greater), right click the normal blessing on them (Blessings/Need
 -- picks them). Hovering it shows its list (Bar/List): one secure button
--- per player. Auto buff (SuuUIBlessingAuto, its key through Blessings/Keys)
--- casts the next blessing someone lacks: an exception as a normal blessing
--- on that player, otherwise the class's Greater; each cast changes an aura,
--- the module reads the group again and the bar prepares the next one.
+-- per player, its foot the clicks' help; no tooltip besides (seen in game
+-- 2026-12-06: both at once), unless the list didn't show (HoverTip). Auto
+-- buff (SuuUIBlessingAuto, its key through Blessings/Keys) casts the next
+-- blessing someone lacks: an exception as a normal blessing on that
+-- player, otherwise the class's Greater; each cast changes an aura, the
+-- module reads the group again and the bar prepares the next one.
 --
 -- In combat targets can't change: the buttons keep what they were set to
 -- before the pull ("Kept: …"), counts and "Missing" go (the game hides
@@ -109,6 +115,10 @@ export class BlessingBar
     side: layout.Side = "up"
     -- the squares' side as the last Prepare set it
     size: number = face.DEFAULT_SIZE
+    -- Auto buff's words as the last Prepare placed them
+    text: layout.TextPlace = "right"
+    -- a class button's tooltip showing (HoverTip's fallback)
+    tipping: boolean = false
 
     constructor(m: BlessingsModule)
         self.m = m
@@ -150,10 +160,13 @@ export class BlessingBar
         self:wrapHover(b)
         self:wrapHover(list.frame)
         b:HookScript("OnEnter", function()
-            self:Tip(index)
+            self:HoverTip(index)
         end)
         b:HookScript("OnLeave", function()
-            UI.HideTooltip()
+            if self.tipping then
+                self.tipping = false
+                UI.HideTooltip()
+            end
         end)
         cb = { button = b, face = fc, timer = timer, list = list, index = index }
         self.classes[index] = cb
@@ -184,12 +197,24 @@ export class BlessingBar
         return made
     end
 
-    -- A class button's tooltip: what it does now.
-    function Tip(index: number)
+    -- Over a class button (after the wrap script showed its list): its
+    -- list is the help; the tooltip only when the list didn't show, so
+    -- never both.
+    function HoverTip(index: number)
+        local cb = self.classes[index]
+        if not cb or cb.list.frame:IsShown() then
+            return
+        end
+        self.tipping = self:Tip(index)
+    end
+
+    -- A class button's tooltip: what it does now (HoverTip's fallback);
+    -- whether it showed.
+    function Tip(index: number): boolean
         local cb = self.classes[index]
         local st = self.m.needState
         if not cb or not st then
-            return
+            return false
         end
         local c: ClassNeed? = nil
         for _, x in ipairs(st.classes) do
@@ -198,7 +223,7 @@ export class BlessingBar
             end
         end
         if not c then
-            return
+            return false
         end
         local key = keyOf(c)
         local b = key and data.BLESSINGS[key]
@@ -219,6 +244,7 @@ export class BlessingBar
             )
         end
         UI.ShowTooltip(cb.button, { title = plural .. (b and (" \194\183 " .. b.name) or ""), description = lines })
+        return true
     end
 
     ----------------------------------------------------------------------------
@@ -233,16 +259,19 @@ export class BlessingBar
             return
         end
         local st = self.m.needState
-        local list = st and st.classes or {}
+        -- (the class buttons hidden: none in use, Auto buff alone)
+        local list = (st and self:ClassesShown()) and st.classes or {}
         local used: { [number]: boolean } = {}
         self.shownIndices = {}
         local o = self:Orientation()
+        local text = self:TextPlace(o)
         local size = self:Size()
         local expiring = self:Expiring()
         local side = self:ListSide(o)
         local point, relative, lx, ly = layout.listAnchor(side, size)
         self.side = side
         self.size = size
+        self.text = text
         local n = 0
         for _, c in ipairs(list) do
             local cb = self:ClassButtonOf(c.index)
@@ -254,7 +283,7 @@ export class BlessingBar
             cb.face:SetSize(size)
             cb.timer:Restyle(size, expiring)
             b:ClearAllPoints()
-            b:SetPoint("TOPLEFT", self.frame, "TOPLEFT", layout.slot(o, n, size))
+            b:SetPoint("TOPLEFT", self.frame, "TOPLEFT", layout.slot(o, n, size, text))
             cb.list.frame:ClearAllPoints()
             cb.list.frame:SetPoint(point, b, relative, lx, ly)
             b:SetAttribute("type1", c.leftSpell and "spell" or nil)
@@ -287,16 +316,17 @@ export class BlessingBar
         local af = self.autoFace
         if af then
             af:SetSize(size)
+            af:SetTextPlace(text)
         end
         auto:ClearAllPoints()
-        auto:SetPoint("TOPLEFT", self.frame, "TOPLEFT", layout.slot(o, n + 1, size))
+        auto:SetPoint("TOPLEFT", self.frame, "TOPLEFT", layout.slot(o, n + 1, size, text))
         local nx = st and st.next
         auto:SetAttribute("type", nx and "spell" or nil)
         auto:SetAttribute("spell", nx and nx.spell or nil)
         auto:SetAttribute("unit", nx and nx.target.player.unit or nil)
         auto:Show()
         self.kept = nx
-        self.frame:SetSize(layout.size(o, n + 1, size))
+        self.frame:SetSize(layout.size(o, n + 1, size, text))
         self.orientation = o
     end
 
@@ -366,6 +396,16 @@ export class BlessingBar
         return layout.orientationOf(self.m:Get("orientation"))
     end
 
+    -- Where Auto buff's words go, from the settings (in a row: right).
+    function TextPlace(o: Orientation): layout.TextPlace
+        return layout.textPlace(o, self.m:Get("nextText"), self.m:Get("nextSide"))
+    end
+
+    -- Whether the class buttons show (Show class buttons).
+    function ClassesShown(): boolean
+        return self.m:Get("classButtons") ~= false
+    end
+
     -- The squares' side, from the setting.
     function Size(): number
         return face.sizeOf(self.m:Get("iconSize"))
@@ -429,7 +469,7 @@ export class BlessingBar
                 return self:Wanted()
             end,
         })
-        m:WatchAll({ "orientation", "position", "iconSize" }, function()
+        m:WatchAll({ "orientation", "position", "iconSize", "classButtons", "nextText", "nextSide" }, function()
             self:Apply()
             -- (the preview's plain frames: at once, in combat too)
             self:PlacePreview()
@@ -524,19 +564,30 @@ export class BlessingBar
         return view
     end
 
-    -- The preview's squares in the orientation and at the size chosen
-    -- (the settings' rows change them live: plain frames, in combat too).
+    -- The preview's squares in the orientation and at the size chosen,
+    -- the class squares shown or not, Auto buff's words where they go (the
+    -- settings' rows change them live: plain frames, in combat too).
     function PlacePreview()
         local view = self.preview
         if not view then
             return
         end
         local o = self:Orientation()
+        local text = self:TextPlace(o)
         local size = self:Size()
-        for i, host in ipairs(self.previewHosts) do
-            host:SetSize(size, size)
-            host:ClearAllPoints()
-            host:SetPoint("TOPLEFT", view, "TOPLEFT", layout.slot(o, i, size))
+        local classes = self:ClassesShown()
+        local hosts = self.previewHosts
+        local n = 0
+        for i, host in ipairs(hosts) do
+            -- (the last host: Auto buff's, always shown)
+            local shown = classes or i == #hosts
+            host:SetShown(shown)
+            if shown then
+                n += 1
+                host:SetSize(size, size)
+                host:ClearAllPoints()
+                host:SetPoint("TOPLEFT", view, "TOPLEFT", layout.slot(o, n, size, text))
+            end
         end
         for _, fc in ipairs(self.previewFaces) do
             fc:SetSize(size)
@@ -544,8 +595,9 @@ export class BlessingBar
         local af = self.previewAuto
         if af then
             af:SetSize(size)
+            af:SetTextPlace(text)
         end
-        view:SetSize(layout.size(o, #self.previewHosts, size))
+        view:SetSize(layout.size(o, n, size, text))
     end
 end
 

@@ -7,8 +7,11 @@
 -- attributes kept, counts gone, "Kept:"; always shown for a paladin, quiet
 -- hides it; a row or a column, the lists opening to the side that fits;
 -- its edit mode mover; the settings' preview; the Button size setting
--- (the squares, their places, the bar's frame and the preview, live;
--- waiting for the end of a fight).
+-- (32 by default; the squares, their places, the bar's frame and the
+-- preview, live; waiting for the end of a fight); Auto buff's words hidden,
+-- or left or right of a column (a row keeps them right); the class buttons
+-- hidden (Auto buff alone, still cast by its key); a class button's hover:
+-- its list, never a tooltip besides.
 
 import test, expect, afterEach, beforeEach from "wowlua:test"
 import * as mock from "wowlua:mock"
@@ -19,6 +22,8 @@ import * as settings from "/Core/Settings"
 import * as editMode from "/EditMode/EditMode"
 import * as layout from "/Units/Blessings/Bar/Layout"
 import * as face from "/Units/Blessings/Bar/Face"
+import internal current as tipNow from "/UI/Tooltip"
+import hideTooltip from "/UI/Tooltip"
 import expectNoErrors from "../../../helpers"
 
 local KINGS, GREATER_KINGS = 20217, 25898
@@ -88,6 +93,10 @@ local function cleanup()
     settings.reset("blessings", "orientation")
     settings.reset("blessings", "iconSize")
     settings.reset("blessings", "position")
+    settings.reset("blessings", "classButtons")
+    settings.reset("blessings", "nextText")
+    settings.reset("blessings", "nextSide")
+    GameTooltip:Hide()
     mock.setPlayer({ class = "WARRIOR" })
     M:ReadRoster()
     mock.advanceFrames(2)
@@ -245,14 +254,14 @@ local function horizontal()
     local first, second = assert(b.classes[b.shownIndices[1]]).button, assert(b.classes[b.shownIndices[2]]).button
     local _, _, _, x1, y1 = first:GetPoint(1)
     local _, _, _, x2, y2 = second:GetPoint(1)
-    expect(x2 - x1).toBe(44 + face.gapOf(44))
+    expect(x2 - x1).toBe(32 + face.gapOf(32))
     expect(y2).toBe(y1)
-    expect(first:GetWidth()).toBe(44)
-    local w, h = layout.size("horizontal", 4, 44)
+    expect(first:GetWidth()).toBe(32)
+    local w, h = layout.size("horizontal", 4, 32)
     expect(b.frame:GetWidth()).toBe(w)
     expect(b.frame:GetHeight()).toBe(h)
     local _, _, _, ax = assert(b.auto):GetPoint(1)
-    expect(ax).toBe(3 * (44 + face.gapOf(44)))
+    expect(ax).toBe(3 * (32 + face.gapOf(32)))
     -- the default place, the left edge's middle (just above it): up
     expect(b.side).toBe("down")
     settings.set("blessings", "position", { point = "BOTTOM", x = 0, y = 120 })
@@ -274,8 +283,8 @@ local function vertical()
     local _, _, _, x1, y1 = first:GetPoint(1)
     local _, _, _, x2, y2 = second:GetPoint(1)
     expect(x2).toBe(x1)
-    expect(y1 - y2).toBe(44 + face.gapOf(44))
-    local w, h = layout.size("vertical", 4, 44)
+    expect(y1 - y2).toBe(32 + face.gapOf(32))
+    local w, h = layout.size("vertical", 4, 32)
     expect(b.frame:GetWidth()).toBe(w)
     expect(b.frame:GetHeight()).toBe(h)
     expect(b.side).toBe("right")
@@ -326,7 +335,7 @@ local function preview()
     local parent = CreateFrame("Frame", nil, UIParent)
     local view = bar():PreviewView(parent)
     expect(view:GetParent()).toBe(parent)
-    expect(view:GetWidth() > 9 * 44).toBe(true)
+    expect(view:GetWidth() > 9 * 32).toBe(true)
     expect(bar():PreviewView(parent)).toBe(view)
     -- the swipes and times of the made-up raid
     local first = assert(bar().previewFaces[1])
@@ -366,7 +375,8 @@ local function sized()
         local _, fontPx = assert(b.classes[b.shownIndices[1]]).face.time:GetFont()
         expect(fontPx).toBeCloseTo(face.wordPx(px))
     end
-    check("horizontal", 44)
+    check("horizontal", 32)
+    expect(b.size).toBe(32)
     settings.set("blessings", "iconSize", 60)
     expect(b.size).toBe(60)
     check("horizontal", 60)
@@ -391,7 +401,7 @@ local function sizedInCombat()
     mock.advanceFrames(2)
     settings.set("blessings", "iconSize", 56)
     mock.advanceFrames(2)
-    expect(first:GetWidth()).toBe(44)
+    expect(first:GetWidth()).toBe(32)
     mock.player:leaveCombat()
     mock.advanceFrames(3)
     expect(first:GetWidth()).toBe(56)
@@ -478,4 +488,204 @@ local function frozenSwipe()
     mock.advanceFrames(2)
     expect(p.face.swipeStart).toBe(start)
     p.timer.swipe = true
+end
+
+@test("the default Button size: 32, its time, count and gaps in proportion")
+local function defaultSize()
+    party(true)
+    local b = bar()
+    expect(b.size).toBe(32)
+    local p = assert(b.classes[3])
+    expect(p.button:GetWidth()).toBe(32)
+    expect(p.face.icon:GetWidth()).toBeCloseTo(32)
+    -- "none" in the smaller letters, never under micro's
+    local _, px = p.face.time:GetFont()
+    expect(px).toBeCloseTo(face.wordPx(32))
+    expect(assert(b.auto):GetHeight()).toBe(32)
+    expect(b.frame:GetHeight()).toBe(32 + face.UNDER)
+end
+
+@test("Show the next blessing off: no words beside Auto buff, the bar without their room")
+local function textHidden()
+    party(true)
+    local b = bar()
+    local af = assert(b.autoFace)
+    expect(af.line1:IsShown()).toBe(true)
+    settings.set("blessings", "nextText", false)
+    expect(b.text).toBe("none")
+    expect(af.line1:IsShown()).toBe(false)
+    expect(af.line2:IsShown()).toBe(false)
+    local w, h = layout.size("horizontal", 4, 32, "none")
+    expect(b.frame:GetWidth()).toBe(w)
+    expect(b.frame:GetHeight()).toBe(h)
+    -- in a column too
+    settings.set("blessings", "orientation", "vertical")
+    expect(b.frame:GetWidth()).toBe(32)
+    -- shown again: back on the right
+    settings.set("blessings", "nextText", true)
+    expect(af.line1:IsShown()).toBe(true)
+    expect(b.text).toBe("right")
+end
+
+@test("a column with the words on the left: right-justified against Auto buff, the squares right of them; on the right: as in a row")
+local function textLeft()
+    party(true)
+    local b = bar()
+    local af = assert(b.autoFace)
+    settings.set("blessings", "orientation", "vertical")
+    settings.set("blessings", "nextSide", "left")
+    expect(b.text).toBe("left")
+    local room = layout.TEXT_GAP + layout.TEXT_W
+    -- the squares, Auto buff among them, right of the words' room
+    local first = assert(b.classes[b.shownIndices[1]]).button
+    local _, _, _, fx = first:GetPoint(1)
+    expect(fx).toBe(room)
+    local _, _, _, ax, ay = assert(b.auto):GetPoint(1)
+    expect(ax).toBe(room)
+    expect(ay).toBe(-3 * (32 + face.gapOf(32)))
+    -- the words left of Auto buff, against it
+    local point, rel, relPoint, x = af.line1:GetPoint(1)
+    expect(point).toBe("BOTTOMRIGHT")
+    expect(rel).toBe(af.icon)
+    expect(relPoint).toBe("LEFT")
+    expect(x).toBe(-layout.TEXT_GAP)
+    expect(af.line1:GetJustifyH()).toBe("RIGHT")
+    expect(af.line2:GetJustifyH()).toBe("RIGHT")
+    -- the bar's frame (the mover) holds them: from its left edge
+    expect(b.frame:GetWidth()).toBe(32 + room)
+    expect(af.line1:GetRight() <= assert(b.auto):GetLeft()).toBe(true)
+    -- the lists still open to the side that fits (the default place: right)
+    expect(b.side).toBe("right")
+    -- back on the right: the squares at the left edge, the words after them
+    settings.set("blessings", "nextSide", "right")
+    _, _, _, fx = first:GetPoint(1)
+    expect(fx).toBe(0)
+    point, _, relPoint, x = af.line1:GetPoint(1)
+    expect(point).toBe("BOTTOMLEFT")
+    expect(relPoint).toBe("RIGHT")
+    expect(x).toBe(layout.TEXT_GAP)
+    expect(af.line1:GetJustifyH()).toBe("LEFT")
+end
+
+@test("a row: the side setting is ignored, the words stay on the right")
+local function textRow()
+    party(true)
+    local b = bar()
+    settings.set("blessings", "nextSide", "left")
+    expect(b.orientation).toBe("horizontal")
+    expect(b.text).toBe("right")
+    local point = assert(b.autoFace).line1:GetPoint(1)
+    expect(point).toBe("BOTTOMLEFT")
+    local _, _, _, fx = assert(b.classes[b.shownIndices[1]]).button:GetPoint(1)
+    expect(fx).toBe(0)
+    expect(b.frame:GetWidth()).toBe((layout.size("horizontal", 4, 32, "right")))
+end
+
+@test("Show class buttons off: none shown, Auto buff alone and still cast by its key; the bar shrinks")
+local function classesHidden()
+    party(true)
+    local b = bar()
+    local p = assert(b.classes[3])
+    settings.set("blessings", "classButtons", false)
+    expect(#b.shownIndices).toBe(0)
+    for _, cb in pairs(b.classes) do
+        expect(cb.button:IsShown()).toBe(false)
+        expect(cb.list.frame:IsShown()).toBe(false)
+        expect(cb.button:GetAttribute("type1")).toBeNil()
+    end
+    -- Auto buff: first, prepared as before
+    local auto = assert(b.auto)
+    expect(auto:IsShown()).toBe(true)
+    local _, _, _, ax, ay = auto:GetPoint(1)
+    expect(ax).toBe(0)
+    expect(ay).toBe(0)
+    expect(auto:GetAttribute("type")).toBe("spell")
+    expect(auto:GetAttribute("spell")).toBe("Greater Blessing of Kings")
+    expect((mock.textOf(assert(b.autoFace).line1) or ""):find("Next: ", 1, true)).never.toBeNil()
+    local w, h = layout.size("horizontal", 1, 32)
+    expect(b.frame:GetWidth()).toBe(w)
+    expect(b.frame:GetHeight()).toBe(h)
+    expect(b:AutoReady()).toBe(true)
+    -- its key still clicks it
+    keys.bind(keys.AUTO_BINDING, "SHIFT-F")
+    local clicks = 0
+    auto:HookScript("OnClick", function()
+        clicks += 1
+    end)
+    mock.pressKey("SHIFT-F")
+    expect(clicks > 0).toBe(true)
+    keys.bind(keys.AUTO_BINDING, nil)
+    -- a column: Auto buff alone, its words beside it
+    settings.set("blessings", "orientation", "vertical")
+    expect({ b.frame:GetSize() }).toEqual({ layout.size("vertical", 1, 32) })
+    -- back: the class buttons again
+    settings.set("blessings", "classButtons", true)
+    expect(p.button:IsShown()).toBe(true)
+    expect(p.button:GetAttribute("spell1")).toBe("Greater Blessing of Kings")
+    expect(#b.shownIndices).toBe(3)
+end
+
+@test("Show class buttons or the words changed in a fight: applied when it ends")
+local function hiddenInCombat()
+    party(true)
+    local b = bar()
+    local p = assert(b.classes[3])
+    local af = assert(b.autoFace)
+    mock.player:enterCombat()
+    mock.advanceFrames(2)
+    settings.set("blessings", "classButtons", false)
+    settings.set("blessings", "nextText", false)
+    mock.advanceFrames(2)
+    -- secure buttons untouched in the fight; Auto buff still kept
+    expect(p.button:IsShown()).toBe(true)
+    expect(af.line1:IsShown()).toBe(true)
+    expect(assert(b.auto):GetAttribute("spell")).toBe("Greater Blessing of Kings")
+    mock.player:leaveCombat()
+    mock.advanceFrames(3)
+    expect(p.button:IsShown()).toBe(false)
+    expect(af.line1:IsShown()).toBe(false)
+    expect({ b.frame:GetSize() }).toEqual({ layout.size("horizontal", 1, 32, "none") })
+end
+
+@test("hovering a class button: its list, its clicks in the foot, and no tooltip; the tooltip only if the list can't show")
+local function oneHelp()
+    party(true)
+    local b = bar()
+    local p = assert(b.classes[3])
+    hideTooltip()
+    mock.hover(p.button)
+    mock.advanceTime(0.5)
+    expect(p.list.frame:IsShown()).toBe(true)
+    expect(tipNow.owner).toBeNil()
+    expect(GameTooltip:IsShown()).toBe(false)
+    expect(b.tipping).toBe(false)
+    local foot = mock.textOf(p.list.foot) or ""
+    expect(foot:find("Left click: Greater Blessing of Kings", 1, true)).never.toBeNil()
+    expect(foot:find("Right click: Blessing of Kings", 1, true)).never.toBeNil()
+    local away = CreateFrame("Frame", nil, UIParent)
+    away:SetSize(20, 20)
+    away:SetPoint("TOPLEFT", 5, -5)
+    away:EnableMouse(true)
+    mock.hover(away)
+    expect(p.list.frame:IsShown()).toBe(false)
+    -- in combat too: the list, no tooltip
+    mock.player:enterCombat()
+    mock.advanceFrames(2)
+    mock.hover(p.button)
+    mock.advanceTime(0.5)
+    expect(p.list.frame:IsShown()).toBe(true)
+    expect(tipNow.owner).toBeNil()
+    mock.hover(away)
+    mock.player:leaveCombat()
+    mock.advanceFrames(3)
+    -- the list not shown: the tooltip stands in, and goes on leaving
+    mock.hover(p.button)
+    p.list.frame:Hide()
+    b:HoverTip(3)
+    mock.advanceTime(0.5)
+    expect(b.tipping).toBe(true)
+    expect(tipNow.owner).toBe(p.button)
+    mock.hover(away)
+    expect(b.tipping).toBe(false)
+    expect(tipNow.owner).toBeNil()
 end

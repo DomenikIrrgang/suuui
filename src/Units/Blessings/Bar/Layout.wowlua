@@ -3,7 +3,11 @@
 -- Vertical): the class buttons and Auto buff in a row, left to right, or a
 -- column, top to bottom, each square `size` px (the Button size setting)
 -- with a sixth of that between them (Face.gapOf), their times inside them;
--- "Auto" under Auto buff, its words to its right. A class's player list
+-- "Auto" under Auto buff, its words beside it (asked 2026-12-06: they can
+-- be hidden; in a column, on its left or right, in a row always on its
+-- right). Words on the left: the squares move right by the words' room, so
+-- the bar's frame (its mover, the side its lists open to) holds them where
+-- they are. Class buttons hidden: Auto buff alone. A class's player list
 -- opens to the side that fits: from a row up when the bar sits in the
 -- screen's lower half, else down; from a column right when the bar sits in
 -- the left half, else left. Pure: sizes and anchors only.
@@ -12,34 +16,55 @@ import * as face from "./Face"
 
 export type Orientation = "horizontal" | "vertical"
 export type Side = "up" | "down" | "left" | "right"
+export type TextPlace = face.TextPlace
 
 -- the words beside Auto buff
 export const TEXT_W = 170
 -- between Auto buff and its words
-export const TEXT_GAP = 8
+export const TEXT_GAP = face.TEXT_GAP
 
 export function orientationOf(v: unknown): Orientation
     return v == "vertical" and "vertical" or "horizontal"
 end
 
+-- Where Auto buff's words go: nowhere when hidden (`show`), in a row on
+-- the right, in a column on the side chosen (`side`: "left", else right).
+export function textPlace(o: Orientation, show: unknown, side: unknown): TextPlace
+    if show == false then
+        return "none"
+    end
+    if o == "vertical" and side == "left" then
+        return "left"
+    end
+    return "right"
+end
+
+-- The room the words take beside the squares (0 when hidden).
+local function textRoom(text: TextPlace): number
+    return text == "none" and 0 or (TEXT_GAP + TEXT_W)
+end
+
 -- The `i`-th square's top left (1 the first class button; the last is
--- Auto buff), from the bar's top left, squares `px` on a side.
-export function slot(o: Orientation, i: number, px: number): (number, number)
+-- Auto buff), from the bar's top left, squares `px` on a side; with the
+-- words on the left (`text`), the squares right of them.
+export function slot(o: Orientation, i: number, px: number, text: TextPlace?): (number, number)
     local step = px + face.gapOf(px)
     if o == "vertical" then
-        return 0, -(i - 1) * step
+        return text == "left" and textRoom("left") or 0, -(i - 1) * step
     end
     return (i - 1) * step, 0
 end
 
--- The bar's size with `n` squares (Auto buff among them) of `px`.
-export function size(o: Orientation, n: number, px: number): (number, number)
+-- The bar's size with `n` squares (Auto buff among them) of `px`, its
+-- words where `text` puts them (right by default).
+export function size(o: Orientation, n: number, px: number, text: TextPlace?): (number, number)
     local count = math.max(1, n)
     local gap = face.gapOf(px)
+    local room = textRoom(text or "right")
     if o == "vertical" then
-        return px + TEXT_GAP + TEXT_W, count * px + (count - 1) * gap + face.UNDER
+        return px + room, count * px + (count - 1) * gap + face.UNDER
     end
-    return count * px + (count - 1) * gap + TEXT_GAP + TEXT_W, px + face.UNDER
+    return count * px + (count - 1) * gap + room, px + face.UNDER
 end
 
 -- Which side a list opens to, the bar's centre at (cx, cy) on a screen

@@ -1,11 +1,12 @@
 -- Units/Blessings/Bar/List: a class's list of secure buttons, one per
 -- player: each casts the normal blessing that player gets on them; the
 -- words (time, Missing, Out of range; in combat only the timers and the
--- prepared player marked); made and changed only out of combat.
+-- prepared player marked); made and changed only out of combat; its foot
+-- the class button's clicks and on whom (the button's only hover help).
 
 import test, expect, afterEach from "wowlua:test"
 import * as mock from "wowlua:mock"
-import ClassList, stateWords from "/Units/Blessings/Bar/List"
+import ClassList, stateWords, footLines, HEAD_H, ROW_H, FOOT_H, FOOT_LINES from "/Units/Blessings/Bar/List"
 import type ClassNeed, Target from "/Units/Blessings/Need"
 import expectNoErrors from "../../../../helpers"
 
@@ -83,7 +84,7 @@ local function rows()
     expect(mock.textOf(r1.name)).toBe("Oren")
     expect(mock.textOf(r1.state)).toBe("Missing")
     expect(mock.textOf(r2.state)).toBe("10m \194\183 Out of range")
-    expect(mock.textOf(list.foot)).toBe("Out of range: farther than 30 yards from you.")
+    expect(mock.textOf(list.foot)).toBe("Left click: Greater Blessing of Kings\nRight click: Blessing of Kings\nOut of range: over 30 yards from you.")
     -- one player: the second row hidden, no new wrap
     list:Prepare(priests({ target("Oren Ashdown", "party1", "kings", false, nil, true) }), wrap)
     expect(wrapped).toBe(2)
@@ -97,5 +98,33 @@ local function rows()
     expect(mock.textOf(r1.state)).toBe("")
     expect(r1.mark:GetAlpha()).toBe(1)
     expect((mock.textOf(list.head) or ""):find("on Oren", 1, true)).never.toBeNil()
-    expect(mock.textOf(list.foot)).toBe("Made before the pull: a click blesses that player.")
+    expect(mock.textOf(list.foot)).toBe("Left click: Greater Blessing of Kings\nRight click: Blessing of Kings\nAs set before the pull, or click a name.")
+    -- its height doesn't depend on the words (it can't change in a fight)
+    expect(list.frame:GetHeight()).toBe(HEAD_H + ROW_H + FOOT_H + 6)
+end
+
+@test("the foot: the class button's clicks, then on whom; out of range or in combat the last line says so")
+local function foot()
+    local c = priests({ target("Oren Ashdown", "party1", "kings", false, nil, true) })
+    expect(footLines(c, false, false)).toEqual({
+        "Left click: Greater Blessing of Kings",
+        "Right click: Blessing of Kings",
+        "On whoever needs it first, or click a name.",
+    })
+    expect(footLines(c, false, true)[3]).toBe("Out of range: over 30 yards from you.")
+    expect(footLines(c, true, true)[3]).toBe("As set before the pull, or click a name.")
+    -- without a Symbol of Kings: the normal blessing on the left click too
+    c.leftSpell = "Blessing of Kings"
+    expect(footLines(c, false, false)[1]).toBe("Left click: Blessing of Kings")
+    -- nothing to cast
+    c.leftSpell, c.rightSpell = nil, nil
+    expect(footLines(c, false, false)[2]).toBe("Right click: nothing to cast")
+    expect(#footLines(c, false, false)).toBe(FOOT_LINES)
+    -- the list, drawn: those lines in its foot
+    local parent = CreateFrame("Frame", nil, UIParent, "SecureHandlerStateTemplate")
+    local list = ClassList.new(parent, 3)
+    local drawn = priests({ target("Oren Ashdown", "party1", "kings", false, nil, true) })
+    list:Prepare(drawn, function(_: Button) end)
+    list:Draw(drawn, false)
+    expect(mock.textOf(list.foot)).toBe(table.concat(footLines(drawn, false, false), "\n"))
 end
