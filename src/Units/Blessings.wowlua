@@ -20,6 +20,7 @@
 --   Data      what there is to give, the protocol's numbers
 --   Wire      the protocol, read and written
 --   Store     who gives what, who may change it, in words
+--   Saved     your own assignments kept for this character
 --   Auto      auto-assign by the design's rule
 --   Roster    the group as read out of combat; your ranks and Symbols
 --   Sync      the addon messages, quiet mode, waiting out combat
@@ -42,6 +43,7 @@ import Store from "./Blessings/Store"
 import * as store from "./Blessings/Store"
 import type Paladin from "./Blessings/Store"
 import * as auto from "./Blessings/Auto"
+import * as saved from "./Blessings/Saved"
 import * as roster from "./Blessings/Roster"
 import type Roster, Player from "./Blessings/Roster"
 import Sync from "./Blessings/Sync"
@@ -108,6 +110,8 @@ export class BlessingsModule extends Module<typeof(DEFAULTS)>
     rosterAfterFight: boolean = false
     -- your blessings read again on the next frame
     needQueued: boolean = false
+    -- your saved assignments looked at (once a session; saved only after)
+    restored: boolean = false
 
     constructor()
         super({
@@ -151,6 +155,9 @@ export class BlessingsModule extends Module<typeof(DEFAULTS)>
 
     -- SUUUI_BLESSINGS_CHANGED(what), once a frame for any number of changes.
     function Changed(what: string)
+        if what == "assign" then
+            self:SaveMine()
+        end
         if self.pendingChanges[what] then
             return
         end
@@ -222,6 +229,9 @@ export class BlessingsModule extends Module<typeof(DEFAULTS)>
                 self.store:Remove(name)
             end
         end
+        -- (not read when the protocol started: your saved ones now, before
+        -- they're told)
+        self:RestoreMine()
         if before.group ~= r.group or before.leads ~= r.leads or before.paladin ~= r.paladin then
             self:Changed("access")
         end
@@ -251,6 +261,50 @@ export class BlessingsModule extends Module<typeof(DEFAULTS)>
             )
         end
         self:Changed("auras")
+    end
+
+    ----------------------------------------------------------------------------
+    -- Your own assignments kept across reloads and logins (Blessings/Saved)
+    ----------------------------------------------------------------------------
+
+    -- Your saved assignments put back as yours, once a session: when the
+    -- protocol starts (quiet known by then; Blessings/Sync tells them right
+    -- after) or at the first read of the group after it, for a paladin.
+    -- Quiet: the other blessing addon here owns them; nothing put back.
+    -- What you were given before (by your own clicks) stays, and is saved.
+    function RestoreMine()
+        if self.restored or self.quiet or not self.sync.started or not self.roster.paladin then
+            return
+        end
+        local me = self:Me()
+        if not me then
+            return
+        end
+        self.restored = true
+        local mine = self.store:Ensure(me, true)
+        local kept = saved.unpack(self:CharData().mine)
+        local blank = next(mine.classes) == nil and next(mine.exceptions) == nil and mine.aura == 0
+        if not blank or not kept then
+            self:SaveMine()
+            return
+        end
+        if saved.apply(self.store, me, kept) then
+            self:Changed("assign")
+            self:ReadNeed()
+        end
+    end
+
+    -- Your assignments saved as they are now (nothing given: none saved).
+    -- Not while quiet, nor before the saved ones were put back.
+    function SaveMine()
+        if not self.restored or self.quiet or not self.roster.paladin then
+            return
+        end
+        local me = self:Me()
+        local mine = me and self.store:Get(me)
+        if mine then
+            self:CharData().mine = saved.pack(mine)
+        end
     end
 
     ----------------------------------------------------------------------------

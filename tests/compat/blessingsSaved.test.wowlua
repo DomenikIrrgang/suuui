@@ -1,0 +1,43 @@
+-- A paladin's own blessing assignments saved with parts of a shape SuuUI
+-- never wrote (tests/profiles/blessings-saved.json: a blessing Forever
+-- hasn't, a class out of range, an exception without a class's number, an
+-- aura by name): at login the usable parts are put back as yours once the
+-- protocol starts, the rest dropped, and saved again in their shape; a
+-- /reload puts back the same.
+
+import test, expect, config from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as tbl from "wowlua:table"
+import * as DB from "/Core/DB"
+import internal M from "/Units/Blessings"
+import * as roster from "/Units/Blessings/Roster"
+import errorsSoFar from "../helpers"
+
+config({ profile = "blessings-saved" })
+
+@test("the usable parts put back as yours, the rest dropped and saved clean; after a /reload the same")
+local function putBack()
+    expect(M:IsPaladin()).toBe(true)
+    -- (the protocol starts a second after the module)
+    mock.advanceTime(1.5)
+    expect(M.restored).toBe(true)
+    local mine = assert(M.store:Get(assert(roster.nameOf("player"))))
+    expect(mine.classes[1]).toBe("kings")
+    expect(mine.classes[3]).toBeNil()
+    expect(mine.classes[5]).toBe("might")
+    expect(mine.classes[9]).toBeNil()
+    expect(assert(mine.exceptions["Brakka"]).blessing).toBe("wisdom")
+    expect(mine.exceptions["Seraphe Dawnward"]).toBeNil()
+    expect(mine.exceptions["Halden Dawnward"]).toBeNil()
+    expect(mine.aura).toBe(0)
+    expect(tbl.field(DB.db, "charData", "Player - Realm", "blessings", "mine")).toEqual({
+        classes = { [1] = "kings", [5] = "might" },
+        exceptions = { Brakka = { class = 4, blessing = "wisdom" } },
+        aura = 0,
+    })
+    expect(errorsSoFar()).toEqual({})
+    if mock.reloads() == 0 then
+        mock.reloadUI()
+    end
+    expect(mock.reloads()).toBe(1)
+end
