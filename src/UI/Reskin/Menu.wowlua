@@ -18,6 +18,7 @@ import * as draw from "/UI/Draw"
 import * as errors from "wowlua:errors"
 import * as tbl from "wowlua:table"
 import * as frames from "wowlua:frames"
+import isSecret, asNumber from "wowlua:secret"
 import atlasOf, isArt, markArt, fade, textures, fontStrings, skinOf, hideRegion, menuText from "./Registry"
 
 local S = T.space
@@ -171,13 +172,16 @@ local function rowsLook(st: MenuState): string
 end
 
 -- Whether a row has words in it (the game ends some menus, the unit menus,
--- with an empty spacer: the panel stopped a row too low, found in game).
+-- with an empty spacer: the panel stopped a row too low, found in game). A
+-- secret text counts as words: a unit menu's title (the unit's name) in a
+-- fight; compared, it errored ("attempt to compare a secret string value",
+-- found in game 2026-11-30).
 local function hasText(row: Frame): boolean
     local function any(f: Frame): boolean
         for _, fs in ipairs(fontStrings(f)) do
             if fs:IsShown() then
                 local t = fs:GetText()
-                if t and t ~= "" then
+                if isSecret(t) or (t ~= nil and t ~= "") then
                     return true
                 end
             end
@@ -300,7 +304,9 @@ export function reskinMenu(given: unknown)
     -- the game's frame keeps room under its rows for its own drop shadow: the
     -- panel ends under the last row instead, as far below it as the first
     -- row is below the top
-    local top = menu:GetTop()
+    -- (edges read as numbers: a row after a secret name may report its own
+    -- as secret, as anchored regions do in a fight)
+    local top = asNumber(menu:GetTop())
     local first: Frame?, firstTop: number? = nil, nil
     local last: Frame?, lastBottom: number? = nil, nil
     -- every line with words counts for the edges: the buttons, and titles
@@ -318,7 +324,7 @@ export function reskinMenu(given: unknown)
         end
     end
     for _, row in ipairs(lines) do
-        local t, b = row:GetTop(), row:GetBottom()
+        local t, b = asNumber(row:GetTop()), asNumber(row:GetBottom())
         if row:IsShown() and t and b and hasText(row) then
             if not firstTop or t > firstTop then
                 first, firstTop = row, t
@@ -330,7 +336,7 @@ export function reskinMenu(given: unknown)
     end
     st.panel:ClearAllPoints()
     -- (a scrolling menu's last row can sit below what shows: then all of it)
-    local bottom = menu:GetBottom()
+    local bottom = asNumber(menu:GetBottom())
     if top and first and firstTop and last and lastBottom and bottom and lastBottom >= bottom then
         local pad = math.max(0, top - firstTop)
         st.panel:SetPoint("TOPLEFT", menu, "TOPLEFT")
