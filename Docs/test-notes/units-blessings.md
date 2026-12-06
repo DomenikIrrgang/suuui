@@ -30,9 +30,9 @@ markers in `UI/UnitFrame`). Written on wowlua 0.13.17, 2026-12-06.
 - `C_Spell.IsSpellInRange` for group members: the emulator answers by
   distance; the game may answer secret (then "not known", taken as in
   range).
-- Forever binds Shift-B to Open all bags by default (the emulator's
-  Bindings_Camelot.xml), so the window's suggested key is left alone on a
-  fresh character; Shift-F is free there.
+- The game's default bindings (as the emulator has them) give Shift-B to
+  Open all bags and Shift-F to an action bar's button, so Auto buff's
+  suggested key stays unbound on a fresh character (the window has none).
 - A wrapped OnLeave runs only after a wrapped OnEnter on the same frame
   (`_wrapentered`, Blizzard's SecureHandlers.lua): the bar wraps both on
   every frame of a class's hover list.

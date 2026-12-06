@@ -4,8 +4,9 @@
 -- normal one on the right click; normal blessings without a Symbol of
 -- Kings, "N"); each class's list of secure buttons; Auto buff's spell and
 -- unit, "Next:" beside it, and its key onto the button; in combat the
--- attributes kept, counts gone, "Kept:"; "Show" and quiet hide it; the
--- settings' preview.
+-- attributes kept, counts gone, "Kept:"; always shown for a paladin, quiet
+-- hides it; a row or a column, the lists opening to the side that fits;
+-- its edit mode mover; the settings' preview.
 
 import test, expect, afterEach, beforeEach from "wowlua:test"
 import * as mock from "wowlua:mock"
@@ -13,6 +14,9 @@ import internal M from "/Units/Blessings"
 import Store from "/Units/Blessings/Store"
 import * as keys from "/Units/Blessings/Keys"
 import * as settings from "/Core/Settings"
+import * as editMode from "/EditMode/EditMode"
+import * as layout from "/Units/Blessings/Bar/Layout"
+import * as face from "/Units/Blessings/Bar/Face"
 import expectNoErrors from "../../../helpers"
 
 local KINGS, GREATER_KINGS = 20217, 25898
@@ -79,7 +83,8 @@ local function cleanup()
     M:SetQuiet(false)
     M.sync.incoming, M.sync.outbox, M.sync.echoes = {}, {}, {}
     M.store = Store.new()
-    settings.set("blessings", "barShow", "always")
+    settings.reset("blessings", "orientation")
+    settings.reset("blessings", "position")
     mock.setPlayer({ class = "WARRIOR" })
     M:ReadRoster()
     mock.advanceFrames(2)
@@ -206,22 +211,101 @@ local function combat()
     expect(mock.textOf(p.face.count)).toBe("1/1")
 end
 
-@test("Show: off and in a group; quiet hides it; the Auto key goes with it")
+@test("always shown for a paladin, alone too; quiet hides it and the Auto key goes with it")
 local function shown()
-    party(true)
+    mock.setPlayer({ class = "PALADIN" })
+    M:ReadRoster()
+    M:AutoAssign()
+    M:ReadNeed()
+    mock.advanceFrames(2)
     local b = bar()
+    b:Apply()
     expect(b.frame:IsShown()).toBe(true)
-    settings.set("blessings", "barShow", "off")
-    expect(b.frame:IsShown()).toBe(false)
-    expect(b:AutoReady()).toBe(false)
-    settings.set("blessings", "barShow", "group")
+    expect(settings.has("blessings", "barShow")).toBe(false)
+    party(true)
     expect(b.frame:IsShown()).toBe(true)
+    expect(b:AutoReady()).toBe(true)
     M:SetQuiet(true)
     mock.advanceFrames(2)
     expect(b.frame:IsShown()).toBe(false)
+    expect(b:AutoReady()).toBe(false)
     M:SetQuiet(false)
     mock.advanceFrames(2)
     expect(b.frame:IsShown()).toBe(true)
+end
+
+@test("horizontal: the squares in a row, Auto buff last; the lists open up from the lower half, down from the upper")
+local function horizontal()
+    party(true)
+    local b = bar()
+    expect(b.orientation).toBe("horizontal")
+    local first, second = assert(b.classes[b.shownIndices[1]]).button, assert(b.classes[b.shownIndices[2]]).button
+    local _, _, _, x1, y1 = first:GetPoint(1)
+    local _, _, _, x2, y2 = second:GetPoint(1)
+    expect(x2 - x1).toBe(face.SIZE + face.GAP)
+    expect(y2).toBe(y1)
+    local w, h = layout.size("horizontal", 4)
+    expect(b.frame:GetWidth()).toBe(w)
+    expect(b.frame:GetHeight()).toBe(h)
+    local _, _, _, ax = assert(b.auto):GetPoint(1)
+    expect(ax).toBe(3 * (face.SIZE + face.GAP))
+    -- the default place, the left edge's middle (just above it): up
+    expect(b.side).toBe("down")
+    settings.set("blessings", "position", { point = "BOTTOM", x = 0, y = 120 })
+    expect(b.side).toBe("up")
+    local list = assert(b.classes[b.shownIndices[1]]).list.frame
+    local point, rel, relPoint = list:GetPoint(1)
+    expect(point).toBe("BOTTOMLEFT")
+    expect(rel).toBe(first)
+    expect(relPoint).toBe("TOPLEFT")
+end
+
+@test("vertical: the squares in a column, each time under its square; the lists open right from the left half, left from the right")
+local function vertical()
+    party(true)
+    local b = bar()
+    settings.set("blessings", "orientation", "vertical")
+    expect(b.orientation).toBe("vertical")
+    local first, second = assert(b.classes[b.shownIndices[1]]).button, assert(b.classes[b.shownIndices[2]]).button
+    local _, _, _, x1, y1 = first:GetPoint(1)
+    local _, _, _, x2, y2 = second:GetPoint(1)
+    expect(x2).toBe(x1)
+    expect(y1 - y2).toBe(face.SIZE + face.UNDER + face.GAP)
+    local w, h = layout.size("vertical", 4)
+    expect(b.frame:GetWidth()).toBe(w)
+    expect(b.frame:GetHeight()).toBe(h)
+    expect(b.side).toBe("right")
+    local list = assert(b.classes[b.shownIndices[1]]).list.frame
+    local point, _, relPoint = list:GetPoint(1)
+    expect(point).toBe("TOPLEFT")
+    expect(relPoint).toBe("TOPRIGHT")
+    settings.set("blessings", "position", { point = "RIGHT", x = -28, y = 0 })
+    expect(b.side).toBe("left")
+    point, _, relPoint = list:GetPoint(1)
+    expect(point).toBe("TOPRIGHT")
+    expect(relPoint).toBe("TOPLEFT")
+    -- the attributes stay what they were
+    expect(first:GetAttribute("spell1")).never.toBeNil()
+end
+
+@test("edit mode: the bar's mover, its place per screen size; shown in edit mode only for a paladin")
+local function mover()
+    local function find(): editMode.MoverInfo?
+        for _, info in ipairs(editMode.movers()) do
+            if info.namespace == "blessings" and info.key == "position" then
+                return info
+            end
+        end
+        return nil
+    end
+    local info = assert(find())
+    expect(info.label).toBe("Blessing bar")
+    expect(info.frame).toBe(bar().frame)
+    expect(info.enabled).toBe(false)
+    expect(settings.isLayout("blessings", "position")).toBe(true)
+    expect(settings.isLayout("blessings", "orientation")).toBe(true)
+    party(true)
+    expect(assert(find()).enabled).toBe(true)
 end
 
 @test("not a paladin: no bar")

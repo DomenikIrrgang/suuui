@@ -62,8 +62,8 @@ export const DEFAULTS = {
     microButton = true,
     -- any paladin may change your blessings and aura
     freeAssign = false,
-    -- the bar: "always", "group" (in a group), "off"
-    barShow = "always",
+    -- the bar (always shown for a paladin): its buttons in a row or a column
+    orientation = "horizontal",
     -- a blessing with less left counts as missing (minutes)
     missingUnder = 5,
     -- frame markers: on, their look, where, how big
@@ -73,8 +73,9 @@ export const DEFAULTS = {
     markerSize = 14,
     -- a note when someone else changes what you give
     notify = true,
-    -- the bar's place (edit mode)
-    position = { point = "BOTTOM", x = 0, y = 300 } :: Position,
+    -- the bar's place (edit mode; per screen size, as every position): the
+    -- left edge's middle, clear of the HUD's centre, the chat and the group
+    position = { point = "LEFT", x = 28, y = 60 } :: Position,
 }
 
 local EMPTY_ROSTER: Roster = {
@@ -115,6 +116,8 @@ export class BlessingsModule extends Module<typeof(DEFAULTS)>
             description = "Who gives which blessing and aura: a window for paladins and the raid's leaders, a bar of class buttons with Auto buff, markers on group frames. Shared with paladins using SuuUI or another blessing addon.",
             api = "0.51",
             defaults = DEFAULTS,
+            -- (kept per screen size with the bar's position)
+            layout = { "orientation" },
         })
         self.sync = Sync.new(self)
     end
@@ -139,10 +142,11 @@ export class BlessingsModule extends Module<typeof(DEFAULTS)>
         return self.fighting or InCombatLockdown()
     end
 
-    -- Whether this character may see the window's controls at all: a
-    -- paladin, or leading.
+    -- Whether the micro menu offers the window: for paladins only (asked
+    -- 2026-12-06), with the setting on. Leaders who aren't paladins open it
+    -- with /suu blessings or its key.
     function Available(): boolean
-        return self:IsEnabled() and (self.roster.paladin or (self.roster.group ~= "solo" and self.roster.leads))
+        return self:IsEnabled() and self.roster.paladin and self:Get("microButton") == true
     end
 
     -- SUUUI_BLESSINGS_CHANGED(what), once a frame for any number of changes.
@@ -521,7 +525,7 @@ export class BlessingsModule extends Module<typeof(DEFAULTS)>
                 return self:Shown()
             end,
             Available = function(): boolean
-                return self:Available() and self:Get("microButton") == true
+                return self:Available()
             end,
         })
         -- the window and the bar follow what changed

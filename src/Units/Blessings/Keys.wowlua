@@ -1,15 +1,15 @@
 -- Units/Blessings/Keys.wowlua
 -- The ways in (design board "Settings · Blessing assignments"):
---   - Key Bindings › SuuUI › Blessing assignments (Shift-B suggested):
---     opens and closes the window;
+--   - Key Bindings › SuuUI › Blessing assignments: opens and closes the
+--     window; no key by default (asked 2026-12-06);
 --   - Key Bindings › SuuUI › Blessing Auto buff (Shift-F suggested): Auto
 --     buff's next cast. Its keys click the bar's secure Auto buff button
 --     (SuuUIBlessingAuto) through an override binding, set out of combat,
 --     so the key casts in a fight too (what was prepared before the pull);
 --     with the bar off the key only says why;
 --   - /suu blessings.
--- The suggested keys are bound once per character, for a paladin, only
--- when the action has no key yet and the key is free (nothing of the
+-- Auto buff's suggested key is bound once per character, for a paladin,
+-- only when the action has no key yet and the key is free (nothing of the
 -- player's is ever replaced); the settings' key fields change them.
 
 import SuuUI from "/Core/API"
@@ -19,8 +19,7 @@ import type BlessingsModule from "../Blessings"
 export const WINDOW_BINDING = "SUUUI_BLESSINGS"
 export const AUTO_BINDING = "SUUUI_BLESSING_AUTO"
 export const AUTO_BUTTON = "SuuUIBlessingAuto"
--- the suggested keys
-export const WINDOW_KEY = "SHIFT-B"
+-- Auto buff's suggested key (the window has none)
 export const AUTO_KEY = "SHIFT-F"
 
 local BLESSINGS = SuuUI.Services.BLESSINGS
@@ -65,24 +64,26 @@ export function bind(action: string, key: string?): boolean
     return true
 end
 
--- The suggested keys, once per character: only free keys for unbound
--- actions.
+-- Whether `key` is free for `action` (unbound, or bound to it already);
+-- nil: no key.
+export function free(key: string?, action: string): boolean
+    if not key then
+        return true
+    end
+    local taken = GetBindingAction(key)
+    return taken == nil or taken == "" or taken == action
+end
+
+-- Auto buff's suggested key, once per character: only a free key for an
+-- unbound action.
 export function offer(m: BlessingsModule)
     local cd = m:CharData()
     if cd.keysOffered or not m:IsPaladin() or InCombatLockdown() then
         return
     end
     cd.keysOffered = true
-    local changed = false
-    for _, pair in ipairs({ { WINDOW_BINDING, WINDOW_KEY }, { AUTO_BINDING, AUTO_KEY } }) do
-        local action, key = pair[1], pair[2]
-        local taken = GetBindingAction(key)
-        if #keysOf(action) == 0 and (taken == nil or taken == "") then
-            SetBinding(key, action)
-            changed = true
-        end
-    end
-    if changed then
+    if #keysOf(AUTO_BINDING) == 0 and free(AUTO_KEY, AUTO_BINDING) then
+        SetBinding(AUTO_KEY, AUTO_BINDING)
         SaveBindings(GetCurrentBindingSet())
     end
 end

@@ -1032,7 +1032,7 @@ The blessings module: who gives which blessing and aura, shared with paladins on
 
 | | |
 |---|---|
-| `SuuUI.UseService(SuuUI.Services.BLESSINGS)` | The window: `Toggle()`, `Open()`, `IsShown()`; `Available()`: whether its micro menu button shows (the module's setting, and you a paladin, or the leader or an assistant of a group) |
+| `SuuUI.UseService(SuuUI.Services.BLESSINGS)` | The window: `Toggle()`, `Open()`, `IsShown()`; `Available()`: whether its micro menu button shows (for paladins only, with the module's setting on) |
 | `SUUUI_BLESSINGS_CHANGED` | `what`: see *SuuUI's messages* |
 | Key bindings | `SUUUI_BLESSINGS` (the window), `SUUUI_BLESSING_AUTO` (Auto buff: while the blessing bar is ready its keys click the secure button `SuuUIBlessingAuto` through an override binding) |
 | Types | `BlessingsService` |

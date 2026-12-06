@@ -2,9 +2,11 @@
 -- The blessing bar (design board "the bar", option B "Icons", chosen
 -- 2026-12-06): one square class button for each class you give a blessing
 -- to (in the group), then Auto buff, and beside it what its next press
--- does. About 560px, real size; it moves in edit mode. For a paladin only;
--- off while another blessing addon runs on this character (quiet), and by
--- the setting "Show" (always, in a group, off).
+-- does. About 560px, real size; it moves in edit mode, its place kept per
+-- screen size like every HUD element's. Always shown for a paladin (asked
+-- 2026-12-06), alone too; off while another blessing addon runs on this
+-- character (quiet). Its squares in a row or a column (Orientation,
+-- Bar/Layout), the player lists opening to the side that fits.
 --
 -- Each class button is a secure action button prepared out of combat:
 -- left click the class's Greater Blessing on a player of the class within
@@ -34,12 +36,13 @@ import * as keys from "./Keys"
 import * as face from "./Bar/Face"
 import ClassFace, AutoFace from "./Bar/Face"
 import ClassList from "./Bar/List"
+import * as layout from "./Bar/Layout"
+import type Orientation from "./Bar/Layout"
 import type BlessingsModule from "../Blessings"
 
 local UI = SuuUI.UI
 
 -- the line beside Auto buff
-local TEXT_W = 170
 
 -- The blessing a class's button stands for: its Greater's, else its
 -- first exception's.
@@ -94,13 +97,17 @@ export class BlessingBar
     ready: boolean = false
     -- the preview's own faces
     preview: Frame? = nil
+    previewHosts: Frame[] = {}
+    -- as the last Prepare laid it out: the orientation, the lists' side
+    orientation: Orientation = "horizontal"
+    side: layout.Side = "up"
 
     constructor(m: BlessingsModule)
         self.m = m
         local f = CreateFrame("Frame", "SuuUIBlessingBar", SuuUI.Root, "SecureHandlerStateTemplate")
         self.frame = f
-        f:SetSize(face.SIZE + TEXT_W, face.SIZE + face.UNDER)
-        f:SetPoint("BOTTOM", SuuUI.Root, "BOTTOM", 0, 300)
+        f:SetSize(layout.size("horizontal", 1))
+        f:SetPoint("LEFT", SuuUI.Root, "LEFT", 28, 60)
         f:Hide()
     end
 
@@ -137,7 +144,6 @@ export class BlessingBar
             timer.container:SetAlpha(0)
         end
         local list = ClassList.new(self.frame, index)
-        list.frame:SetPoint("BOTTOMLEFT", b, "TOPLEFT", 0, 0)
         self.frame:SetFrameRef("list" .. index, list.frame)
         self.frame:SetFrameRef("class" .. index, b)
         self:wrapHover(b)
@@ -229,15 +235,21 @@ export class BlessingBar
         local list = st and st.classes or {}
         local used: { [number]: boolean } = {}
         self.shownIndices = {}
-        local x = 0
+        local o = self:Orientation()
+        local side = self:ListSide(o)
+        local point, relative, lx, ly = layout.listAnchor(side)
+        self.side = side
+        local n = 0
         for _, c in ipairs(list) do
             local cb = self:ClassButtonOf(c.index)
             used[c.index] = true
             self.shownIndices[#self.shownIndices + 1] = c.index
             local b = cb.button
+            n += 1
             b:ClearAllPoints()
-            b:SetPoint("TOPLEFT", self.frame, "TOPLEFT", x, 0)
-            x = x + face.SIZE + face.GAP
+            b:SetPoint("TOPLEFT", self.frame, "TOPLEFT", layout.slot(o, n))
+            cb.list.frame:ClearAllPoints()
+            cb.list.frame:SetPoint(point, b, relative, lx, ly)
             b:SetAttribute("type1", c.leftSpell and "spell" or nil)
             b:SetAttribute("spell1", c.leftSpell)
             b:SetAttribute("unit1", c.leftUnit)
@@ -270,14 +282,15 @@ export class BlessingBar
         -- Auto buff, last
         local auto = self:AutoButton()
         auto:ClearAllPoints()
-        auto:SetPoint("TOPLEFT", self.frame, "TOPLEFT", x, 0)
+        auto:SetPoint("TOPLEFT", self.frame, "TOPLEFT", layout.slot(o, n + 1))
         local nx = st and st.next
         auto:SetAttribute("type", nx and "spell" or nil)
         auto:SetAttribute("spell", nx and nx.spell or nil)
         auto:SetAttribute("unit", nx and nx.target.player.unit or nil)
         auto:Show()
         self.kept = nx
-        self.frame:SetSize(x + face.SIZE + 8 + TEXT_W, face.SIZE + face.UNDER)
+        self.frame:SetSize(layout.size(o, n + 1))
+        self.orientation = o
     end
 
     ----------------------------------------------------------------------------
@@ -324,18 +337,33 @@ export class BlessingBar
     -- Shown or not
     ----------------------------------------------------------------------------
 
-    -- Whether the bar belongs on screen now.
+    -- Whether the bar belongs on screen now: always for a paladin (unless
+    -- quiet, or hidden in edit mode).
     function Wanted(): boolean
         local m = self.m
-        local show = m:Get("barShow")
-        if not m:IsEnabled() or m.quiet or not m:IsPaladin() or show == "off" then
-            return false
-        end
-        if show == "group" and m.roster.group == "solo" then
+        if not m:IsEnabled() or m.quiet or not m:IsPaladin() then
             return false
         end
         local pos = m:Get("position")
         return not pos.hidden
+    end
+
+    function Orientation(): Orientation
+        return layout.orientationOf(self.m:Get("orientation"))
+    end
+
+    -- The side the lists open to, by where the bar sits now (its centre on
+    -- SuuUI's root; the screen's middle when it has no place yet).
+    function ListSide(o: Orientation): layout.Side
+        local f = self.frame
+        local rw, rh = SuuUI.Root:GetWidth(), SuuUI.Root:GetHeight()
+        local cx, cy = f:GetCenter()
+        local rx, ry = SuuUI.Root:GetLeft(), SuuUI.Root:GetBottom()
+        if not (cx and cy and rx and ry) or rw <= 0 or rh <= 0 then
+            return layout.listSide(o, 0, 0, 2, 2)
+        end
+        local scale = f:GetEffectiveScale() / SuuUI.Root:GetEffectiveScale()
+        return layout.listSide(o, cx * scale - rx, cy * scale - ry, rw, rh)
     end
 
     function Apply()
@@ -377,7 +405,7 @@ export class BlessingBar
                 return self:Wanted()
             end,
         })
-        m:WatchAll({ "barShow", "position" }, function()
+        m:WatchAll({ "orientation", "position" }, function()
             self:Apply()
         end)
         m:Watch("missingUnder", function()
@@ -428,19 +456,19 @@ export class BlessingBar
         local view = CreateFrame("Frame", nil, parent)
         self.preview = view
         local rows = previewClasses()
-        local x = 0
-        for _, c in ipairs(rows) do
+        local hosts: Frame[] = {}
+        for i, c in ipairs(rows) do
             local host = CreateFrame("Frame", nil, view)
             host:SetSize(face.SIZE, face.SIZE)
-            host:SetPoint("TOPLEFT", x, 0)
+            hosts[i] = host
             local fc = ClassFace.new(host)
             fc:SetClass(c.class)
             fc:Draw(face.classLook(c, false))
-            x = x + face.SIZE + face.GAP
         end
         local host = CreateFrame("Frame", nil, view)
         host:SetSize(face.SIZE, face.SIZE)
-        host:SetPoint("TOPLEFT", x, 0)
+        hosts[#hosts + 1] = host
+        self.previewHosts = hosts
         local af = AutoFace.new(host)
         af:Draw(
             data.BLESSINGS.kings.greaterIcon,
@@ -451,8 +479,23 @@ export class BlessingBar
             "Greater \194\183 3 to bless",
             "arcane"
         )
-        view:SetSize(x + face.SIZE + 8 + TEXT_W, face.SIZE + face.UNDER)
+        self:PlacePreview()
         return view
+    end
+
+    -- The preview's squares in the orientation chosen (the settings' row
+    -- changes it live).
+    function PlacePreview()
+        local view = self.preview
+        if not view then
+            return
+        end
+        local o = self:Orientation()
+        for i, host in ipairs(self.previewHosts) do
+            host:ClearAllPoints()
+            host:SetPoint("TOPLEFT", view, "TOPLEFT", layout.slot(o, i))
+        end
+        view:SetSize(layout.size(o, #self.previewHosts))
     end
 end
 

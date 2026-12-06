@@ -443,7 +443,7 @@ local function ledgerMigration()
     expect(keys()).toEqual({ "character", "bags", "ledger", "menu" })
 end
 
-@test("Blessing assignments' button: after Group Finder for a paladin, gone for a warrior alone and with its setting off; it opens the window")
+@test("Blessing assignments' button: after Group Finder for a paladin only, by its module's setting; never in a non-paladin's list or chips")
 local function blessingsButton()
     local function has(key: string): boolean
         for _, k in ipairs(keys()) do
@@ -453,11 +453,23 @@ local function blessingsButton()
         end
         return false
     end
+    local function chipped(): boolean
+        for _, k in ipairs(M:Get("buttons")) do
+            if k == "blessings" then
+                return true
+            end
+        end
+        return false
+    end
+    -- a warrior: no button, nothing in the saved list
     expect(has("blessings")).toBe(false)
+    expect(chipped()).toBe(false)
     mock.setPlayer({ class = "PALADIN" })
     Blessings:ReadRoster()
     mock.advanceFrames(2)
     expect(has("blessings")).toBe(true)
+    -- (not one of the buttons chosen here: the list stays as it was)
+    expect(chipped()).toBe(false)
     local list = keys()
     for i, k in ipairs(list) do
         if k == "blessings" then
@@ -474,31 +486,17 @@ local function blessingsButton()
     mock.advanceFrames(2)
     expect(has("blessings")).toBe(false)
     settings.set("blessings", "microButton", true)
+    -- a leader who isn't a paladin: none either
     mock.setPlayer({ class = "WARRIOR" })
+    local mate = mock.spawnUnit({ name = "Seraphe", lastName = "Dawnward", class = "PALADIN", player = true, reaction = "friendly" })
+    mock.group:add(mate)
     Blessings:ReadRoster()
     mock.advanceFrames(2)
+    expect(Blessings.roster.leads).toBe(true)
     expect(has("blessings")).toBe(false)
+    mock.group:leave()
+    Blessings:ReadRoster()
     expectNoErrors()
-end
-
-@test("a saved list of buttons from before Blessing assignments gets its button after Group Finder")
-local function blessingsMigration()
-    local function run(values: { [string]: unknown })
-        for _, m in ipairs(settingMigrations()) do
-            if m.namespace == "micromenu" and m.id == "blessingsButton" then
-                m.fn(values)
-            end
-        end
-    end
-    local old: { [string]: unknown } = { buttons = { "character", "groupfinder", "bags", "menu" } }
-    run(old)
-    expect(old.buttons).toEqual({ "character", "groupfinder", "blessings", "bags", "menu" })
-    local noFinder: { [string]: unknown } = { buttons = { "character", "menu" } }
-    run(noFinder)
-    expect(noFinder.buttons).toEqual({ "character", "menu", "blessings" })
-    local has: { [string]: unknown } = { buttons = { "blessings", "menu" } }
-    run(has)
-    expect(has.buttons).toEqual({ "blessings", "menu" })
 end
 
 @test("SuuUI's own Talents and Collections windows when those modules are on")

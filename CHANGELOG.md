@@ -4,9 +4,9 @@
 
 ### New
 
-- Blessing assignments: a window for paladins, and for the leader and assistants of any class, that shows who gives which blessing and aura, class by class with the players under each class (folded until you open them). Change your own, or everyone's as the leader or an assistant; Free assignment lets other paladins change yours. Auto-assign shares Kings, Might and Wisdom out by the number of paladins, with an aura each. Opens with `/suu blessings`, its key (Shift-B when free) or the micro menu's crown.
+- Blessing assignments: a window for paladins, and for the leader and assistants of any class, that shows who gives which blessing and aura, class by class with the players under each class (folded until you open them). Change your own, or everyone's as the leader or an assistant; Free assignment lets other paladins change yours. Auto-assign shares Kings, Might and Wisdom out by the number of paladins, with an aura each. Opens with `/suu blessings`, a key you choose in its settings or, for paladins, the micro menu's new hand.
 - Blessing assignments work with paladins using another blessing addon, both ways: you see and set each other's blessings and auras. With such an addon on your own character too, SuuUI only shows what was agreed and stays quiet.
-- Blessing bar: one button per class you bless, with how many have your blessing and the shortest time left. Left click casts the Greater Blessing, right click the normal one, and hovering shows a button for each player. Auto buff (Shift-F when free) casts the next blessing someone lacks and shows who is next. In combat the buttons keep casting what was set before the pull.
+- Blessing bar, always there for paladins: one button per class you bless, with how many have your blessing and the shortest time left. Left click casts the Greater Blessing, right click the normal one, and hovering shows a button for each player. Auto buff (Shift-F when that key is free) casts the next blessing someone lacks and shows who is next. In combat the buttons keep casting what was set before the pull. Move it in edit mode, as a row or a column.
 - Frame markers: party and raid frames can show who is missing your blessing, out of combat.
 - A note when someone else changes what you give.
 

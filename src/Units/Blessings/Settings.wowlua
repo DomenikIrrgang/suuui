@@ -27,8 +27,9 @@ local STAND_IN = UI.UnitStandIn(function(unit: string)
     return PEOPLE[tonumber(unit:match("(%d)$")) or 1] or PEOPLE[1]
 end)
 
--- A key binding's row: its field, bound to the game's binding.
-local function keyRow(label: string, description: string, action: string, suggested: string)
+-- A key binding's row: its field, bound to the game's binding; reset to
+-- the suggested key (nil: none).
+local function keyRow(label: string, description: string, action: string, suggested: string?)
     return {
         label = label,
         description = description,
@@ -46,11 +47,14 @@ local function keyRow(label: string, description: string, action: string, sugges
             keys.bind(action, type(value) == "string" and value or nil)
             return true
         end,
+        -- (the suggested key only when it is free: never taken from
+        -- something else of the player's or the game's)
         isDefault = function(): boolean
-            return keys.keysOf(action)[1] == suggested
+            local now = keys.keysOf(action)[1]
+            return now == suggested or (now == nil and not keys.free(suggested, action))
         end,
         reset = function()
-            keys.bind(action, suggested)
+            keys.bind(action, keys.free(suggested, action) and suggested or nil)
         end,
     }
 end
@@ -102,12 +106,12 @@ export function section(m: BlessingsModule): SettingsSection
                 title = "The window",
                 description = "Who gives which blessing and aura: for paladins, and for the leader and assistants of any class. Opens with /suu blessings, its key or the micro menu. Shared with paladins using SuuUI or another blessing addon.",
                 rows = {
-                    keyRow("Key", "Opens and closes Blessing assignments.", keys.WINDOW_BINDING, keys.WINDOW_KEY),
+                    keyRow("Key", "Opens and closes Blessing assignments.", keys.WINDOW_BINDING, nil),
                     {
                         key = "microButton",
                         label = "Micro menu button",
                         control = "toggle",
-                        description = "A crown after Group Finder.",
+                        description = "A hand after Group Finder, for paladins.",
                     },
                     {
                         key = "freeAssign",
@@ -122,15 +126,14 @@ export function section(m: BlessingsModule): SettingsSection
                 description = "Your class buttons: how many of each class have your blessing and the shortest time left, then Auto buff. Left click and the key cast Greater Blessings, right click normal ones, on whoever needs them first. In combat the buttons still cast what was set before the pull.",
                 rows = {
                     {
-                        key = "barShow",
-                        label = "Show",
+                        key = "orientation",
+                        label = "Orientation",
                         control = "segmented",
                         combat = true,
-                        description = "When the bar is on screen. Move it in edit mode (General › Appearance › Edit layout).",
+                        description = "The class buttons and Auto buff in a row or a column; the player lists open to the side that fits. Move the bar in edit mode (General › Appearance › Edit layout).",
                         options = {
-                            { value = "always", label = "Always" },
-                            { value = "group", label = "In a group" },
-                            { value = "off", label = "Off" },
+                            { value = "horizontal", label = "Horizontal" },
+                            { value = "vertical", label = "Vertical" },
                         },
                     },
                     {
@@ -216,7 +219,19 @@ export function draw(m: BlessingsModule)
     if not p then
         return
     end
+    -- the bar in its orientation; the frames under a row, beside a column
+    local vertical = m:Get("orientation") == "vertical"
+    local bar = m.bar
+    if bar then
+        bar:PlacePreview()
+    end
     for i, f in ipairs(p.frames) do
+        f:ClearAllPoints()
+        if vertical then
+            f:SetPoint("TOPRIGHT", p.view, "TOPRIGHT", 0, -(S["space-2"] + (i - 1) * 24))
+        else
+            f:SetPoint("TOP", p.view, "TOP", 0, -(100 + (i - 1) * 24))
+        end
         f:Refresh()
         f:SetPreviewIndicators((i == 2 and m:Get("markers")) and { previewMarker(m) } or nil)
     end
@@ -226,7 +241,7 @@ export function preview(m: BlessingsModule, parent: Frame): Frame
     local p = made
     if not p then
         local view = CreateFrame("Frame", nil, parent)
-        view:SetSize(296, 3 * 20 + 2 * 4 + 120)
+        view:SetSize(296, 300)
         view:SetClipsChildren(true)
         local frames: UnitFrame[] = {}
         for i = 1, #PEOPLE do
@@ -241,7 +256,6 @@ export function preview(m: BlessingsModule, parent: Frame): Frame
             f:SetScript("OnEnter", nil)
             f:SetScript("OnLeave", nil)
             f:EnableMouse(false)
-            f:SetPoint("TOP", view, "TOP", 0, -(100 + (i - 1) * 24))
             frames[i] = f
         end
         local fresh: Preview = { view = view, bar = nil, frames = frames }
@@ -264,7 +278,7 @@ end
 -- The preview follows the markers' settings (the module's watchers: gone
 -- with it).
 export function enable(m: BlessingsModule)
-    m:WatchAll({ "markers", "markerLook", "markerPoint", "markerSize" }, function()
+    m:WatchAll({ "markers", "markerLook", "markerPoint", "markerSize", "orientation" }, function()
         draw(m)
     end)
 end

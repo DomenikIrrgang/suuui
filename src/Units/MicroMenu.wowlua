@@ -5,8 +5,10 @@
 -- in combat too), plus the design's World map and Bags. Which ones show is
 -- a setting. An arcane diamond marks a button with something to act on
 -- (unspent talent points). The Ledger's button (0.48) while that module is
--- on; Blessing assignments' (0.51) while that module offers it (its
--- setting, and you a paladin, the leader or an assistant). Blizzard's micro menu is hidden while this runs
+-- on; Blessing assignments' (0.51) for paladins only, while that module
+-- offers it (its own setting, Micro menu button: not one of the buttons
+-- chosen here, so a non-paladin's list is never touched and the button
+-- never takes a slot for them). Blizzard's micro menu is hidden while this runs
 -- (its buttons stay, unseen, for SuuUI's to click); turned off, it's back.
 -- A built-in module written against the public API only.
 
@@ -37,7 +39,6 @@ local DEFAULTS = {
         "questlog",
         "guild",
         "groupfinder",
-        "blessings",
         "collections",
         "worldmap",
         "bags",
@@ -112,11 +113,11 @@ local ITEMS: Item[] = {
     { key = "guild", glyph = "people", label = "Guild & Communities", click = "GuildMicroButton" },
     { key = "groupfinder", glyph = "search", label = "Group Finder", click = "LFDMicroButton" },
     -- Blessing assignments (0.51, design page "Blessing assignments"): its
-    -- own window, through its service, while that module offers the button
-    -- (Key Bindings › SuuUI › Blessing assignments)
+    -- own window, through its service, for paladins while that module
+    -- offers the button (Key Bindings › SuuUI › Blessing assignments)
     {
         key = "blessings",
-        glyph = "crown",
+        glyph = "blessing",
         label = "Blessing assignments",
         bind = "SUUUI_BLESSINGS",
         onClick = function()
@@ -307,7 +308,7 @@ local function ledgerOn(): boolean
 end
 
 -- Whether Blessing assignments offers its button now (the module on, its
--- setting, you a paladin or leading).
+-- setting, you a paladin).
 local function blessingsOn(): boolean
     local svc = SuuUI.UseService(BLESSINGS)
     local fn = svc and svc.Available
@@ -371,7 +372,8 @@ local function buttonChips(parent: Frame, onChange: (values: string[]) -> ()): T
                 opts[#opts + 1] = { value = extra.key, label = extra.label or extra.key }
             end
         end
-        if available(item) then
+        -- (Blessing assignments' button is its module's own setting)
+        if available(item) and item.key ~= "blessings" then
             opts[#opts + 1] = { value = item.key, label = item.label }
         end
     end
@@ -466,7 +468,7 @@ class MicroMenuModule extends Module<typeof(DEFAULTS)>
                     end
                 end
             end
-            if chosen[item.key] and available(item) then
+            if (chosen[item.key] or item.key == "blessings") and available(item) then
                 out[#out + 1] = item
             end
         end
@@ -709,7 +711,8 @@ class MicroMenuModule extends Module<typeof(DEFAULTS)>
         end
         local list: MicroMenuItem[] = {}
         for _, item in ipairs(self.previewItems or {}) do
-            if chosen[item.key] and (item.key ~= "ledger" or ledgerOn()) and (item.key ~= "blessings" or blessingsOn()) then
+            local blessings = item.key == "blessings"
+            if (chosen[item.key] or blessings) and (item.key ~= "ledger" or ledgerOn()) and (not blessings or blessingsOn()) then
                 list[#list + 1] = item
             end
         end
@@ -1008,25 +1011,4 @@ M:Migrate("ledgerButton", function(values)
         end
     end
     list[#list + 1] = "ledger"
-end)
-
--- 0.51: Blessing assignments' button, after Group Finder, in the buttons of
--- a profile that chose its own before it came (a new profile has it by
--- default; it shows only while that module offers it)
-M:Migrate("blessingsButton", function(values)
-    local chosen = values.buttons
-    if type(chosen) ~= "table" then
-        return
-    end
-    local list = chosen :: unknown[]
-    local at = #list + 1
-    for i, k in ipairs(list) do
-        if k == "blessings" then
-            return
-        end
-        if k == "groupfinder" then
-            at = i + 1
-        end
-    end
-    table.insert(list, at, "blessings")
 end)

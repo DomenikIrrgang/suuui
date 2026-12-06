@@ -9,6 +9,7 @@ import internal M from "/Units/Blessings"
 import * as settingsPart from "/Units/Blessings/Settings"
 import * as keys from "/Units/Blessings/Keys"
 import * as settings from "/Core/Settings"
+import * as layout from "/Units/Blessings/Bar/Layout"
 import expectNoErrors, newParent from "../../../helpers"
 
 @afterEach
@@ -40,7 +41,7 @@ local function rows()
         "Key",
         "Micro menu button",
         "Free assignment",
-        "Show",
+        "Orientation",
         "Counts as missing under",
         "Auto buff key",
         "Show markers",
@@ -48,21 +49,51 @@ local function rows()
         "Position and size",
         "Notify on change",
     })
-    -- the window's key: the game's binding, reset to the suggested one
+    -- the window's key: the game's binding, none by default
     local keyRow = groups[1].rows[1]
     expect(assert(keyRow.get)()).toBe("")
+    expect(assert(keyRow.isDefault)()).toBe(true)
     assert(keyRow.set)("CTRL-B")
     expect(keys.keysOf(keys.WINDOW_BINDING)[1]).toBe("CTRL-B")
     expect(assert(keyRow.isDefault)()).toBe(false)
     assert(keyRow.reset)()
-    expect(keys.keysOf(keys.WINDOW_BINDING)[1]).toBe("SHIFT-B")
+    expect(#keys.keysOf(keys.WINDOW_BINDING)).toBe(0)
     expect(assert(keyRow.isDefault)()).toBe(true)
+    -- Auto buff's: reset to Shift-F only while it is free (the game's
+    -- default bindings give it to an action bar's button)
+    local autoRow = groups[2].rows[3]
+    local default = GetBindingAction("SHIFT-F")
+    expect(default ~= "").toBe(true)
+    assert(autoRow.reset)()
+    expect(#keys.keysOf(keys.AUTO_BINDING)).toBe(0)
+    expect(GetBindingAction("SHIFT-F")).toBe(default)
+    expect(assert(autoRow.isDefault)()).toBe(true)
+    SetBinding("SHIFT-F")
+    assert(autoRow.reset)()
+    expect(keys.keysOf(keys.AUTO_BINDING)[1]).toBe("SHIFT-F")
+    expect(assert(autoRow.isDefault)()).toBe(true)
+    keys.bind(keys.AUTO_BINDING, nil)
+    SetBinding("SHIFT-F", default)
 end
 
-@test("the preview: the bar and three frames; Oren's marker follows the look")
+@test("the preview: the bar at real size and three frames; a row or a column; Oren's marker follows the look")
 local function preview()
     local view = settingsPart.preview(M, newParent())
     expect(view:GetWidth()).toBe(296)
+    expect(view:IsShown()).toBe(true)
+    local bar = assert(M.bar)
+    local pv = assert(bar.preview)
+    local w, h = layout.size("horizontal", 10)
+    expect(pv:GetWidth()).toBe(w)
+    expect(pv:GetHeight()).toBe(h)
+    settings.set("blessings", "orientation", "vertical")
+    w, h = layout.size("vertical", 10)
+    expect(pv:GetWidth()).toBe(w)
+    expect(pv:GetHeight()).toBe(h)
+    -- the frames beside the column
+    local point = assert(bar.previewHosts[1]):GetPoint(1)
+    expect(point).toBe("TOPLEFT")
+    settings.reset("blessings", "orientation")
     settings.set("blessings", "markerLook", "square")
     settingsPart.draw(M)
     mock.advanceFrames(1)
