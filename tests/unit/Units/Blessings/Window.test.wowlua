@@ -1,9 +1,10 @@
 -- Units/Blessings/Window: the window, option C (by player). Its meta, the
 -- banners by state (a member's locks, a fight, quiet, a paladin not heard
--- from), the paladins' strip, the rule line, class rows collapsed at
--- first, Expand all and Collapse all, the menus of a class's and a
--- player's cell (greyed where another paladin gives it), the aura menu,
--- and the foot's buttons disabled with their reasons.
+-- from), the paladins' strip, no rule line (Auto-assign's tooltip gives
+-- the rule), class rows collapsed at first, Expand all and Collapse all,
+-- the menus of a class's and a player's cell (greyed where another paladin
+-- gives it), the aura menu, and the foot's buttons disabled with their
+-- reasons.
 
 import test, expect, afterEach from "wowlua:test"
 import * as mock from "wowlua:mock"
@@ -12,6 +13,7 @@ import Store from "/Units/Blessings/Store"
 import * as roster from "/Units/Blessings/Roster"
 import * as window from "/Units/Blessings/Window"
 import type BlessingWindow from "/Units/Blessings/Window"
+import type TooltipData from "/UI/Tooltip"
 import * as settings from "/Core/Settings"
 import expectNoErrors, captureMenus, choose from "../../../helpers"
 
@@ -107,7 +109,16 @@ local function solo()
     expect(textOf(w.rows[1].sub)).toBe("1 player")
     expect(textOf(w.rows[1].cells[1].words)).toBe("Nothing")
     expect(textOf(w.note)).toBe("Solo: you bless yourself.")
-    expect(textOf(w.rule):find("Auto-assign \194\183 1 paladin: ", 1, true)).never.toBeNil()
+    -- no rule line in the window: Auto-assign's tooltip gives the rule
+    expect((w :: any).rule).toBeNil()
+    for _, r in ipairs({ w.frame.content:GetRegions() }) do
+        if r:IsObjectType("FontString") then
+            expect(((r :: FontString):GetText() or ""):find("Auras:", 1, true)).toBeNil()
+        end
+    end
+    local tip = w.autoButton.tooltip
+    local desc = (type(tip) == "function" and tip(w.autoButton) or tip :: TooltipData).description
+    expect(desc).toBe("1 paladin: Kings to everyone. Auras: one per paladin, raid-wide.")
     expect(w.autoButton:IsEnabled()).toBe(true)
     expect(textOf(w.chips[1].name)).toBe(me())
     expect(w.chips[1].you:IsShown()).toBe(true)
