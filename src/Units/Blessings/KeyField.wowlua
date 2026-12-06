@@ -2,7 +2,8 @@
 -- A key binding's field in the settings (design board "Settings ·
 -- Blessing assignments": the window's Key and the Auto buff key): a
 -- 160px button with the key ("Shift-B", "Not bound"); a click waits for a
--- key ("Press a key…"): the key pressed (with Shift, Ctrl, Alt) binds it,
+-- key ("Press a key…"): the key pressed (with Shift, Ctrl, Alt, and
+-- Command on a Mac: META) binds it,
 -- Escape leaves it as it was, Backspace or Delete unbinds. Out of combat
 -- only (the game's bindings can't change in a fight). The row's onChange
 -- writes it (Blessings/Keys.bind through the row's set).
@@ -19,17 +20,33 @@ export function label(key: string?): string
     if not key or key == "" then
         return "Not bound"
     end
-    local out = key:gsub("SHIFT%-", "Shift-"):gsub("CTRL%-", "Ctrl-"):gsub("ALT%-", "Alt-"):gsub("META%-", "Meta-")
+    local out = key:gsub("SHIFT%-", "Shift-"):gsub("CTRL%-", "Ctrl-"):gsub("ALT%-", "Alt-"):gsub("META%-", "Cmd-")
     return out
 end
 
--- The binding a key press makes, with its modifiers ("SHIFT-F"); nil for a
--- modifier alone.
-export function chord(key: string, shift: boolean, ctrl: boolean, alt: boolean): string?
-    if key == "LSHIFT" or key == "RSHIFT" or key == "LCTRL" or key == "RCTRL" or key == "LALT" or key == "RALT" then
+-- a modifier pressed alone
+local MODIFIER_KEYS: { [string]: boolean } = {
+    LSHIFT = true,
+    RSHIFT = true,
+    LCTRL = true,
+    RCTRL = true,
+    LALT = true,
+    RALT = true,
+    LMETA = true,
+    RMETA = true,
+}
+
+-- The binding a key press makes, with its modifiers in the game's order
+-- ("ALT-CTRL-SHIFT-META-F"; META is a Mac's Command); nil for a modifier
+-- alone.
+export function chord(key: string, shift: boolean, ctrl: boolean, alt: boolean, meta: boolean?): string?
+    if MODIFIER_KEYS[key] then
         return nil
     end
     local out = key
+    if meta then
+        out = "META-" .. out
+    end
     if shift then
         out = "SHIFT-" .. out
     end
@@ -96,7 +113,7 @@ export class KeyField extends Frame
             self.onChange("")
             return
         end
-        local c = chord(key, IsShiftKeyDown(), IsControlKeyDown(), IsAltKeyDown())
+        local c = chord(key, IsShiftKeyDown(), IsControlKeyDown(), IsAltKeyDown(), IsMetaKeyDown and IsMetaKeyDown() or false)
         if not c then
             return
         end
