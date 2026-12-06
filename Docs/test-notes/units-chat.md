@@ -96,3 +96,29 @@ The checkpoint's (reviewed, kept): Chat's text work in `Chat/Lines`,
 ## Not tested, and why
 
 Nothing in these seven files.
+
+## Whisper windows (2026-12-06)
+
+What the tests (`tests/unit/Units/Chat/Whispers*`) can't show, to check in
+game with `/suu probe whispers` and by hand:
+
+- **Sending from the window's own box** in the client: the emulator lets
+  an addon's `C_ChatInfo.SendChatMessage` through out of combat and
+  refuses it in combat lockdown (as the client is said to), but it can't
+  tell whether the chat stays untainted afterwards; `/suu probe whispers
+  send` records the chat's taint before and after, and a line typed in a
+  fight later shows it. `Send.SEND_FROM_BOX` turns the box's sending off
+  (the 0.24 way: the chat line is set) should the probe say so.
+- **Battle.net whispers** aren't modelled (no Battle.net friends): their
+  account lookups are faked in the tests, and their events aren't fired
+  through the chat (the emulated chat breaks on a faked |K name).
+- **A secret sender, GUID or line ID** breaks the emulated chat's own link
+  code (LinkUtil's concat); only a secret text is fired. The window leaves
+  out any whisper whose sender or text is secret.
+- **Who** results aren't modelled: the read of `C_FriendList.GetWhoInfo`
+  is the Group Finder's, untested here.
+- **The secure Target button** is checked for its place, parent, macro and
+  hiding as a fight starts; that `/targetexact` reaches the player is the
+  game's to show.
+- **Notes** go through `SuuUI.Notify`, stubbed: the stack's own tests
+  cover the card.
