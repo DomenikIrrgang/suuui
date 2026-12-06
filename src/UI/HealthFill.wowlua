@@ -25,6 +25,19 @@
 --   healthFill.reactionToken(r)   -- UnitReaction's 1-8 → "reaction-hostile",
 --                                 -- "-neutral", "-friendly" (nil: unknown)
 --   healthFill.byReaction()       -- NPCs' reaction colours on?
+--   healthFill.engineClassColor(class)      -- the game's colour for a secret
+--                                           -- class token (its r, g, b secret)
+--   healthFill.paintSecretClass(bar, color) -- a player's class colour from it
+--
+-- A secret class (target of target's in dungeons, in and out of fights:
+-- /suu probe identity, 2026-12-06) can't name a token: the game gives its
+-- colour (C_ClassColor.GetClassColor takes the secret token) and paints it
+-- (SetVertexColor takes the secret numbers; SetGradient doesn't), so the
+-- toning is done in layers: the fill in the colour at 55% over a
+-- surface-sunk layer under it, and a black shade over it from 25% at its
+-- left end to none at its right for the deep end, the same arithmetic the
+-- readable look does. The game's class colours are the ones the theme's
+-- class tokens hold.
 
 import * as secret from "wowlua:secret"
 import tokens as T from "/Core/Tokens"
@@ -35,6 +48,14 @@ import * as draw from "./Draw"
 local looks: { [Texture]: string | false } = setmetatable({}, { __mode = "k" })
 -- each health bar's tapped stripes, made the first time it is tapped
 local stripes: { [StatusBar]: Texture } = setmetatable({}, { __mode = "k" })
+
+-- A secret class's look, and its colour per health texture.
+export const SECRET_CLASS = "class-secret"
+local secretColors: { [Texture]: ColorMixin } = setmetatable({}, { __mode = "k" })
+-- the layers a secret class is toned with, per health texture (made the
+-- first time one is shown)
+type Layers = { under: Texture, shade: Texture }
+local layers: { [Texture]: Layers } = setmetatable({}, { __mode = "k" })
 
 -- (the share of the colour over surface-sunk; the damage meter's)
 local SHARE = 0.55
@@ -103,8 +124,45 @@ local function fillColors(look: string | false | nil): (number, number, number, 
 end
 
 local function drawFill(tex: Texture)
-    local r1, g1, b1, r2, g2, b2 = fillColors(looks[tex])
+    local look = looks[tex]
+    local extra = layers[tex]
+    if look == SECRET_CLASS then
+        local c = secretColors[tex]
+        if c and extra and byClass() then
+            extra.under:SetVertexColor(draw.rgba("surface-sunk"))
+            extra.under:Show()
+            extra.shade:Show()
+            -- (the gradient white, the colour the vertices' own)
+            tex:SetGradient("HORIZONTAL", CreateColor(1, 1, 1, 1), CreateColor(1, 1, 1, 1))
+            tex:SetVertexColor(c.r, c.g, c.b, SHARE)
+            return
+        end
+        -- (class colours off: the fill)
+        look = false
+    end
+    if extra then
+        extra.under:Hide()
+        extra.shade:Hide()
+        tex:SetVertexColor(1, 1, 1, 1)
+    end
+    local r1, g1, b1, r2, g2, b2 = fillColors(look)
     tex:SetGradient("HORIZONTAL", CreateColor(r1, g1, b1, 1), CreateColor(r2, g2, b2, 1))
+end
+
+-- The surface-sunk layer under a secret class's fill and the shade over
+-- it, both following the fill.
+local function makeLayers(bar: StatusBar): Layers
+    local fill = bar:GetStatusBarTexture()
+    local under = bar:CreateTexture(nil, "BACKGROUND", nil, 7)
+    local shade = bar:CreateTexture(nil, "ARTWORK", nil, 7)
+    for _, t in ipairs({ under, shade }) do
+        t:SetPoint("TOPLEFT", fill, "TOPLEFT")
+        t:SetPoint("BOTTOMRIGHT", fill, "BOTTOMRIGHT")
+        t:SetColorTexture(1, 1, 1, 1)
+        t:Hide()
+    end
+    shade:SetGradient("HORIZONTAL", CreateColor(0, 0, 0, 1 - DEEP), CreateColor(0, 0, 0, 0))
+    return { under = under, shade = shade }
 end
 
 -- The stripes over a tapped bar's fill, anchored to the fill texture: they
@@ -123,7 +181,14 @@ end
 -- Paints a health bar: "tapped", a player's class token, or nil (the fill).
 export function paint(bar: StatusBar, look: string | false | nil)
     local tex = bar:GetStatusBarTexture()
+    if look == SECRET_CLASS and not secretColors[tex] then
+        -- (no colour given: the fill)
+        look = false
+    end
     looks[tex] = look or false
+    if look ~= SECRET_CLASS then
+        secretColors[tex] = nil
+    end
     draw.bind(tex, drawFill)
     local made = stripes[bar]
     if look == "tapped" then
@@ -131,6 +196,43 @@ export function paint(bar: StatusBar, look: string | false | nil)
     elseif made then
         made:Hide()
     end
+end
+
+-- The game's colour for a class token that may be secret (its r, g, b
+-- secret then); nil where the client has no C_ClassColor or refuses it.
+export function engineClassColor(class: unknown): ColorMixin?
+    local cc = C_ClassColor
+    local get = cc and cc.GetClassColor
+    -- (never compared: it may be secret; a nil one fails in the pcall)
+    if not get then
+        return nil
+    end
+    local ok, color = pcall(get, class :: any :: string)
+    if not ok or type(color) ~= "table" then
+        return nil
+    end
+    return color
+end
+
+-- Paints a health bar in a secret class's colour (engineClassColor), toned
+-- as a class look by the layers above. Painted again each time: two secret
+-- classes can't be told apart.
+export function paintSecretClass(bar: StatusBar, color: ColorMixin)
+    local tex = bar:GetStatusBarTexture()
+    secretColors[tex] = color
+    if not layers[tex] then
+        layers[tex] = makeLayers(bar)
+    end
+    paint(bar, SECRET_CLASS)
+end
+
+-- The layers under and over a secret class's fill (tests; nil: none made).
+export function layersOf(bar: StatusBar): (Texture?, Texture?)
+    local l = layers[bar:GetStatusBarTexture()]
+    if not l then
+        return nil, nil
+    end
+    return l.under, l.shade
 end
 
 -- A health bar's tapped stripes (nil: it was never tapped).

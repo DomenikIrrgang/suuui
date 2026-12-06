@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Unit frames: target of target shows a player's class colour again in dungeons (health bar, class diamond and name). It showed the plain health colour there, as the game hides who the target's target is. A class colour the game hid during a fight is also read again once it can be.
+
 ## 0.25.0 (2026-12-02)
 
 ### New

@@ -1364,6 +1364,10 @@ export class UnitFrame extends Button
     -- poll, the fight's end). Target of target's class is secret in
     -- dungeons, in and out of fights (/suu probe identity, 2026-12-06).
     classHidden: boolean = false
+    -- a player's secret class's colour, from the game (its r, g, b secret:
+    -- painted by the engine, never read), and the one the fill has
+    fillSecret: ColorMixin? = nil
+    fillSecretShown: ColorMixin? = nil
     -- what the health fill was painted as: "tapped", a class or reaction
     -- token, or false
     fillLook: string | false = false
@@ -1735,7 +1739,22 @@ export class UnitFrame extends Button
     -- colours are on: UI/HealthFill decides at paint time), else the fill.
     function PaintHealth()
         -- (an NPC's reaction colour when reaction colours are on, as well)
-        local look: string | false = self.tappedLook and "tapped" or self.fillClass or self.fillReaction or false
+        local hidden = self.fillSecret
+        local look: string | false = self.tappedLook and "tapped" or self.fillClass or
+            (hidden and healthFill.SECRET_CLASS) or
+            self.fillReaction or
+            false
+        if look == healthFill.SECRET_CLASS and hidden then
+            -- (a secret class: painted again for each colour the game gave,
+            -- as two can't be compared)
+            if hidden ~= self.fillSecretShown or look ~= self.fillLook then
+                self.fillLook = look
+                self.fillSecretShown = hidden
+                healthFill.paintSecretClass(self.health, hidden)
+            end
+            return
+        end
+        self.fillSecretShown = nil
         if look ~= self.fillLook then
             self.fillLook = look
             healthFill.paint(self.health, look)
@@ -2008,6 +2027,13 @@ export class UnitFrame extends Button
         local isPlayer = uiText.flag(playerAnswer)
         local _, class = A.UnitClass(u)
         self.classHidden = (isPlayer or secret.isSecret(playerAnswer)) and secret.isSecret(class)
+        -- a player's secret class: its colour from the game, painted by the
+        -- engine (fill, diamond, name); never for an NPC's class
+        local hiddenColor: ColorMixin? = nil
+        if isPlayer and secret.isSecret(class) then
+            hiddenColor = healthFill.engineClassColor(class)
+        end
+        self.fillSecret = hiddenColor
         local classColor: string? = nil
         if isPlayer and not secret.isSecret(class) and class then
             classColor = "class-" .. class:lower()
@@ -2044,6 +2070,13 @@ export class UnitFrame extends Button
             draw.paint(self.classDot, classColor)
             self.classDot:Show()
             marker = self.classDot
+        elseif hiddenColor then
+            local c = hiddenColor
+            draw.bind(self.classDot, function(t: Texture)
+                t:SetVertexColor(c.r, c.g, c.b)
+            end)
+            self.classDot:Show()
+            marker = self.classDot
         end
 
         -- The name: class colour for players, reaction colour for hostile and
@@ -2056,6 +2089,15 @@ export class UnitFrame extends Button
         elseif classColor then
             -- (on a class-coloured bar the class name can't be read: ink)
             self.name:SetColor(healthFill.byClass() and "ink" or classColor)
+        elseif hiddenColor then
+            if healthFill.byClass() then
+                self.name:SetColor("ink")
+            else
+                local c = hiddenColor
+                draw.bind(self.name, function(t: FontString)
+                    t:SetTextColor(c.r, c.g, c.b)
+                end)
+            end
         elseif reaction and healthFill.byReaction() then
             -- (on a reaction-coloured bar the reaction's name can't be read: ink)
             self.name:SetColor("ink")

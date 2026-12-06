@@ -1118,14 +1118,14 @@ local function hiddenClass(state: { hidden: boolean }): { [string]: unknown }
     return a
 end
 
-@test("a player's secret class: no class colour; the poll reads it again once readable")
+@test("a player's secret class: no class token (the game's colour instead); the poll reads it again once readable")
 local function secretClassPoll()
     local state = { hidden = true }
     local f = keep(uf.unitFrame(parent, "player", { poll = 0.2, api = asApi(hiddenClass(state)) }))
     f:Activate()
     expect(f.classHidden).toBe(true)
     expect(f.fillClass).toBeNil()
-    expect(f.classDot:IsShown()).toBe(false)
+    expect(assert(paints[f.classDot]).kind).toBe("fn")
     -- still secret: read again each tick, drawn the same
     local identity = mock.spy()
     local real = f.UpdateIdentity
@@ -1176,6 +1176,81 @@ local function secretClassFightEnd()
     who:Refresh()
     expect(who.classHidden).toBe(true)
     f:Deactivate()
+end
+
+@test(
+    "a player's secret class: the game's colour on the fill, the diamond and the name, by the engine; readable again: the token"
+)
+local function secretClassColour()
+    -- (the game's colour for a secret token is secret: the emulated client's
+    -- isn't, so made so here)
+    local function hidden(v: number): number
+        return mock.secret(v) :: any :: number
+    end
+    mock.stub(C_ClassColor, "GetClassColor", function(_: string): ColorMixin
+        return CreateColor(hidden(1), hidden(1), hidden(1), 1)
+    end)
+    local state = { hidden = true }
+    local f = keep(uf.unitFrame(parent, "player", { api = asApi(hiddenClass(state)) }))
+    f:Activate()
+    -- class colours off (this file's default): the theme's fill, the
+    -- diamond and the name in the class colour, set by the engine
+    expect(f.fillSecret).never.toBeNil()
+    expect(healthFill.lookOf(f.health)).toBe(healthFill.SECRET_CLASS)
+    local under, shade = healthFill.layersOf(f.health)
+    expect(assert(under):IsShown()).toBe(false)
+    expect(f.classDot:IsShown()).toBe(true)
+    expect(assert(paints[f.classDot]).kind).toBe("fn")
+    expect(assert(paints[f.name]).kind).toBe("fn")
+    -- class colours on: the fill toned in its layers, the name ink
+    settings.setAccount("healthColor", "class")
+    themes.apply()
+    expect(assert(under):IsShown()).toBe(true)
+    expect(assert(shade):IsShown()).toBe(true)
+    expect(tokenOf(f.name)).toBe("ink")
+    expect(assert(paints[f.classDot]).kind).toBe("fn")
+    -- a health update paints nothing anew; a new identity does
+    local painted = mock.spy()
+    local real = healthFill.paintSecretClass
+    mock.stub(healthFill, "paintSecretClass", function(bar: StatusBar, color: ColorMixin)
+        painted()
+        real(bar, color)
+    end)
+    f:PaintHealth()
+    expect(painted).never.toHaveBeenCalled()
+    f:UpdateIdentity()
+    expect(painted).toHaveBeenCalledTimes(1)
+    -- readable again: the class token, the layers away
+    state.hidden = false
+    f:UpdateIdentity()
+    expect(f.fillSecret).toBeNil()
+    expect(healthFill.lookOf(f.health)).toBe("class-priest")
+    expect(assert(under):IsShown()).toBe(false)
+    expect(tokenOf(f.classDot)).toBe("class-priest")
+    f:Deactivate()
+    expectNoErrors()
+end
+
+@test("a secret class that isn't surely a player's: no class colour (an NPC's, or one whose \"a player?\" is secret)")
+local function secretClassNotPlayer()
+    local npc = hiddenClass({ hidden = true })
+    npc.UnitIsPlayer = function(_: string): boolean
+        return false
+    end
+    local mob = keep(uf.unitFrame(parent, "player", { api = asApi(npc) }))
+    mob:Refresh()
+    expect(mob.fillSecret).toBeNil()
+    expect(healthFill.lookOf(mob.health)).never.toBe(healthFill.SECRET_CLASS)
+    expect(mob.classDot:IsShown()).toBe(false)
+    local maybe = hiddenClass({ hidden = true })
+    maybe.UnitIsPlayer = function(_: string): unknown
+        return mock.secret(true)
+    end
+    local who = keep(uf.unitFrame(parent, "player", { api = asApi(maybe) }))
+    who:Refresh()
+    expect(who.fillSecret).toBeNil()
+    expect(who.classDot:IsShown()).toBe(false)
+    expectNoErrors()
 end
 
 @test("the row: a long name gets the room the meta and badges leave")

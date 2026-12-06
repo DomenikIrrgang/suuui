@@ -229,6 +229,18 @@ blank `GetRealmName()` and `GetNormalizedRealmName()`; `setPlayer` without a
 tests stub it to 0), and it differs from the GUID's ID (4618 against
 `Player-4621-…`), where the game gave the same number for both.
 
+<a id="v8"></a>
+
+### V8. `C_ClassColor.GetClassColor` of a secret class token: plain numbers in the VM, secret in the game
+
+On WoW Forever (1.60.1.71309, `/suu probe identity`, 2026-12-06) the colour
+the game gives for a secret class token (target of target's `UnitClass` in a
+dungeon) has secret `r`, `g`, `b`; `SetVertexColor`, `SetStatusBarColor` and
+`SetTextColor` take them from addon code. In `wowlua test` (0.13.17) the
+same call gives plain numbers. The tests of UI/HealthFill and UI/UnitFrame
+make the colour secret themselves (`CreateColor(mock.secret(…), …)`, a stub
+of `GetClassColor`).
+
 ## 2. Compiler and tooling issues
 
 C1–C3 are the original entries. Entries marked *pattern* are by the spec, not

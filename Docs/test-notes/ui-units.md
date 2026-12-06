@@ -138,6 +138,48 @@ player made a mage, in combat too. The band's size is measured from the
 fills' edges (wowlua V45), and the power is set by the tests (V44: a cast
 spends nothing in the emulator).
 
+## Secret classes (UI/UnitFrame, UI/HealthFill, 2026-12-06)
+
+What `/suu probe identity` recorded on Forever (1.60.1.71309, a dungeon in
+a party, two runs, 99 samples, 72 in fights):
+
+- **Target of target** (a group member or a mob): `UnitClass` (all three
+  returns), `UnitClassBase`, `UnitGUID`, `UnitName` and
+  `UnitIsUnit(tt, "player")` are secret, **in and out of fights**;
+  `C_Secrets.ShouldUnitIdentityBeSecret` and `ShouldUnitComparisonBeSecret`
+  answer true (readable). `UnitIsPlayer`, `UnitReaction`, `UnitInParty`,
+  `UnitPlayerControlled`, `UnitIsFriend`, `UnitCanAttack` and
+  `UnitAffectingCombat` stay readable. `UnitIsUnit(tt, "party1")` and
+  `UnitIsUnit("party1", tt)` give nil (not a secret):
+  `C_Secrets.CanCompareUnitTokens(tt, "party1")` is false, while
+  `CanCompareUnitTokens(tt, "player")` is true.
+- **Target**, a mob in a dungeon: class, GUID and name secret (identity),
+  comparisons readable (`UnitIsUnit(target, "player")`, `"party1"`).
+  Target as a party member, and `party1` itself: everything readable.
+- **Painting from a secret class** works from addon code:
+  `C_ClassColor.GetClassColor(secret token)` gives a colour with secret
+  `r`, `g`, `b`, and `Texture:SetVertexColor`, `StatusBar:SetStatusBarColor`
+  and `FontString:SetTextColor` take it (29 samples, all "ok");
+  `SetAlphaFromBoolean` takes the secret "is it you?". `SetGradient` and
+  colour curves' `Evaluate` don't take secrets (the API documentation). The
+  `tintColor` argument multiplies (paladin 0.957 0.549 0.729; grey 0.5
+  tint: 0.478 0.275 0.365; red: 0.957 0 0).
+- Threat (`UnitThreatSituation`, `UnitDetailedThreatSituation` of you and
+  the party on the target) stays readable, but who holds threat isn't
+  surely who the mob attacks: not used.
+
+So a player whose class is secret (`UnitIsPlayer` readable true) gets the
+game's class colour, painted by the engine: the health fill at 55% over a
+surface-sunk layer with a black shade from 25% to none for the deep end
+(the readable look's arithmetic, in layers; HealthFill), the class diamond
+by `SetVertexColor` and, with class-coloured health off, the name by
+`SetTextColor` (both kept with `draw.bind`, so a theme's repaint keeps
+them). A secret class whose "a player?" is secret or false gets none. The
+class is read again by the target-of-target poll while it is secret and by
+every frame at a fight's end. The emulator answers `GetClassColor` of a
+secret token with plain numbers ([V8](../wowlua-port-notes.md#v8)), so the
+tests make the colour secret themselves.
+
 ## Not tested, and why
 
 - What the engine draws inside aura containers (icons, timers, dispel

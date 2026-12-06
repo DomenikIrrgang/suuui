@@ -4,6 +4,7 @@
 -- colour).
 
 import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
 import tokens as T from "/Core/Tokens"
 import * as healthFill from "/UI/HealthFill"
 import * as draw from "/UI/Draw"
@@ -200,5 +201,63 @@ local function castThemed()
     expect(castDrawn(tex, { gr, gg, gb, 0, gr, gg, gb, 0.5 })).toBe(true)
     settings.setAccount("castColor", nil)
     themes.apply()
+    expectNoErrors()
+end
+
+@test("a secret class: the game's colour, toned in layers over and under the fill; class colours off: the fill")
+local function secretClass()
+    settings.setAccount("healthColor", "class")
+    themes.apply()
+    local b = healthBar()
+    local fill = b:GetStatusBarTexture()
+    watchGradient(fill)
+    -- no colour for nothing; a secret token's colour is secret
+    expect(healthFill.engineClassColor(nil)).toBeNil()
+    expect(healthFill.engineClassColor(mock.secret("MAGE"))).never.toBeNil()
+    -- (the emulated client answers a secret token with plain numbers; the
+    -- game's are secret, probed 2026-12-06: a colour of secret numbers here)
+    local function hidden(v: number): number
+        return mock.secret(v) :: any :: number
+    end
+    local color = CreateColor(hidden(0.41), hidden(0.8), hidden(0.94), 1)
+    -- the look without a colour: the fill
+    healthFill.paint(b, healthFill.SECRET_CLASS)
+    expect(healthFill.lookOf(b)).toBe(false)
+    healthFill.paintSecretClass(b, color)
+    expect(healthFill.lookOf(b)).toBe(healthFill.SECRET_CLASS)
+    local under, shade = healthFill.layersOf(b)
+    local u, sh = assert(under), assert(shade)
+    expect(u:IsShown()).toBe(true)
+    expect(sh:IsShown()).toBe(true)
+    -- under it surface-sunk; the fill's gradient white (its colour the
+    -- vertices', secret)
+    local ur, ug, ub = u:GetVertexColor()
+    local sr, sg, sb = draw.rgba("surface-sunk")
+    expect(near(ur, sr) and near(ug, sg) and near(ub, sb)).toBe(true)
+    local g = assert(gradients[fill])
+    expect(near(g[1], 1) and near(g[4], 1)).toBe(true)
+    -- both follow the fill
+    expect((u:GetRight() or 0) - (u:GetLeft() or 0)).toBeCloseTo(80, 1)
+    expect((sh:GetRight() or 0) - (sh:GetLeft() or 0)).toBeCloseTo(80, 1)
+    -- class colours off: the theme's fill, the layers away; on again: back
+    settings.setAccount("healthColor", "theme")
+    themes.apply()
+    expect(u:IsShown()).toBe(false)
+    expect(sh:IsShown()).toBe(false)
+    local fr = draw.rgba("unit-fill")
+    expect(near(assert(gradients[fill])[4], fr)).toBe(true)
+    settings.setAccount("healthColor", "class")
+    themes.apply()
+    expect(u:IsShown()).toBe(true)
+    -- a readable class: its toned gradient, the layers away, the vertices white
+    healthFill.paint(b, "class-mage")
+    expect(u:IsShown()).toBe(false)
+    expect(sh:IsShown()).toBe(false)
+    local r1, _, _, r2 = healthFill.classColors("class-mage")
+    g = assert(gradients[fill])
+    expect(near(g[1], r1) and near(g[4], r2)).toBe(true)
+    local vr, vg, vb, va = fill:GetVertexColor()
+    expect({ vr, vg, vb, va }).toEqual({ 1, 1, 1, 1 })
+    settings.setAccount("healthColor", nil)
     expectNoErrors()
 end
