@@ -241,6 +241,23 @@ same call gives plain numbers. The tests of UI/HealthFill and UI/UnitFrame
 make the colour secret themselves (`CreateColor(mock.secret(…), …)`, a stub
 of `GetClassColor`).
 
+<a id="v9"></a>
+
+### V9. The world map opened with addon-written zoom in combat: its quest pins refused in the game, not in the VM
+
+In game (2026-12-02 and 05, 0.24.0-alpha+8560dd0) the world map opened in a
+fight with M logged "Blocked in combat: Button:SetPassThroughButtons()"
+(`AcquirePin`'s `CheckMouseButtonPassthrough` for a quest pin), and the
+taint scan listed `WorldMapFrame.ScrollContainer`'s `zoomLevels`,
+`baseScale`, `targetScale`, scroll extents, `targetScrollX/Y` and `viewRect`
+as written by SuuUI. In `wowlua test` (0.13.17) a map pin link clicked in
+SuuUI's chat lines (the game's handler runs from addon code:
+`OpenMapToUserWaypoint`, `SetMapID` on another map) leaves those very fields
+addon-written, and they stay so after the map closes, but the map opened
+with its key in combat then refuses nothing. The tests check the fields with
+`issecurevariable` (`toBeSecure`) instead of a refusal. The map's sizing (a
+scale, Units/Windows/WorldMap) leaves them secure in the VM.
+
 ## 2. Compiler and tooling issues
 
 C1–C3 are the original entries. Entries marked *pattern* are by the spec, not
