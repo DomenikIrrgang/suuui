@@ -19,7 +19,6 @@
 - Chat: clicking a map pin link ("[Map Pin Location]") sets the pin and tells you where it is, instead of opening the map. Opened that way, the world map later failed to open in a fight ("Blocked in combat").
 - Social: opening it in a fight no longer reports "Blocked in combat" (SuuUI tried to bring it to the front and move it into the window row). It joins the row once the fight ends.
 - Menus: right-clicking a unit in a fight no longer causes an error when its name is hidden by the game.
-- Keys: Command (Cmd) on a Mac works as a modifier in every place you set a key: keybind mode, the spellbook's bind mode, Mouseover bindings and the blessing key fields. The blessing key fields also name keys as the rest of SuuUI does ("Shift-Button 4").
 
 ## 0.25.0 (2026-12-02)
 
