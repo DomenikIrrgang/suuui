@@ -1,0 +1,111 @@
+-- Units/Blessings/Store: paladins, their Greater per class, exceptions and
+-- auras; what each gives a player; who may change whom; what a paladin
+-- gives, in words.
+
+import test, expect, afterEach from "wowlua:test"
+import Store, mayChange, describe, signature from "/Units/Blessings/Store"
+import expectNoErrors from "../../../helpers"
+
+@afterEach
+local function noErrors()
+    expectNoErrors()
+end
+
+@test("changes say whether anything changed; you first, then by name")
+local function changes()
+    local s = Store.new()
+    s:Ensure("Seraphe")
+    s:Ensure("Aldric", true)
+    expect(s:SetClass("Aldric", 3, "kings")).toBe(true)
+    expect(s:SetClass("Aldric", 3, "kings")).toBe(false)
+    expect(s:SetEvery("Seraphe", "wisdom")).toBe(true)
+    expect(s:SetEvery("Seraphe", "wisdom")).toBe(false)
+    expect(s:SetAura("Seraphe", 3)).toBe(true)
+    expect(s:SetAura("Seraphe", 3)).toBe(false)
+    local list = s:List()
+    expect(list[1].name).toBe("Aldric")
+    expect(list[1].you).toBe(true)
+    expect(list[1].source).toBe("suuui")
+    expect(list[2].source).toBe("none")
+    expect(s:Count()).toBe(2)
+end
+
+@test("exceptions: a normal blessing on one player instead of the class's")
+local function exceptions()
+    local s = Store.new()
+    s:SetEvery("Seraphe", "wisdom")
+    expect(s:SetException("Seraphe", "Brakka", 4, "might")).toBe(true)
+    expect(s:SetException("Seraphe", "Brakka", 4, "might")).toBe(false)
+    local key, exc = s:GivesTo("Seraphe", "Brakka", "DRUID")
+    expect(key).toBe("might")
+    expect(exc).toBe(true)
+    key, exc = s:GivesTo("Seraphe", "Thessaly", "DRUID")
+    expect(key).toBe("wisdom")
+    expect(exc).toBe(false)
+    expect(s:ExceptionsIn("Seraphe", 4).Brakka).never.toBeNil()
+    expect(next(s:ExceptionsIn("Seraphe", 9))).toBeNil()
+    expect(s:SetException("Seraphe", "Brakka", 4, nil)).toBe(true)
+    expect(s:SetException("Seraphe", "Brakka", 4, nil)).toBe(false)
+    expect(s:SetExceptions("Seraphe", { Tulu = { class = 9, blessing = "might" } })).toBe(true)
+    expect(s:SetExceptions("Seraphe", {})).toBe(true)
+    expect(next(assert(s:Get("Seraphe")).exceptions)).toBeNil()
+end
+
+@test("clear: one paladin's or everyone's; SKIP keeps the auras")
+local function clearing()
+    local s = Store.new()
+    s:SetEvery("Aldric", "kings")
+    s:SetAura("Aldric", 1)
+    s:SetEvery("Seraphe", "might")
+    s:SetAura("Seraphe", 3)
+    expect(s:Clear("Aldric", true)).toBe(true)
+    expect(assert(s:Get("Aldric")).aura).toBe(1)
+    expect(s:ClearAll(false)).toBe(true)
+    expect(assert(s:Get("Seraphe")).aura).toBe(0)
+    expect(s:Clear("Nobody", false)).toBe(false)
+end
+
+@test("who gives it already; the group's paladins kept, you always")
+local function givenAndKept()
+    local s = Store.new()
+    s:Ensure("Aldric", true)
+    s:SetClass("Aldric", 4, "kings")
+    expect(s:GivenBy("kings", 4, "Seraphe")).toBe("Aldric")
+    expect(s:GivenBy("kings", 4, "Aldric")).toBeNil()
+    s:Ensure("Seraphe")
+    s:Ensure("Halden")
+    s:Keep({ Seraphe = true })
+    expect(s:Get("Halden")).toBeNil()
+    expect(s:Get("Aldric")).never.toBeNil()
+end
+
+@test("rights: leading changes everyone's; your own always; others' with their Free assignment")
+local function rights()
+    local s = Store.new()
+    local seraphe = s:Ensure("Seraphe")
+    expect(mayChange("Aldric", true, seraphe)).toBe(true)
+    expect(mayChange("Aldric", false, seraphe)).toBe(false)
+    expect(mayChange("Seraphe", false, seraphe)).toBe(true)
+    seraphe.free = true
+    expect(mayChange("Aldric", false, seraphe)).toBe(true)
+    expect(mayChange("Aldric", false, nil)).toBe(false)
+end
+
+@test("in words: everyone, everyone but, by class, exceptions; the signature follows changes")
+local function words()
+    local s = Store.new()
+    local p = s:Ensure("Aldric", true)
+    expect(describe(p, nil)).toBe("Nothing")
+    s:SetEvery("Aldric", "kings")
+    expect(describe(p, nil)).toBe("Kings to everyone")
+    local before = signature(p)
+    s:SetClass("Aldric", 9, nil)
+    expect(signature(p) ~= before).toBe(true)
+    expect(describe(p, nil)).toBe("Kings to everyone but Shamans")
+    expect(describe(p, { 1, 3, 9 })).toBe("Kings to Warriors and Priests")
+    s:SetEvery("Aldric", nil)
+    s:SetClass("Aldric", 1, "might")
+    s:SetClass("Aldric", 2, "might")
+    s:SetException("Aldric", "Tulu", 9, "wisdom")
+    expect(describe(p, { 1, 2, 3, 9 })).toBe("Might to Warriors and Rogues; Wisdom to Tulu")
+end
