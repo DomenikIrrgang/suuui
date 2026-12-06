@@ -1,0 +1,136 @@
+-- UI/KeyChord: a key press as bindings spell it (the modifiers in the
+-- game's order, Cmd as META; a modifier alone none), mouse buttons and the
+-- wheel, the modifiers held read from the game, and a binding's name for a
+-- person.
+
+import test, expect, afterEach, cases from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as keyChord from "/UI/KeyChord"
+import type Modifiers from "/UI/KeyChord"
+import expectNoErrors from "../../helpers"
+
+@afterEach
+local function cleanup()
+    mock.setModifiers({})
+    expectNoErrors()
+end
+
+@test("every combination of the four modifiers, in the game's order")
+local function combinations()
+    local names = { "alt", "ctrl", "shift", "meta" }
+    local spelled = { "ALT-", "CTRL-", "SHIFT-", "META-" }
+    for bits = 0, 15 do
+        local mods: Modifiers = {}
+        local want = ""
+        for i, name in ipairs(names) do
+            if bits & (1 << (i - 1)) ~= 0 then
+                (mods :: { [string]: boolean })[name] = true
+                want = want .. spelled[i]
+            end
+        end
+        expect(keyChord.chordPrefix(mods)).toBe(want)
+        expect(keyChord.keyChord("F", mods)).toBe(want .. "F")
+        expect(keyChord.mouseChord("MiddleButton", mods)).toBe(want .. "BUTTON3")
+        expect(keyChord.wheelChord(1, mods)).toBe(want .. "MOUSEWHEELUP")
+    end
+end
+
+@test("a modifier alone, the unnamed key or no key: no chord")
+@cases({ { "LSHIFT" }, { "RSHIFT" }, { "LCTRL" }, { "RCTRL" }, { "LALT" }, { "RALT" }, { "LMETA" }, { "RMETA" }, { "UNKNOWN" }, { "" } })
+local function alone(key: string)
+    expect(keyChord.keyChord(key, { shift = true, meta = true })).toBeNil()
+end
+
+@test("no key: no chord")
+local function noKey()
+    expect(keyChord.keyChord(nil, {})).toBeNil()
+end
+
+@test("mouse buttons as bindings spell them; the wheel up and down")
+@cases({
+    { "LeftButton", "BUTTON1" },
+    { "RightButton", "BUTTON2" },
+    { "MiddleButton", "BUTTON3" },
+    { "Button4", "BUTTON4" },
+    { "Button5", "BUTTON5" },
+})
+local function mouse(button: string, key: string)
+    expect(keyChord.mouseChord(button, {})).toBe(key)
+    expect(keyChord.mouseChord(button, { ctrl = true })).toBe("CTRL-" .. key)
+end
+
+@test("a button bindings don't know, and the wheel")
+local function wheel()
+    expect(keyChord.mouseChord("Button6", {})).toBeNil()
+    expect(keyChord.mouseChord(nil, {})).toBeNil()
+    expect(keyChord.wheelChord(1, {})).toBe("MOUSEWHEELUP")
+    expect(keyChord.wheelChord(-1, {})).toBe("MOUSEWHEELDOWN")
+    expect(keyChord.wheelChord(-1, { alt = true })).toBe("ALT-MOUSEWHEELDOWN")
+end
+
+@test("without modifiers given: the ones held, Cmd too")
+local function held()
+    expect(keyChord.keyChord("F")).toBe("F")
+    expect(keyChord.heldModifiers()).toEqual({ alt = false, ctrl = false, shift = false, meta = false })
+    mock.setModifiers({ shift = true })
+    expect(keyChord.keyChord("F")).toBe("SHIFT-F")
+    mock.setModifiers({ meta = true })
+    expect(keyChord.keyChord("F")).toBe("META-F")
+    expect(keyChord.mouseChord("Button4")).toBe("META-BUTTON4")
+    expect(keyChord.wheelChord(1)).toBe("META-MOUSEWHEELUP")
+    mock.setModifiers({ alt = true, ctrl = true, shift = true, meta = true })
+    expect(keyChord.chordPrefix()).toBe("ALT-CTRL-SHIFT-META-")
+    expect(keyChord.heldModifiers()).toEqual({ alt = true, ctrl = true, shift = true, meta = true })
+    expect(keyChord.keyChord("LMETA")).toBeNil()
+end
+
+@test("a client without IsMetaKeyDown: Cmd never held")
+local function noMeta()
+    mock.setField(_G, "IsMetaKeyDown", nil)
+    mock.setModifiers({ shift = true })
+    expect(keyChord.keyChord("F")).toBe("SHIFT-F")
+    expect(keyChord.heldModifiers().meta).toBe(false)
+end
+
+@test("a chord's modifiers and key, in any order")
+local function parse()
+    local mods, key = keyChord.parseChord("ALT-SHIFT-F")
+    expect(mods).toEqual({ ALT = true, SHIFT = true })
+    expect(key).toBe("F")
+    mods, key = keyChord.parseChord("META-CTRL-BUTTON1")
+    expect(mods).toEqual({ CTRL = true, META = true })
+    expect(key).toBe("BUTTON1")
+    mods, key = keyChord.parseChord("SHIFT--")
+    expect(mods).toEqual({ SHIFT = true })
+    expect(key).toBe("-")
+    mods, key = keyChord.parseChord("SHIFT")
+    expect(mods).toEqual({})
+    expect(key).toBe("SHIFT")
+end
+
+@test("a chord for a person, and its short form")
+@cases({
+    { "SHIFT-B", "Shift-B", "Shift-B" },
+    { "META-F", "Cmd-F", "Cmd-F" },
+    { "CTRL-ALT-F", "Alt-Ctrl-F", "Alt-Ctrl-F" },
+    { "ALT-CTRL-SHIFT-META-Q", "Alt-Ctrl-Shift-Cmd-Q", "Alt-Ctrl-Shift-Cmd-Q" },
+    { "ALT-CTRL-BUTTON1", "Alt-Ctrl-Left click", "Alt-Ctrl-Left" },
+    { "BUTTON2", "Right click", "Right" },
+    { "SHIFT-BUTTON3", "Shift-Middle click", "Shift-Middle" },
+    { "BUTTON4", "Button 4", "Button 4" },
+    { "SHIFT-MOUSEWHEELUP", "Shift-Wheel up", "Shift-Wheel up" },
+    { "MOUSEWHEELDOWN", "Wheel down", "Wheel down" },
+})
+local function labels(chord: string, text: string, short: string)
+    expect(keyChord.chordLabel(chord)).toBe(text)
+    expect(keyChord.chordLabel(chord, true)).toBe(short)
+end
+
+@test("a key's own name is the game's")
+local function gameNames()
+    mock.fake("GetBindingText", function(key: string): string
+        return "<" .. key .. ">"
+    end)
+    expect(keyChord.chordParts("SHIFT-NUMPAD1")).toEqual({ "Shift", "<NUMPAD1>" })
+    expect(keyChord.chordLabel("META-SPACE")).toBe("Cmd-<SPACE>")
+end

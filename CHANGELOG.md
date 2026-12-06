@@ -8,6 +8,7 @@
 - Blessing assignments: a window for paladins, and for the leader and assistants of any class, that shows who gives which blessing and aura, class by class with the players under each class (folded until you open them). Change your own, or everyone's as the leader or an assistant; Free assignment lets other paladins change yours. Auto-assign shares Kings, Might and Wisdom out by the number of paladins, with an aura each. Opens with `/suu blessings`, a key you choose in its settings or, for paladins, the micro menu's new hand.
 - Blessing assignments work with paladins using another blessing addon, both ways: you see and set each other's blessings and auras. With such an addon on your own character too, SuuUI only shows what was agreed and stays quiet.
 - Blessing bar, always there for paladins: one button per class you bless, with how many have your blessing and the shortest time left. Left click casts the Greater Blessing, right click the normal one, and hovering shows a button for each player. Auto buff (Shift-F when that key is free) casts the next blessing someone lacks and shows who is next. In combat the buttons keep casting what was set before the pull. Move it in edit mode, as a row or a column.
+- Keybind mode (`/suu keybind`) binds the blessing bar's Auto buff too: hover it and press a key to make it Auto buff's key, or Delete to clear it.
 - Frame markers: party and raid frames can show who is missing your blessing, out of combat.
 - A note when someone else changes what you give.
 - Your own blessing assignments are kept across a reload and a login, and told to the group again (except when another blessing addon on your character handles them).
@@ -18,6 +19,7 @@
 - Chat: clicking a map pin link ("[Map Pin Location]") sets the pin and tells you where it is, instead of opening the map. Opened that way, the world map later failed to open in a fight ("Blocked in combat").
 - Social: opening it in a fight no longer reports "Blocked in combat" (SuuUI tried to bring it to the front and move it into the window row). It joins the row once the fight ends.
 - Menus: right-clicking a unit in a fight no longer causes an error when its name is hidden by the game.
+- Keys: Command (Cmd) on a Mac works as a modifier in every place you set a key: keybind mode, the spellbook's bind mode, Mouseover bindings and the blessing key fields. The blessing key fields also name keys as the rest of SuuUI does ("Shift-Button 4").
 
 ## 0.25.0 (2026-12-02)
 

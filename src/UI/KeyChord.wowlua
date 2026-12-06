@@ -1,0 +1,148 @@
+-- UI/KeyChord.wowlua
+-- A key press as the game's bindings spell it, and its name for a person:
+-- the one place SuuUI turns a key, a mouse button or the wheel with the
+-- modifiers held into a binding ("ALT-CTRL-SHIFT-META-F", the game's order;
+-- META is a Mac's Command), so every place that takes a key knows every
+-- modifier. Keybind mode, the spellbook's bind mode, Mouseover bindings'
+-- boxes and the blessing key fields use it; modules through the public API
+-- (0.51: SuuUI.UI.KeyChord, MouseChord, WheelChord, ChordPrefix,
+-- HeldModifiers, ParseChord, ChordParts, ChordLabel).
+--
+-- The modifiers are an optional argument everywhere ({ alt, ctrl, shift,
+-- meta }); without it, the ones held now (IsAltKeyDown …; IsMetaKeyDown
+-- may be missing on a client: then Command is never held).
+
+import * as secret from "wowlua:secret"
+import * as errors from "wowlua:errors"
+
+local try = errors.try
+local asString = secret.asString
+
+-- The modifiers of a key press.
+export type Modifiers = { alt?: boolean, ctrl?: boolean, shift?: boolean, meta?: boolean }
+
+-- The modifiers in the game's order, as bindings spell them.
+export const MODIFIERS = { "ALT", "CTRL", "SHIFT", "META" }
+
+-- The modifiers held now.
+export function heldModifiers(): Modifiers
+    return {
+        alt = IsAltKeyDown() and true or false,
+        ctrl = IsControlKeyDown() and true or false,
+        shift = IsShiftKeyDown() and true or false,
+        meta = (IsMetaKeyDown and IsMetaKeyDown()) and true or false,
+    }
+end
+
+-- The modifiers as a binding's prefix: "ALT-CTRL-SHIFT-META-", "" for none.
+export function chordPrefix(mods: Modifiers?): string
+    local m = mods or heldModifiers()
+    return (m.alt and "ALT-" or "") ..
+        (m.ctrl and "CTRL-" or "") .. (m.shift and "SHIFT-" or "") .. (m.meta and "META-" or "")
+end
+
+-- Keys that are a modifier pressed alone (a capture waits past them), and
+-- the key the game can't name.
+local LONE: { [string]: boolean } = {
+    LSHIFT = true,
+    RSHIFT = true,
+    LCTRL = true,
+    RCTRL = true,
+    LALT = true,
+    RALT = true,
+    LMETA = true,
+    RMETA = true,
+    UNKNOWN = true,
+}
+
+-- The binding a key press makes ("F" with Shift held: "SHIFT-F"); nil for
+-- no key, a modifier alone or the unnamed key.
+export function keyChord(key: string?, mods: Modifiers?): string?
+    if not key or key == "" or LONE[key] then
+        return nil
+    end
+    return chordPrefix(mods) .. key
+end
+
+-- A mouse button as bindings spell it (OnMouseDown's names).
+export const MOUSE_KEYS: { [string]: string } = {
+    LeftButton = "BUTTON1",
+    RightButton = "BUTTON2",
+    MiddleButton = "BUTTON3",
+    Button4 = "BUTTON4",
+    Button5 = "BUTTON5",
+}
+
+-- The binding a click makes ("MiddleButton" with Alt held: "ALT-BUTTON3");
+-- nil for a button bindings don't know.
+export function mouseChord(button: string?, mods: Modifiers?): string?
+    local key = button and MOUSE_KEYS[button]
+    if not key then
+        return nil
+    end
+    return chordPrefix(mods) .. key
+end
+
+-- The binding a turn of the wheel makes (OnMouseWheel's delta: up above 0).
+export function wheelChord(delta: number, mods: Modifiers?): string
+    return chordPrefix(mods) .. (delta > 0 and "MOUSEWHEELUP" or "MOUSEWHEELDOWN")
+end
+
+-- A binding's modifiers and its key: "ALT-SHIFT-F" → { ALT, SHIFT }, "F"
+-- (in any order the modifiers come; "SHIFT--" is Shift and "-").
+export function parseChord(chord: string): ({ [string]: boolean }, string)
+    local mods: { [string]: boolean } = {}
+    local rest = chord
+    local changed = true
+    while changed do
+        changed = false
+        for _, m in ipairs(MODIFIERS) do
+            local pre = m .. "-"
+            if rest:sub(1, #pre) == pre and #rest > #pre then
+                mods[m] = true
+                rest = rest:sub(#pre + 1)
+                changed = true
+            end
+        end
+    end
+    return mods, rest
+end
+
+local MOD_NAMES: { [string]: string } = { ALT = "Alt", CTRL = "Ctrl", SHIFT = "Shift", META = "Cmd" }
+local KEY_NAMES: { [string]: string } = {
+    BUTTON1 = "Left click",
+    BUTTON2 = "Right click",
+    BUTTON3 = "Middle click",
+    MOUSEWHEELUP = "Wheel up",
+    MOUSEWHEELDOWN = "Wheel down",
+}
+-- (`short`: chips on a spell cell)
+local SHORT_KEYS: { [string]: string } = {
+    BUTTON1 = "Left",
+    BUTTON2 = "Right",
+    BUTTON3 = "Middle",
+    MOUSEWHEELUP = "Wheel up",
+    MOUSEWHEELDOWN = "Wheel down",
+}
+
+-- A binding's parts for a person, modifiers in the game's order:
+-- "SHIFT-BUTTON1" → { "Shift", "Left click" } (`short`: "Left"), other
+-- mouse buttons "Button 4", a key as the game names it (GetBindingText).
+export function chordParts(chord: string, short: boolean?): string[]
+    local mods, key = parseChord(chord)
+    local parts: string[] = {}
+    for _, m in ipairs(MODIFIERS) do
+        if mods[m] then
+            parts[#parts + 1] = MOD_NAMES[m] or m
+        end
+    end
+    local n = key:match("^BUTTON(%d+)$")
+    local names = short and SHORT_KEYS or KEY_NAMES
+    parts[#parts + 1] = names[key] or (n and ("Button " .. n)) or asString(try(GetBindingText, key)) or key
+    return parts
+end
+
+-- A binding for a person: "Shift-B", "Cmd-F", "Alt-Ctrl-Left click".
+export function chordLabel(chord: string, short: boolean?): string
+    return table.concat(chordParts(chord, short), "-")
+end

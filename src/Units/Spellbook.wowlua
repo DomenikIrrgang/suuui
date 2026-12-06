@@ -292,25 +292,6 @@ local function chipsOf(s: BookEntry?): string[]
     return out
 end
 
--- keys that are modifiers alone (bind mode waits past them)
-local LONE: { [string]: boolean } = {
-    LSHIFT = true,
-    RSHIFT = true,
-    LCTRL = true,
-    RCTRL = true,
-    LALT = true,
-    RALT = true,
-    LMETA = true,
-    RMETA = true,
-    UNKNOWN = true,
-}
-
-local function modifiers(): string
-    return (IsAltKeyDown() and "ALT-" or "") ..
-        (IsControlKeyDown() and "CTRL-" or "") ..
-            (IsShiftKeyDown() and "SHIFT-" or "") .. ((IsMetaKeyDown and IsMetaKeyDown()) and "META-" or "")
-end
-
 local STRIP_IDLE = "Hover a spell, then press a key, click or turn the wheel. Delete clears it. Esc or Done closes."
 
 local function spells(n: number): string
@@ -1408,10 +1389,14 @@ export class SpellbookModule extends Module<typeof(DEFAULTS)>
                 Screenshot()
             elseif key == "DELETE" then
                 self:BindClear()
-            elseif not LONE[key] then
+            else
+                -- the key with the modifiers held; a modifier alone: wait
+                local input = UI.KeyChord(key)
                 local i = self.hoverCell
-                if i then
-                    self:BindPress(i, modifiers() .. key)
+                if not input then
+                    return
+                elseif i then
+                    self:BindPress(i, input)
                 else
                     local book = self.book
                     if book then

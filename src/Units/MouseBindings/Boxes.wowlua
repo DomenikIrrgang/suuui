@@ -20,31 +20,8 @@ local S = SuuUI.Tokens.space
 local try = errors.try
 local asNumber, asString = secret.asNumber, secret.asString
 
--- The modifiers held, as bindings spell them ("ALT-CTRL-SHIFT-META-").
-local function modifiers(): string
-    return (IsAltKeyDown() and "ALT-" or "") ..
-        (IsControlKeyDown() and "CTRL-" or "") ..
-            (IsShiftKeyDown() and "SHIFT-" or "") .. ((IsMetaKeyDown and IsMetaKeyDown()) and "META-" or "")
-end
-local MOUSE: { [string]: string } = {
-    LeftButton = "BUTTON1",
-    RightButton = "BUTTON2",
-    MiddleButton = "BUTTON3",
-    Button4 = "BUTTON4",
-    Button5 = "BUTTON5",
-}
--- keys that are modifiers alone (waited past)
-local LONE: { [string]: boolean } = {
-    LSHIFT = true,
-    RSHIFT = true,
-    LCTRL = true,
-    RCTRL = true,
-    LALT = true,
-    RALT = true,
-    LMETA = true,
-    RMETA = true,
-    UNKNOWN = true,
-}
+-- (an input with the modifiers held: UI.KeyChord, MouseChord, WheelChord;
+-- a modifier alone is waited past)
 
 --------------------------------------------------------------------------------
 -- The Mac's Cmd-Left click
@@ -188,9 +165,9 @@ export class CaptureBox
         self.areaBottom:SetPoint("TOP", area, "CENTER", 0, -2)
         area:SetScript("OnMouseDown", function(_, mouse)
             if self.waiting then
-                local key = MOUSE[mouse]
-                if key then
-                    self:Got(modifiers() .. key)
+                local input = UI.MouseChord(mouse)
+                if input then
+                    self:Got(input)
                 end
             else
                 self.waiting = true
@@ -199,7 +176,7 @@ export class CaptureBox
         end)
         area:SetScript("OnMouseWheel", function(_, delta)
             if self.waiting then
-                self:Got(modifiers() .. (delta > 0 and "MOUSEWHEELUP" or "MOUSEWHEELDOWN"))
+                self:Got(UI.WheelChord(delta))
             end
         end)
         -- keys: while waiting, every key is the input (Esc cancels); else
@@ -393,8 +370,11 @@ export class CaptureBox
                 else
                     self:Close()
                 end
-            elseif not LONE[key] then
-                self:Got(modifiers() .. key)
+            else
+                local input = UI.KeyChord(key)
+                if input then
+                    self:Got(input)
+                end
             end
         elseif key == "ESCAPE" then
             pcall(frame.SetPropagateKeyboardInput, frame, false)
@@ -623,10 +603,10 @@ export class ClickBox
         self.areaBottom:SetPoint("TOP", area, "CENTER", 0, -2)
         area:SetScript("OnMouseDown", function(_, mouse)
             if self.waiting then
-                local key = MOUSE[mouse]
-                if key then
+                local input = UI.MouseChord(mouse)
+                if input then
                     self.mods = asNumber(try(rawget(_G, "MakeModifiers")))
-                    self:Got(modifiers() .. key)
+                    self:Got(input)
                 end
             else
                 self.waiting = true

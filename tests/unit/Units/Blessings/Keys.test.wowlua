@@ -1,11 +1,15 @@
 -- Units/Blessings/Keys: the key bindings (Key Bindings › SuuUI), the
 -- suggested keys bound once for a paladin only when free, binding and
--- unbinding a key, the window's key and /suu blessings opening it.
+-- unbinding a key, the window's key and /suu blessings opening it; keybind
+-- mode binding the bar's Auto buff.
 
 import test, expect, afterEach from "wowlua:test"
 import * as mock from "wowlua:mock"
 import internal M from "/Units/Blessings"
 import * as keys from "/Units/Blessings/Keys"
+import SuuUI from "/Core/API"
+import * as settings from "/Core/Settings"
+import internal state as keybindState, added as keybindAdded, keyText from "/UI/KeybindMode"
 import expectNoErrors from "../../../helpers"
 
 @afterEach
@@ -82,4 +86,44 @@ local function autoKey()
     mock.pressBinding(keys.AUTO_BINDING)
     local out = table.concat(mock.printed(), "\n")
     expect(out:find("Auto buff works with the blessing bar", 1, true)).never.toBeNil()
+end
+
+@test("keybind mode: the bar's Auto buff hovered, a key binds it (the old one goes), Delete unbinds; gone with the module")
+local function keybindMode()
+    mock.setPlayer({ class = "PALADIN" })
+    M:ReadRoster()
+    M:AutoAssign()
+    M:ReadNeed()
+    mock.advanceFrames(2)
+    local bar = assert(M.bar)
+    bar:Apply()
+    local auto = assert(bar.auto)
+    keys.bind(keys.AUTO_BINDING, "CTRL-F")
+    expect(SuuUI.KeybindMode.Enter()).toBe(true)
+    mock.hover(auto)
+    local t = assert(keybindState.target)
+    expect(t.frame).toBe(auto)
+    expect(GameTooltip).toHaveLines({
+        { "Blessing Auto buff" },
+        { keyText("CTRL-F") },
+        { "Press a key to bind it. Delete clears." },
+    })
+    -- Cmd (META) with it: Auto buff's one key, the old one gone
+    mock.setModifiers({ meta = true })
+    mock.pressKey("G")
+    mock.setModifiers({})
+    expect(keys.keysOf(keys.AUTO_BINDING)).toEqual({ "META-G" })
+    expect(GetBindingAction("CTRL-F")).toBe("")
+    mock.pressKey("H")
+    expect(keys.keysOf(keys.AUTO_BINDING)).toEqual({ "H" })
+    mock.pressKey("DELETE")
+    expect(#keys.keysOf(keys.AUTO_BINDING)).toBe(0)
+    SuuUI.KeybindMode.Exit()
+    mock.hover(nil)
+    -- the module off: no target; on again: the bar's button again
+    settings.set("blessings", "enabled", false)
+    expect(keybindAdded[auto]).toBeNil()
+    settings.set("blessings", "enabled", true)
+    expect(keybindAdded[auto]).never.toBeNil()
+    expectNoErrors()
 end

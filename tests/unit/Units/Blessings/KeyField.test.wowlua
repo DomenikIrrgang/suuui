@@ -4,7 +4,7 @@
 
 import test, expect, afterEach from "wowlua:test"
 import * as mock from "wowlua:mock"
-import KeyField, label, chord from "/Units/Blessings/KeyField"
+import KeyField, label from "/Units/Blessings/KeyField"
 import expectNoErrors, newParent from "../../../helpers"
 
 @afterEach
@@ -15,20 +15,45 @@ local function cleanup()
     expectNoErrors()
 end
 
-@test("the key as shown; a chord from a key and its modifiers; a modifier alone none")
+@test("the key as shown (UI.ChordLabel: the modifiers in the game's order)")
 local function words()
     expect(label("SHIFT-B")).toBe("Shift-B")
-    expect(label("CTRL-ALT-F")).toBe("Ctrl-Alt-F")
+    expect(label("ALT-CTRL-F")).toBe("Alt-Ctrl-F")
+    expect(label("CTRL-ALT-F")).toBe("Alt-Ctrl-F")
     expect(label(nil)).toBe("Not bound")
     expect(label("")).toBe("Not bound")
-    expect(chord("F", true, false, false)).toBe("SHIFT-F")
-    expect(chord("F", true, true, true)).toBe("ALT-CTRL-SHIFT-F")
-    expect(chord("LSHIFT", true, false, false)).toBeNil()
-    -- Command on a Mac (META), last of the modifiers as the game spells it
-    expect(chord("F", false, false, false, true)).toBe("META-F")
-    expect(chord("F", true, true, true, true)).toBe("ALT-CTRL-SHIFT-META-F")
-    expect(chord("LMETA", false, false, false, true)).toBeNil()
     expect(label("META-F")).toBe("Cmd-F")
+    expect(label("SHIFT-BUTTON4")).toBe("Shift-Button 4")
+end
+
+@test("a key pressed with its modifiers held, Command (META) too; a modifier alone waits")
+local function chords()
+    local written: unknown[] = {}
+    local f = KeyField.new(newParent(), function(v: unknown)
+        written[#written + 1] = v
+    end)
+    local function press(key: string, mods: { shift?: boolean, ctrl?: boolean, alt?: boolean, meta?: boolean })
+        -- (the click first: on a Mac, Cmd-Left click is a right click)
+        mock.click(f.button)
+        mock.setModifiers(mods)
+        f:Pressed(key)
+        mock.setModifiers({})
+    end
+    press("F", { shift = true })
+    press("F", { alt = true, ctrl = true, shift = true })
+    press("F", { meta = true })
+    press("F", { alt = true, ctrl = true, shift = true, meta = true })
+    expect(written).toEqual({ "SHIFT-F", "ALT-CTRL-SHIFT-F", "META-F", "ALT-CTRL-SHIFT-META-F" })
+    -- a modifier alone: still waiting
+    mock.click(f.button)
+    mock.setModifiers({ meta = true })
+    f:Pressed("LMETA")
+    expect(f.listening).toBe(true)
+    expect(#written).toBe(4)
+    f:Pressed("Q")
+    mock.setModifiers({})
+    expect(written[5]).toBe("META-Q")
+    expect(f.listening).toBe(false)
 end
 
 @test("a click waits for a key: the key written, Escape leaves it, Backspace unbinds")

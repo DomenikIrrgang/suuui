@@ -1,76 +1,87 @@
 -- UI/KeybindMode.wowlua
 -- Keybind mode: hover any SuuUI action, stance or pet button and press a key
--- (with Shift, Ctrl or Alt as you like), a mouse button (middle, 4, 5) or turn
--- the wheel to bind it. Delete clears the hovered button's keys; Esc or Done
--- closes. "/suu keybind" toggles it.
+-- (with Shift, Ctrl, Alt or Cmd as you like), a mouse button (middle, 4, 5)
+-- or turn the wheel to bind it. Delete clears the hovered button's keys; Esc
+-- or Done closes. "/suu keybind" toggles it.
 --
 -- Bindings go to the game's own commands (ACTIONBUTTON3, MULTIACTIONBAR1BUTTON5,
 -- SHAPESHIFTBUTTON2, BONUSACTIONBUTTON4), so they show in the game's Key
 -- Bindings window too, and SuuUI's bars pick them up from there. Binding a key
 -- that did something else says what it replaced. Bindings can't change in
 -- combat, so the mode closes when combat starts.
+--
+-- Other frames take part through addTarget (0.51, SuuUI.KeybindMode.AddTarget):
+-- a frame, the game's binding command its keys go to, its name, and how a
+-- key is bound when not added to the command's keys (the blessing bar's
+-- Auto buff: one key, the old one goes). A module's targets go when it
+-- turns off.
 
 import tokens as T from "/Core/Tokens"
 import print, registerCommand from "/Core/Init"
 import root from "/Core/Root"
 import * as events from "/Core/Events"
 import * as modes from "/Core/Modes"
+import * as modules from "/Core/Modules"
 import * as draw from "/UI/Draw"
 import text, Text from "/UI/Text"
 import panel as uiPanel, Panel from "/UI/Panel"
 import button as uiButton from "/UI/Controls"
 import stack as layoutStack from "/UI/Layout"
+import hideTooltip from "/UI/Tooltip"
+import keyChord, mouseChord, wheelChord from "/UI/KeyChord"
 import actionButtons, ActionButton from "/UI/ActionButton"
 
 const S = T.space
 
 -- (was the table ns.KeybindMode; its functions are this module's exports)
 
+-- What a frame binds: the game's binding command, its name, and (optional)
+-- how a key is bound: bind(key) binds it, bind(nil) clears the command's
+-- keys; true when done. Without it a key joins the command's keys and
+-- Delete clears them all.
+export type TargetOptions = {
+    command: string,
+    label?: string,
+    bind?: (key: string?) -> boolean,
+}
+
+-- The hovered frame and what it binds.
+type Target = {
+    frame: Frame,
+    command: string,
+    label: string,
+    bind?: (key: string?) -> boolean,
+}
+
 -- The mode's state: whether it is on, the hovered button, and its frames
 -- (built the first time it opens).
 type KeybindState = {
     active?: boolean,
-    target?: ActionButton,
+    target?: Target,
     panel?: Panel,
     status?: Text,
     highlight?: Button,
     catcher?: Frame,
 }
 local state: KeybindState = {}
-local hooked: { [ActionButton]: boolean } = {}
+local hooked: { [Frame]: boolean } = {}
+-- frames added by addTarget, and who added them
+local added: { [Frame]: TargetOptions } = {}
+local owners: { [Frame]: unknown } = {}
 
-local IGNORED: { [string]: boolean } = {
-    LSHIFT = true,
-    RSHIFT = true,
-    LCTRL = true,
-    RCTRL = true,
-    LALT = true,
-    RALT = true,
-    LMETA = true,
-    RMETA = true,
-    UNKNOWN = true,
-}
-local MOUSE: { [string]: string } = { MiddleButton = "BUTTON3", Button4 = "BUTTON4", Button5 = "BUTTON5" }
-
--- The key with its modifiers, as the binding API spells it ("SHIFT-1").
+-- The key with its modifiers, as the binding API spells it ("SHIFT-1");
+-- nil for a modifier alone (UI/KeyChord).
 local function withModifiers(key: string?): string?
-    if not key or IGNORED[key] then
+    return keyChord(key)
+end
+
+-- A click as a binding: the middle button, 4 and 5 (left and right clicks
+-- on the hovered button bind nothing).
+local function clickChord(button: string): string?
+    if button == "LeftButton" or button == "RightButton" then
         return nil
     end
-    local mods = ""
-    if IsAltKeyDown() then
-        mods = mods .. "ALT-"
-    end
-    if IsControlKeyDown() then
-        mods = mods .. "CTRL-"
-    end
-    if IsShiftKeyDown() then
-        mods = mods .. "SHIFT-"
-    end
-    if IsMetaKeyDown and IsMetaKeyDown() then
-        mods = mods .. "META-"
-    end
-    return mods .. key
+    return mouseChord(button)
 end
 
 local function commandName(cmd: string): string
@@ -101,8 +112,8 @@ local function showTip()
         return
     end
     GameTooltip:SetOwner(state.highlight :: Button, "ANCHOR_TOP") -- (built before any target)
-    GameTooltip:AddLine((target.bindLabel or target.bindCommand) :: string, 1, 1, 1)
-    local keys = { GetBindingKey(target.bindCommand :: string) }
+    GameTooltip:AddLine(target.label, 1, 1, 1)
+    local keys = { GetBindingKey(target.command) }
     if #keys == 0 then
         tipLine("Not bound", "ink-muted")
     else
@@ -123,17 +134,25 @@ local function bind(key: string?)
     if not (target and key) or InCombatLockdown() then
         return
     end
-    local cmd = target.bindCommand :: string -- (only buttons with a command are hooked)
+    local cmd = target.command
     local was = GetBindingAction(key)
     if was == cmd then
         return
     end
-    if not SetBinding(key, cmd) then
+    local custom = target.bind
+    if custom then
+        -- (the target's own way: it saves)
+        if not custom(key) then
+            setStatus(("%s can't be bound."):format(keyText(key)))
+            return
+        end
+    elseif SetBinding(key, cmd) then
+        save()
+    else
         setStatus(("%s can't be bound."):format(keyText(key)))
         return
     end
-    save()
-    local line = ("%s → %s"):format(keyText(key), target.bindLabel or cmd)
+    local line = ("%s → %s"):format(keyText(key), target.label)
     if was and was ~= "" then
         line = line .. (" (was %s)"):format(commandName(was))
     end
@@ -146,15 +165,22 @@ local function clear()
     if not target or InCombatLockdown() then
         return
     end
-    local keys = { GetBindingKey(target.bindCommand :: string) }
+    local keys = { GetBindingKey(target.command) }
     if #keys == 0 then
         return
     end
-    for _, key in ipairs(keys) do
-        SetBinding(key)
+    local custom = target.bind
+    if custom then
+        if not custom(nil) then
+            return
+        end
+    else
+        for _, key in ipairs(keys) do
+            SetBinding(key)
+        end
+        save()
     end
-    save()
-    setStatus(("%s: no keys."):format(target.bindLabel or target.bindCommand))
+    setStatus(("%s: no keys."):format(target.label))
     showTip()
 end
 
@@ -162,10 +188,10 @@ end
 -- The hovered button
 --------------------------------------------------------------------------------
 
-local function setTarget(b: ActionButton?)
-    state.target = b
+local function setTarget(t: Target?)
+    state.target = t
     local highlight = state.highlight :: Button -- (built before any target)
-    if not b then
+    if not t then
         highlight:Hide()
         if GameTooltip:GetOwner() == highlight then
             GameTooltip:Hide()
@@ -173,7 +199,7 @@ local function setTarget(b: ActionButton?)
         return
     end
     highlight:ClearAllPoints()
-    highlight:SetAllPoints(b)
+    highlight:SetAllPoints(t.frame)
     highlight:Show()
     showTip()
 end
@@ -190,10 +216,10 @@ local function buildHighlight(): Button
     draw.paintFill(fill, "arcane", 0.25)
     draw.border(h, "arcane", { layer = "OVERLAY" })
     h:SetScript("OnMouseDown", function(_, button)
-        bind(withModifiers(MOUSE[button]))
+        bind(clickChord(button))
     end)
     h:SetScript("OnMouseWheel", function(_, delta)
-        bind(withModifiers(delta > 0 and "MOUSEWHEELUP" or "MOUSEWHEELDOWN"))
+        bind(wheelChord(delta))
     end)
     h:SetScript("OnLeave", function()
         setTarget(nil)
@@ -202,19 +228,88 @@ local function buildHighlight(): Button
     return h
 end
 
+-- What a hovered frame binds: an added target's, or an action button's
+-- command; nil: nothing (any more).
+local function targetOf(f: Frame): Target?
+    local o = added[f]
+    if o then
+        return { frame = f, command = o.command, label = o.label or o.command, bind = o.bind }
+    end
+    local b = f :: ActionButton -- (the others hooked are action buttons)
+    local cmd = b.bindCommand
+    if not cmd then
+        return nil
+    end
+    return { frame = f, command = cmd, label = b.bindLabel or cmd }
+end
+
+-- The frame targeted when hovered in the mode (hooked once).
+local function hover(f: Frame)
+    if hooked[f] then
+        return
+    end
+    hooked[f] = true
+    f:HookScript("OnEnter", function(self: Frame)
+        if not state.active then
+            return
+        end
+        local t = targetOf(self)
+        if t then
+            GameTooltip:Hide()
+            -- (the frame's own tooltip: the mode's tells what it binds)
+            hideTooltip()
+            setTarget(t)
+        end
+    end)
+end
+
 local function hookButtons()
     for _, b in ipairs(actionButtons) do
-        if b.bindCommand and not hooked[b] then
-            hooked[b] = true
-            b:HookScript("OnEnter", function(self: ActionButton)
-                if state.active then
-                    GameTooltip:Hide()
-                    setTarget(self)
-                end
-            end)
+        if b.bindCommand then
+            hover(b)
         end
     end
+    for f in pairs(added) do
+        hover(f)
+    end
 end
+
+-- A frame of yours that keybind mode binds: hovered in the mode, a key goes
+-- to `opts.command` (see TargetOptions). `owner`: the module it belongs
+-- to; it goes when the module turns off. Out of the mode nothing changes.
+export function addTarget(frame: Frame, opts: TargetOptions, owner: unknown?)
+    added[frame] = opts
+    owners[frame] = owner
+    if state.active then
+        hover(frame)
+    end
+end
+
+-- A frame added by addTarget, no longer bound in the mode.
+export function removeTarget(frame: Frame)
+    added[frame] = nil
+    owners[frame] = nil
+    local t = state.target
+    if t and t.frame == frame then
+        setTarget(nil)
+    end
+end
+
+-- The targets `owner` added, gone.
+export function release(owner: unknown)
+    local gone: Frame[] = {}
+    for f, o in pairs(owners) do
+        if o == owner then
+            gone[#gone + 1] = f
+        end
+    end
+    for _, f in ipairs(gone) do
+        removeTarget(f)
+    end
+end
+
+-- A module's targets go when it turns off (Core/Modules).
+modules.onRelease(release)
 
 --------------------------------------------------------------------------------
 -- The panel and the keyboard

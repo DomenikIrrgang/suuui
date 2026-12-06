@@ -1,12 +1,13 @@
--- UI/KeybindMode: entering and leaving, hovering a button, binding keys,
--- mouse buttons and the wheel, clearing, combat.
+-- UI/KeybindMode: entering and leaving, hovering a button, binding keys
+-- (Cmd too), mouse buttons and the wheel, clearing, combat; a frame added
+-- as a target (its own way of binding, its owner's release).
 
 import test, expect, beforeAll, afterEach from "wowlua:test"
 import * as mock from "wowlua:mock"
 import * as events from "/Core/Events"
 import * as modes from "/Core/Modes"
 import * as keybindMode from "/UI/KeybindMode"
-import internal state, withModifiers, commandName, keyText from "/UI/KeybindMode"
+import internal state, added, withModifiers, commandName, keyText from "/UI/KeybindMode"
 import actionButton, actionButtons, ActionButton from "/UI/ActionButton"
 import Text from "/UI/Text"
 import SuuButton from "/UI/Controls"
@@ -92,10 +93,9 @@ local function modifiers()
     expect(withModifiers("F")).toBe("F")
     mock.setModifiers({ shift = true, ctrl = true, alt = true })
     expect(withModifiers("F")).toBe("ALT-CTRL-SHIFT-F")
-    mock.fake("IsMetaKeyDown", function(): boolean
-        return true
-    end)
+    mock.setModifiers({ shift = true, ctrl = true, alt = true, meta = true })
     expect(withModifiers("F")).toBe("ALT-CTRL-SHIFT-META-F")
+    expect(withModifiers("LMETA")).toBeNil()
 end
 
 @test("command and key names")
@@ -179,7 +179,7 @@ local function hover()
     local b = bound("Bar 6 button 7")
     keybindMode.enter()
     mock.hover(b)
-    expect(state.target).toBe(b)
+    expect((assert(state.target)).frame).toBe(b)
     expect(highlight()).toBeShown()
     expect(GameTooltip:GetOwner()).toBe(highlight())
     expect(GameTooltip).toHaveLines({
@@ -226,6 +226,12 @@ local function bindKey()
     -- a modifier alone binds nothing
     press("LSHIFT")
     expect(saved).toHaveBeenCalledTimes(2)
+    -- Cmd (a Mac's META) binds too
+    mock.setModifiers({ meta = true })
+    press("LMETA")
+    press("F8")
+    expect(GetBindingAction("META-F8")).toBe(CMD)
+    expect(saved).toHaveBeenCalledTimes(3)
 end
 
 @test("a key without a label shows the command; a refused key says so")
@@ -335,4 +341,141 @@ local function done()
     expect(found).never.toBeNil()
     mock.click(found :: SuuButton)
     expect(keybindMode.isActive()).toBe(false)
+end
+
+--------------------------------------------------------------------------------
+-- A frame added as a target
+--------------------------------------------------------------------------------
+
+const ADDED_CMD = "MULTIACTIONBAR4BUTTON9"
+
+-- A plain frame of a module's, added with its own way of binding: one key,
+-- the old one goes.
+local function addedFrame(owner: unknown): (Button, string?[])
+    local p = parent or newParent(200, 200)
+    parent = p
+    local f = CreateFrame("Button", nil, p)
+    f:SetSize(30, 30)
+    f:SetPoint("CENTER")
+    local calls: string?[] = {}
+    keybindMode.addTarget(f, {
+        command = ADDED_CMD,
+        label = "Test target",
+        bind = function(key: string?): boolean
+            calls[#calls + 1] = key or "<clear>"
+            for _, old in ipairs({ GetBindingKey(ADDED_CMD) }) do
+                SetBinding(old)
+            end
+            if key then
+                SetBinding(key, ADDED_CMD)
+            end
+            return true
+        end,
+    }, owner)
+    return f, calls
+end
+
+local function unbindAdded()
+    for _, key in ipairs({ GetBindingKey(ADDED_CMD) }) do
+        SetBinding(key)
+    end
+end
+
+@test("an added frame: hovered in the mode, a key binds through its own bind; Delete clears through it")
+local function addedTarget()
+    local saved = mock.spy(function(_: number) end)
+    mock.fake("SaveBindings", saved)
+    local owner = { name = "Keybind Test Owner" }
+    local f, calls = addedFrame(owner)
+    keybindMode.enter()
+    mock.hover(f)
+    local t = assert(state.target)
+    expect(t.frame).toBe(f)
+    expect(t.command).toBe(ADDED_CMD)
+    expect(highlight()).toBeShown()
+    expect(GameTooltip).toHaveLines({
+        { "Test target" },
+        { "Not bound" },
+        { "Press a key to bind it. Delete clears." },
+    })
+    press("F7")
+    mock.setModifiers({ meta = true })
+    press("G")
+    mock.setModifiers({})
+    expect(calls).toEqual({ "F7", "META-G" })
+    expect({ GetBindingKey(ADDED_CMD) }).toEqual({ "META-G" })
+    expect(status():find("→ Test target", 1, true) ~= nil).toBe(true)
+    -- (it saves itself)
+    expect(saved).toHaveBeenCalledTimes(0)
+    press("DELETE")
+    expect(calls[3]).toBe("<clear>")
+    expect({ GetBindingKey(ADDED_CMD) }).toEqual({})
+    expect(status()).toBe("Test target: no keys.")
+    -- nothing to clear: not called
+    press("DELETE")
+    expect(#calls).toBe(3)
+    keybindMode.release(owner)
+    unbindAdded()
+    expectNoErrors()
+end
+
+@test("an added frame refusing a key says so; one without its own bind joins the command's keys")
+local function addedRefused()
+    mock.fake("SaveBindings", function(_: number) end)
+    local p = parent or newParent(200, 200)
+    parent = p
+    local f = CreateFrame("Button", nil, p)
+    f:SetSize(30, 30)
+    f:SetPoint("CENTER")
+    keybindMode.addTarget(f, {
+        command = ADDED_CMD,
+        bind = function(_: string?): boolean
+            return false
+        end,
+    })
+    keybindMode.enter()
+    mock.hover(f)
+    -- no label: the command
+    expect((assert(state.target)).label).toBe(ADDED_CMD)
+    press("F7")
+    expect(status():find("can't be bound", 1, true) ~= nil).toBe(true)
+    expect({ GetBindingKey(ADDED_CMD) }).toEqual({})
+    mock.hover(nil)
+    keybindMode.addTarget(f, { command = ADDED_CMD, label = "Plain" })
+    mock.hover(f)
+    press("F7")
+    press("F8")
+    expect({ GetBindingKey(ADDED_CMD) }).toEqual({ "F7", "F8" })
+    press("DELETE")
+    expect({ GetBindingKey(ADDED_CMD) }).toEqual({})
+    keybindMode.removeTarget(f)
+    expect(state.target).toBeNil()
+    expectNoErrors()
+end
+
+@test("an added frame hovered out of the mode: nothing; its owner released, it's no target any more")
+local function addedReleased()
+    local owner = { name = "Keybind Test Owner" }
+    local f = addedFrame(owner)
+    -- out of the mode: no target
+    mock.hover(f)
+    expect(state.target).toBeNil()
+    keybindMode.enter()
+    mock.hover(nil)
+    mock.hover(f)
+    expect(state.target).never.toBeNil()
+    keybindMode.release(owner)
+    expect(added[f]).toBeNil()
+    expect(state.target).toBeNil()
+    mock.hover(nil)
+    mock.hover(f)
+    expect(state.target).toBeNil()
+    -- a frame added while the mode is open
+    local owner2 = { name = "Keybind Test Late" }
+    local g = addedFrame(owner2)
+    g:SetPoint("CENTER", 60, 0)
+    mock.hover(g)
+    expect((assert(state.target)).frame).toBe(g)
+    keybindMode.release(owner2)
+    expectNoErrors()
 end
