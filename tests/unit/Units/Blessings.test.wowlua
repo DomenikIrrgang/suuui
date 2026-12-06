@@ -4,7 +4,7 @@
 -- another addon; who may change whom (yours refused from a member, taken
 -- from the leader or with your Free assignment on) and the note it makes;
 -- a fight holds what arrives until it ends; your edits sent; REQ answered
--- by whisper; auto-assign; quiet when another blessing addon here speaks
+-- by whisper; Clear mine sent as your cleared assignments; auto-assign; quiet when another blessing addon here speaks
 -- the protocol; the service and the micro menu's access; off and on.
 
 import test, expect, afterEach, beforeEach from "wowlua:test"
@@ -196,10 +196,55 @@ local function memberChange()
     -- a paladin always changes their own
     mock.receiveAddonMessage("PLPWR", "AASSIGN Seraphe Dawnward 2", "PARTY", "Seraphe Dawnward")
     expect(assert(M.store:Get("Seraphe Dawnward")).aura).toBe(2)
-    -- CLEAR from a member: only their own
+    -- CLEAR from a member: their own, and yours only with your Free
+    -- assignment on (the other addon's paladins clear their own then)
+    settings.set("blessings", "freeAssign", false)
     mock.receiveAddonMessage("PLPWR", "CLEAR", "PARTY", "Seraphe Dawnward")
     expect(mine.classes[1]).toBe("might")
     expect(assert(M.store:Get("Seraphe Dawnward")).aura).toBe(0)
+    settings.set("blessings", "freeAssign", true)
+    mock.receiveAddonMessage("PLPWR", "CLEAR", "PARTY", "Seraphe Dawnward")
+    expect(mine.classes[1]).toBeNil()
+end
+
+@test("Clear mine as a member: your cleared assignments sent, not CLEAR; Clear all as the leader: CLEAR")
+local function clearMine()
+    becomePaladin()
+    partyPaladin()
+    mock.advanceTime(6)
+    local mine = me()
+    expect(M:SetClass(mine, 7, "kings")).toBe(true)
+    expect(M:SetException(mine, "Seraphe Dawnward", 5, "might")).toBe(true)
+    expect(M:SetAura(mine, 3)).toBe(true)
+    C_PartyInfo.PromoteToLeader("party1")
+    mock.advanceTime(1)
+    M:ReadRoster()
+    expect(M.roster.leads).toBe(false)
+    local before = #sentOf("PLPWR")
+    expect(M:ClearAssignments()).toBe(true)
+    local p = assert(M.store:Get(mine))
+    expect(p.classes[7]).toBeNil()
+    expect(next(p.exceptions)).toBeNil()
+    expect(p.aura).toBe(0)
+    local sent = sentOf("PLPWR")
+    local after: string[] = {}
+    for i = before + 1, #sent do
+        after[#after + 1] = sent[i]
+    end
+    -- (a member's CLEAR would make the other addon's paladins with Free
+    -- assignment clear their own, and leave yours)
+    expect(after).toEqual({
+        "PARTY:PASSIGN " .. mine .. "@nnnnnnnnn",
+        "PARTY:NASSIGN " .. mine:gsub(" ", "_") .. " 5 Seraphe_Dawnward 0",
+        "PARTY:AASSIGN " .. mine .. " 0",
+    })
+    -- leading: CLEAR
+    mock.group:leave()
+    partyPaladin()
+    expect(M.roster.leads).toBe(true)
+    expect(M:ClearAssignments()).toBe(true)
+    local all = sentOf("PLPWR")
+    expect(all[#all]).toBe("PARTY:CLEAR")
 end
 
 @test("in combat: what arrives waits for the end of the fight; nothing is sent then")

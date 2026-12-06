@@ -1,8 +1,11 @@
 -- Units/Blessings/Sync: the protocol's messages applied with the rights
 -- (MASSIGN, PASSIGN, NASSIGN to several paladins, CLEAR and CLEAR SKIP
--- from the leader, PPLEADER naming someone who may assign), malformed
--- messages ignored, names with a realm, what waits in the outbox sent
--- after the lockdown, nothing sent alone, the note gathered for one
+-- from the leader, a member's CLEAR for them and the paladins whose Free
+-- assignment is on, PPLEADER naming someone who may assign), the other
+-- addon's Free assignment, Symbols and cooldowns joined in one text (to
+-- the group and whispered), malformed messages ignored, names with a
+-- realm, PPLEADER in your state while you lead, what waits in the outbox
+-- sent after the lockdown, nothing sent alone, the note gathered for one
 -- change to several paladins (auto-assign).
 
 import test, expect, afterEach, beforeEach from "wowlua:test"
@@ -107,6 +110,93 @@ local function clearing()
     expect(assert(M.store:Get(me())).classes[1]).toBeNil()
     msg("CLEAR", "Brannoc Hale")
     expect(her.aura).toBe(0)
+end
+
+@test("the other addon's joined Free assignment, Symbols and cooldowns: read to the group and whispered")
+local function joinedState()
+    raidOfPaladins()
+    local halden = assert(M.store:Get("Halden Dawnward"))
+    local seraphe = assert(M.store:Get("Seraphe Dawnward"))
+    expect(halden.free).toBe(false)
+    expect(halden.symbols).toBeNil()
+    expect(M:CanEdit("Halden Dawnward")).toBe(false)
+    -- to the group, Free assignment on: exactly as the other addon sends it
+    msg("FREEASSIGN YES | SYMCOUNT 3 | COOLDOWNS:n:n:n:n", "Halden Dawnward")
+    expect(halden.free).toBe(true)
+    expect(halden.symbols).toBe(3)
+    expect(halden.source).toBe("other")
+    expect(halden.heardAt).never.toBeNil()
+    expect(M:CanEdit("Halden Dawnward")).toBe(true)
+    -- whispered (its answer to REQ), off again
+    mock.receiveAddonMessage("PLPWR", "FREEASSIGN NO | SYMCOUNT 0 | COOLDOWNS:300:12.5:n:n", "WHISPER", "Halden Dawnward")
+    expect(halden.free).toBe(false)
+    expect(halden.symbols).toBe(0)
+    expect(M:CanEdit("Halden Dawnward")).toBe(false)
+    -- whispered, on, from another paladin
+    mock.receiveAddonMessage("PLPWR", "FREEASSIGN YES | SYMCOUNT 7 | COOLDOWNS:n:n:n:n", "WHISPER", "Seraphe Dawnward")
+    expect(seraphe.free).toBe(true)
+    expect(seraphe.symbols).toBe(7)
+    -- to the group, off
+    msg("FREEASSIGN NO | SYMCOUNT 7 | COOLDOWNS:n:n:n:n", "Seraphe Dawnward")
+    expect(seraphe.free).toBe(false)
+    -- in combat it waits like every other message, and is read after
+    mock.player:enterCombat()
+    msg("FREEASSIGN YES | SYMCOUNT 2 | COOLDOWNS:n:n:n:n", "Halden Dawnward")
+    expect(halden.free).toBe(false)
+    mock.player:leaveCombat()
+    expect(halden.free).toBe(true)
+    expect(halden.symbols).toBe(2)
+end
+
+@test("CLEAR from a member: their own and those of paladins whose Free assignment is on, as the other addon's paladins do")
+local function memberClear()
+    raidOfPaladins()
+    for _, name in ipairs({ me(), "Seraphe Dawnward", "Halden Dawnward" }) do
+        msg("MASSIGN " .. name .. " 3", "Brannoc Hale")
+        msg("AASSIGN " .. name .. " 2", "Brannoc Hale")
+    end
+    msg("FREEASSIGN YES | SYMCOUNT 3 | COOLDOWNS:n:n:n:n", "Halden Dawnward")
+    msg("CLEAR SKIP", "Seraphe Dawnward")
+    local her = assert(M.store:Get("Seraphe Dawnward"))
+    local halden = assert(M.store:Get("Halden Dawnward"))
+    local mine = assert(M.store:Get(me()))
+    expect(her.classes[1]).toBeNil()
+    expect(her.aura).toBe(2)
+    expect(halden.classes[1]).toBeNil()
+    -- yours: your Free assignment is off
+    expect(mine.classes[1]).toBe("kings")
+    settings.set("blessings", "freeAssign", true)
+    msg("CLEAR", "Seraphe Dawnward")
+    expect(mine.classes[1]).toBeNil()
+    expect(mine.aura).toBe(0)
+end
+
+@test("while you lead, your state names you (PPLEADER) as the other addon's leaders do; not as a member")
+local function leaderNamesSelf()
+    mock.setPlayer({ class = "PALADIN" })
+    mock.group:add(mock.spawnUnit({ name = "Seraphe", lastName = "Dawnward", class = "PALADIN", player = true, reaction = "friendly" }))
+    M:ReadRoster()
+    expect(M.roster.leads).toBe(true)
+    local function named(): number
+        local n = 0
+        for _, s in ipairs(mock.sentAddonMessages()) do
+            if s.prefix == "PLPWR" and s.message == "PPLEADER " .. me() then
+                n += 1
+            end
+        end
+        return n
+    end
+    local before = named()
+    M.sync:SendState()
+    expect(named()).toBe(before + 1)
+    -- a member: none
+    C_PartyInfo.PromoteToLeader("party1")
+    mock.advanceTime(1)
+    M:ReadRoster()
+    expect(M.roster.leads).toBe(false)
+    local n = named()
+    M.sync:SendState()
+    expect(named()).toBe(n)
 end
 
 @test("PPLEADER from the leader names someone who may assign; from anyone else it is ignored")

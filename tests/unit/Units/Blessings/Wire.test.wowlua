@@ -1,7 +1,8 @@
 -- Units/Blessings/Wire: the blessing-assignment protocol ("PLPWR") read and
 -- written: every message both ways, the edge cases (spaces in names, "_"
 -- in NASSIGN, "n" and 0 for nothing, hex ranks, five exceptions a message,
--- 255 bytes), and what is refused.
+-- 255 bytes), the other addon's Free assignment, Symbols and cooldowns
+-- joined into one text, and what is refused.
 
 import test, cases, expect, afterEach from "wowlua:test"
 import * as wire from "/Units/Blessings/Wire"
@@ -25,6 +26,57 @@ local function bare()
     expect(c.skip).toBe(false)
     expect(read("CLEAR SKIP").skip).toBe(true)
     expect(read("COOLDOWNS:12:n").verb).toBe("COOLDOWNS")
+    expect(read("COOLDOWNS:n:n:n:n").verb).toBe("COOLDOWNS")
+    expect(read("COOLDOWNS:300:12.345678:n:n").verb).toBe("COOLDOWNS")
+    expect(read("COOLDOWNS").verb).toBe("COOLDOWNS")
+end
+
+-- the verbs read from a text, in order
+local function verbsOf(list: Message[]): string
+    local out: string[] = {}
+    for _, m in ipairs(list) do
+        out[#out + 1] = m.verb
+    end
+    return table.concat(out, ",")
+end
+
+@test("joined: the other addon's Free assignment, Symbols and cooldowns in one text, as it sends them")
+local function joined()
+    local yes = wire.decodeAll("FREEASSIGN YES | SYMCOUNT 3 | COOLDOWNS:n:n:n:n")
+    expect(verbsOf(yes)).toBe("FREEASSIGN,SYMCOUNT,COOLDOWNS")
+    expect(yes[1].on).toBe(true)
+    expect(yes[2].count).toBe(3)
+    local no = wire.decodeAll("FREEASSIGN NO | SYMCOUNT 0 | COOLDOWNS:300:12.5:n:n")
+    expect(verbsOf(no)).toBe("FREEASSIGN,SYMCOUNT,COOLDOWNS")
+    expect(no[1].on).toBe(false)
+    expect(no[2].count).toBe(0)
+    -- the spaces around "|" are optional
+    local tight = wire.decodeAll("FREEASSIGN YES|SYMCOUNT 12|COOLDOWNS:n:n:n:n")
+    expect(verbsOf(tight)).toBe("FREEASSIGN,SYMCOUNT,COOLDOWNS")
+    expect(tight[2].count).toBe(12)
+    -- decode alone reads one message, not a joined text
+    expect(wire.decode("FREEASSIGN YES | SYMCOUNT 3 | COOLDOWNS:n:n:n:n")).toBeNil()
+    -- one message: as decode reads it
+    local one = wire.decodeAll("ASSIGN Aldric Dawnward 3 2")
+    expect(#one).toBe(1)
+    expect(one[1].paladin).toBe("Aldric Dawnward")
+    expect(#wire.decodeAll("FREEASSIGN MAYBE")).toBe(0)
+end
+
+@test("joined: a malformed part left out, the rest read; only the sender's own state; too long refused")
+local function joinedRefused()
+    -- a malformed part: the others still count
+    expect(verbsOf(wire.decodeAll("FREEASSIGN YES | SYMCOUNT x | COOLDOWNS:n:n:n:n"))).toBe("FREEASSIGN,COOLDOWNS")
+    expect(verbsOf(wire.decodeAll("FREEASSIGN MAYBE | SYMCOUNT 4"))).toBe("SYMCOUNT")
+    -- empty parts: nothing
+    expect(verbsOf(wire.decodeAll("| FREEASSIGN NO ||"))).toBe("FREEASSIGN")
+    expect(#wire.decodeAll("|")).toBe(0)
+    -- assignments, REQ and CLEAR never come joined: left out
+    expect(verbsOf(wire.decodeAll("ASSIGN Aldric Dawnward 3 2 | SYMCOUNT 3"))).toBe("SYMCOUNT")
+    expect(verbsOf(wire.decodeAll("FREEASSIGN YES | CLEAR | REQ | MASSIGN Seraphe 3"))).toBe("FREEASSIGN")
+    -- a name with "|" stays refused
+    expect(#wire.decodeAll("PPLEADER Brannoc|Hale")).toBe(0)
+    expect(#wire.decodeAll("FREEASSIGN YES | " .. string.rep("a", 260))).toBe(0)
 end
 
 @test("SELF: six rank pairs in hex (nn not known), nine classes (n none); written back the same")
@@ -119,6 +171,7 @@ end
 @test("PPLEADER, FREEASSIGN, SYMCOUNT")
 local function small()
     expect(read("PPLEADER Brannoc Hale").name).toBe("Brannoc Hale")
+    expect(wire.ppleader("Brannoc Hale")).toBe("PPLEADER Brannoc Hale")
     expect(read("FREEASSIGN YES").on).toBe(true)
     expect(read("FREEASSIGN NO").on).toBe(false)
     expect(read("SYMCOUNT 37").count).toBe(37)
@@ -144,6 +197,8 @@ end
     { "NASSIGN a 1 b 1@a 1 b 1@a 1 b 1@a 1 b 1@a 1 b 1@a 1 b 1" },
     { "FREEASSIGN MAYBE" },
     { "SYMCOUNT -1" },
+    { "COOLDOWNSX" },
+    { "COOLDOWNS:1 2" },
     { "req" },
 })
 local function refused(text: string)
