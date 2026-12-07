@@ -1,0 +1,1251 @@
+-- Diagnostics/AddonButtonsProbe.wowlua
+-- "/suu probe addonbuttons": what the client allows before "Addon buttons"
+-- is built (every addon's minimap button gathered into one list, opened
+-- from one button on SuuUI's minimap ring). Saved in
+-- SuuUIProbe.addonButtons on /reload. Each step runs on its own: one that
+-- fails leaves its error text in `errors` and the rest still run.
+--
+--   libs        LibStub; LibDBIcon-1.0 and its minor version, its buttons
+--               (GetButtonList, GetMinimapButton: name, frame name, shown),
+--               the icons it registered but has not made yet (notCreated),
+--               whether GetButtonList, GetMinimapButton and RegisterCallback
+--               exist, and whether registering for LibDBIcon_IconCreated
+--               worked (each icon made after it lands in `created`);
+--               LibMapButton (1.1 or 1.0) and its buttons; the game's own
+--               addon compartment (AddonCompartmentFrame: shown, the
+--               addons registered in it); GetMinimapShape; Minimap's
+--               parents up to the screen (SuuUI's ring is SuuUIMinimap's,
+--               its buttons are not Minimap's children).
+--   scans       the children of Minimap, MinimapBackdrop, MinimapCluster,
+--               MinimapCluster.MinimapContainer and Minimap's own parent:
+--               per frame one line: its kind, name (or <unnamed>, and its
+--               key in the parent), object type, shown, size, parent,
+--               strata and level, protected, the click scripts it has
+--               (OnClick, OnMouseUp, OnMouseDown), the name pattern it
+--               matches. A frame's children are gathered inside the
+--               protected call: pcall handing back a hundred values or more
+--               crashes the game (wowlua S50), as Minimap's children would
+--               with many map pins. The count from GetNumChildren beside it.
+--   kinds       how many of each kind: Blizzard (a name in BLIZZARD, a
+--               global or key Blizzard's code set, issecurevariable),
+--               SuuUI, LibDBIcon, addon button (a name matching
+--               BUTTON_PATTERNS, not ending in a digit, not a pin),
+--               addon frame (any other name or key an addon set), unnamed,
+--               forbidden.
+--   candidates  what the feature would gather: LibDBIcon's and
+--               LibMapButton's buttons and the addon buttons, unless
+--               protected or forbidden.
+--   globals     global frames whose names match BUTTON_PATTERNS but that
+--               none of the scans found (parented elsewhere).
+--   reparent    out of combat, on one candidate (a LibDBIcon button first;
+--               `/suu probe addonbuttons <frame name>` picks one): moved
+--               into the probe's panel, SetPoint, ClearAllPoints, SetParent
+--               and SetScale replaced on the button with ones that do
+--               nothing, its drag scripts taken off, Show and Hide hooked
+--               (hooksecurefunc on the button); then whether it shows,
+--               whether the replacements hold, whether its click scripts
+--               are still there (never clicked), what became protected, the
+--               values the taint scan (Core/TaintScan) newly finds addon-
+--               written; then everything put back (parent, points, scale,
+--               strata, level, shown, the button's own fields, the drag
+--               scripts) and compared with before: "exact" or what differs.
+--   esc         whether CloseSpecialWindows is a function, and (out of
+--               combat, and only while no other window in UISpecialFrames
+--               is open: it would close those too) whether it hides a plain
+--               frame of SuuUI's put in UISpecialFrames; InCombatLockdown
+--               at the probe's time is `combat`.
+--   hold        `/suu probe addonbuttons hold [name]`: the candidate sits
+--               in the probe's panel (in UISpecialFrames) until the panel
+--               closes; clicks on it are recorded (in combat or not), and
+--               Escape closing the panel (`closed`) puts the button back
+--               and records the comparison as the reparent test does.
+--
+--   /suu probe addonbuttons               all of it
+--   /suu probe addonbuttons <frame name>  all of it, testing that button
+--   /suu probe addonbuttons hold [name]   the button in the panel: click it, press Escape
+--   /suu probe addonbuttons release       put the held button back
+--   /suu probe addonbuttons reset         forget what was recorded
+
+import * as DB from "/Core/DB"
+import print from "/Core/Init"
+import scan from "/Core/TaintScan"
+import isSecret from "wowlua:secret"
+import * as frames from "wowlua:frames"
+import * as tbl from "wowlua:table"
+
+export const PANEL_NAME = "SuuUIProbeAddonButtons"
+local DBICON = "LibDBIcon-1.0"
+local MAP_BUTTON = { "LibMapButton-1.1", "LibMapButton-1.0" }
+local OWNER = {}
+local MAX_LINES = 80
+local MAX_KEPT = 20
+-- the methods a gathered button's own placement code is kept from
+local PINNED = { "SetPoint", "ClearAllPoints", "SetParent", "SetScale" }
+-- (and Show and Hide, hooked on the button itself)
+local KEPT = { "SetPoint", "ClearAllPoints", "SetParent", "SetScale", "Show", "Hide" }
+local CLICKS = { "OnClick", "OnMouseUp", "OnMouseDown" }
+local DRAGS = { "OnDragStart", "OnDragStop" }
+
+-- Names of minimap buttons: LibDBIcon's prefix (some addons name theirs so
+-- by hand), and names around "Minimap".
+export const BUTTON_PATTERNS = {
+    "^LibDBIcon10_",
+    "MinimapButton",
+    "MinimapFrame",
+    "MinimapIcon",
+    "[-_]Minimap[-_]",
+    "Minimap$",
+} :: string[]
+
+-- Blizzard's own frames on and around the minimap: Forever's
+-- (Blizzard_Minimap, Camelot and Mainline) and the older clients' names.
+local BLIZZARD: { [string]: boolean } = {}
+for _, n in ipairs({
+    "Minimap",
+    "MinimapCluster",
+    "MinimapBackdrop",
+    "MinimapCompassTexture",
+    "MinimapZoneText",
+    "MinimapZoneTextButton",
+    "MinimapZoomIn",
+    "MinimapZoomOut",
+    "MinimapBorder",
+    "MinimapBorderTop",
+    "MinimapNorthTag",
+    "MinimapToggleButton",
+    "MiniMapMailFrame",
+    "MiniMapMailIcon",
+    "MiniMapTracking",
+    "MiniMapTrackingButton",
+    "MiniMapTrackingFrame",
+    "MiniMapWorldMapButton",
+    "MiniMapLFGFrame",
+    "MiniMapBattlefieldFrame",
+    "MiniMapInstanceDifficulty",
+    "GuildInstanceDifficulty",
+    "MiniMapChallengeMode",
+    "GameTimeFrame",
+    "TimeManagerClockButton",
+    "QueueStatusButton",
+    "ExpansionLandingPageMinimapButton",
+    "AddonCompartmentFrame",
+}) do
+    BLIZZARD[n] = true
+end
+
+export type Scan = { children: string, list: string[] }
+export type Store = {
+    at: string,
+    combat: string,
+    target?: string,
+    libs: { [string]: unknown },
+    created: string[],
+    scans: { [string]: Scan },
+    kinds: { [string]: number },
+    candidates: string[],
+    globals: string[],
+    reparent: { [string]: unknown },
+    esc: { [string]: unknown },
+    hold: { [string]: unknown },
+    clicks: string[],
+    errors: { [string]: string },
+}
+
+local function fresh(): Store
+    return {
+        at = "",
+        combat = "",
+        libs = {},
+        created = {},
+        scans = {},
+        kinds = {},
+        candidates = {},
+        globals = {},
+        reparent = {},
+        esc = {},
+        hold = {},
+        clicks = {},
+        errors = {},
+    }
+end
+
+local function store(): Store
+    return DB.probeData("addonButtons", fresh)
+end
+
+local function clock(): string
+    return date("%H:%M:%S") :: string
+end
+
+local function combatWord(): string
+    return InCombatLockdown() and "in combat" or "out of combat"
+end
+
+local function show(v: unknown): string
+    if isSecret(v) then
+        return "secret"
+    end
+    if v == nil then
+        return "nil"
+    end
+    if type(v) == "number" then
+        return v == math.floor(v) and tostring(v) or ("%.1f"):format(v)
+    end
+    return tostring(v)
+end
+
+-- One step, protected: its error (if any) under its name in `errors`.
+local function step(s: Store, name: string, fn: () -> ())
+    local ok, err = pcall(fn)
+    if not ok then
+        s.errors[name] = tostring(err):sub(1, 200)
+    end
+end
+
+-- A method's first answer, protected: (false, why) when missing or failing.
+local function ask(obj: unknown, method: string, ...: unknown): (boolean, unknown)
+    if obj == nil or isSecret(obj) then
+        return false, "no object"
+    end
+    local fn = tbl.field(obj, method)
+    if type(fn) ~= "function" then
+        return false, "missing"
+    end
+    local ok, v = pcall(fn :: (...unknown) -> unknown, obj, ...)
+    return ok, v
+end
+
+local function nameOf(f: unknown): string?
+    local ok, n = ask(f, "GetName")
+    if ok and type(n) == "string" and not isSecret(n) then
+        return n
+    end
+    return nil
+end
+
+local function label(f: unknown): string
+    if f == nil then
+        return "nil"
+    end
+    return nameOf(f) or "<unnamed>"
+end
+
+local function forbidden(f: unknown): boolean
+    local ok, v = ask(f, "IsForbidden")
+    return ok and v == true
+end
+
+local function endsInDigit(name: string): boolean
+    return name:match("%d$") ~= nil
+end
+
+-- (a map pin's name: the gatherer leaves pins be)
+local function isPin(name: string): boolean
+    return name:match("^[Pp]in") ~= nil
+end
+
+-- The first pattern a name matches, or nil.
+export function buttonPattern(name: string?): string?
+    if not name then
+        return nil
+    end
+    for _, p in ipairs(BUTTON_PATTERNS) do
+        if name:match(p) then
+            return p
+        end
+    end
+    return nil
+end
+
+-- Whether a frame's name says it's a minimap button the way the gatherer
+-- reads names (LibDBIcon's prefix counts even with a digit at the end).
+export function looksLikeButton(name: string?): boolean
+    if not name or isPin(name) then
+        return false
+    end
+    local p = buttonPattern(name)
+    if p == "^LibDBIcon10_" then
+        return true
+    end
+    return p ~= nil and not endsInDigit(name)
+end
+
+-- Whether a frame is SuuUI's: its name, or a parent's up to the minimap's
+-- own frames, starts with "SuuUI" (the ring's buttons are SuuUIMinimap's).
+local function isSuuUI(f: unknown): boolean
+    local node: unknown = f
+    for _ = 1, 24 do
+        if node == nil or node == Minimap or node == MinimapCluster or node == UIParent then
+            return false
+        end
+        local n = nameOf(node)
+        if n and n:sub(1, 5) == "SuuUI" then
+            return true
+        end
+        local ok, parent = ask(node, "GetParent")
+        node = ok and parent or nil
+    end
+    return false
+end
+
+local function secureGlobal(name: string): boolean
+    local ok, secure = pcall(issecurevariable, _G, name)
+    return ok and secure == true
+end
+
+local function secureKey(parent: unknown, key: string): boolean
+    local ok, secure = pcall(issecurevariable, parent :: table, key)
+    return ok and secure == true
+end
+
+--------------------------------------------------------------------------------
+-- Libraries
+--------------------------------------------------------------------------------
+
+local function library(major: string): (unknown, unknown)
+    local stub = tbl.field(_G, "LibStub")
+    if stub == nil then
+        return nil, nil
+    end
+    -- (LibStub is a table one calls)
+    local ok: boolean, lib: unknown, minor: unknown = pcall(
+        stub :: (major: string, silent: boolean) -> (unknown, unknown),
+        major,
+        true
+    )
+    if not ok then
+        error(tostring(lib), 0)
+    end
+    return lib, minor
+end
+
+-- LibDBIcon's buttons: name -> frame (the ones it made).
+local function dbIconButtons(lib: unknown): { [string]: unknown }
+    local out: { [string]: unknown } = {}
+    local okList, names = ask(lib, "GetButtonList")
+    if okList and type(names) == "table" then
+        for _, n in ipairs(tbl.list(names)) do
+            if type(n) == "string" then
+                local ok, b = ask(lib, "GetMinimapButton", n)
+                out[n] = ok and b or nil
+            end
+        end
+    end
+    -- (older versions: only the objects table)
+    local objects = tbl.field(lib, "objects")
+    if type(objects) == "table" then
+        for n, b in pairs(objects :: { [unknown]: unknown }) do
+            if type(n) == "string" and out[n] == nil then
+                out[n] = b
+            end
+        end
+    end
+    return out
+end
+
+local function onIconCreated(_: unknown, button: unknown, name: unknown)
+    local s = store()
+    local line = ("%s %s (%s, %s)"):format(clock(), show(name), label(button), combatWord())
+    table.insert(s.created, line)
+    while #s.created > MAX_KEPT do
+        table.remove(s.created, 1)
+    end
+end
+
+-- (the LibDBIcon the callback is registered with)
+local registeredWith: unknown = nil
+
+local function libs(s: Store, dbSet: { [unknown]: string })
+    local L = s.libs
+    local stub = tbl.field(_G, "LibStub")
+    L.libStub = stub and ("present, minor " .. show(tbl.field(stub, "minor"))) or "missing"
+    step(s, "libDBIcon", function()
+        local lib, minor = library(DBICON)
+        if lib == nil then
+            L.libDBIcon = "missing"
+            return
+        end
+        L.libDBIcon = "present, minor " .. show(minor)
+        local api: string[] = {}
+        for _, m in ipairs({ "GetButtonList", "GetMinimapButton", "RegisterCallback", "Register", "Show", "Hide" }) do
+            api[#api + 1] = m .. " " .. type(tbl.field(lib, m))
+        end
+        api[#api + 1] = "objects " .. type(tbl.field(lib, "objects"))
+        api[#api + 1] = "callbacks " .. type(tbl.field(lib, "callbacks"))
+        L.libDBIconApi = table.concat(api, ", ")
+        local buttons = dbIconButtons(lib)
+        local list: string[] = {}
+        for _, n in ipairs(tbl.keys(buttons)) do
+            local b = buttons[n]
+            if b ~= nil then
+                dbSet[b] = n
+                local okS, shown = ask(b, "IsShown")
+                list[#list + 1] = ("%s (%s, %s, parent %s)"):format(
+                    n,
+                    label(b),
+                    okS and (shown and "shown" or "hidden") or "?",
+                    label(select(2, ask(b, "GetParent")))
+                )
+            else
+                list[#list + 1] = n .. " (no frame)"
+            end
+        end
+        L.libDBIconButtons = list
+        local notCreated = tbl.field(lib, "notCreated")
+        if type(notCreated) == "table" then
+            local names: string[] = {}
+            for n in pairs(notCreated :: { [unknown]: unknown }) do
+                names[#names + 1] = show(n)
+            end
+            table.sort(names)
+            L.libDBIconNotCreated = names
+        end
+        local register = tbl.field(lib, "RegisterCallback")
+        if type(register) ~= "function" then
+            L.libDBIconCallback = "no RegisterCallback"
+        elseif registeredWith == lib then
+            L.libDBIconCallback = "registered"
+        else
+            local ok, err = pcall(
+                register :: (owner: table, event: string, fn: (...unknown) -> ()) -> (),
+                OWNER,
+                "LibDBIcon_IconCreated",
+                onIconCreated
+            )
+            registeredWith = ok and lib or nil
+            L.libDBIconCallback = ok and "registered" or ("error: " .. tostring(err):sub(1, 160))
+        end
+    end)
+    step(s, "libMapButton", function()
+        L.libMapButton = "missing"
+        for _, major in ipairs(MAP_BUTTON) do
+            local lib, minor = library(major)
+            if lib ~= nil then
+                local buttons = tbl.field(lib, "buttons")
+                local names: string[] = {}
+                if type(buttons) == "table" then
+                    for k, b in pairs(buttons :: { [unknown]: unknown }) do
+                        dbSet[b] = show(k)
+                        names[#names + 1] = show(k) .. " (" .. label(b) .. ")"
+                    end
+                end
+                table.sort(names)
+                L.libMapButton = ("%s present, minor %s, buttons %s"):format(major, show(minor), type(buttons))
+                L.libMapButtons = names
+                return
+            end
+        end
+    end)
+    step(s, "compartment", function()
+        local c = tbl.field(_G, "AddonCompartmentFrame")
+        if c == nil then
+            L.compartment = "missing"
+            return
+        end
+        local okS, shown = ask(c, "IsShown")
+        local registered = tbl.field(c, "registeredAddons")
+        local texts: string[] = {}
+        if type(registered) == "table" then
+            for _, e in ipairs(tbl.list(registered)) do
+                if #texts < MAX_KEPT then
+                    texts[#texts + 1] = show(tbl.field(e, "text"))
+                end
+            end
+        end
+        L.compartment = ("present, %s, parent %s, %s registered"):format(
+            okS and (shown and "shown" or "hidden") or "?",
+            label(select(2, ask(c, "GetParent"))),
+            type(registered) == "table" and tostring(#tbl.list(registered)) or "no list"
+        )
+        L.compartmentAddons = texts
+    end)
+    step(s, "shape", function()
+        local fn = tbl.field(_G, "GetMinimapShape")
+        if type(fn) ~= "function" then
+            L.minimapShape = "no GetMinimapShape"
+            return
+        end
+        local ok, shape = pcall(fn :: () -> unknown)
+        L.minimapShape = ok and show(shape) or ("error: " .. tostring(shape))
+    end)
+    step(s, "minimapParents", function()
+        local chain: string[] = {}
+        local node: unknown = Minimap
+        for _ = 1, 12 do
+            if node == nil then
+                break
+            end
+            chain[#chain + 1] = label(node)
+            local ok, parent = ask(node, "GetParent")
+            node = ok and parent or nil
+        end
+        L.minimapParents = table.concat(chain, " < ")
+        L.suuuiRing = frames.find("SuuUIMinimap") and "SuuUIMinimap present" or "SuuUIMinimap missing (the minimap module is off)"
+    end)
+end
+
+--------------------------------------------------------------------------------
+-- The scans of the minimap's frames
+--------------------------------------------------------------------------------
+
+-- A frame's children, gathered inside the protected call (never pcall's
+-- own return values: a hundred or more of them crash the game).
+local function gather(f: unknown): (unknown[]?, string)
+    local okN, n = ask(f, "GetNumChildren")
+    local count = okN and show(n) or "?"
+    local get = tbl.field(f, "GetChildren")
+    if type(get) ~= "function" then
+        return nil, "no GetChildren"
+    end
+    local ok, all = pcall(function(): unknown[]
+        return { (get :: (unknown) -> ...unknown)(f) }
+    end)
+    if not ok then
+        return nil, ("GetChildren error: %s (GetNumChildren %s)"):format(tostring(all):sub(1, 160), count)
+    end
+    return all, ("%d (GetNumChildren %s)"):format(#all, count)
+end
+
+local function keysOf(parent: unknown): { [unknown]: string }
+    local out: { [unknown]: string } = {}
+    if type(parent) ~= "table" then
+        return out
+    end
+    for k, v in pairs(parent :: { [unknown]: unknown }) do
+        if type(k) == "string" and type(v) == "table" then
+            out[v] = k
+        end
+    end
+    return out
+end
+
+local function scripts(c: unknown): string
+    local has: string[] = {}
+    for _, name in ipairs(CLICKS) do
+        local okH, can = ask(c, "HasScript", name)
+        if okH and can then
+            local ok, fn = ask(c, "GetScript", name)
+            if ok and fn ~= nil then
+                has[#has + 1] = name
+            end
+        end
+    end
+    return #has > 0 and table.concat(has, " ") or "no click script"
+end
+
+local function size(c: unknown): string
+    local okW, w = ask(c, "GetWidth")
+    local okH, h = ask(c, "GetHeight")
+    if not okW or not okH or isSecret(w) or isSecret(h) or type(w) ~= "number" or type(h) ~= "number" then
+        return "size ?"
+    end
+    return ("%dx%d"):format(math.floor(w + 0.5), math.floor(h + 0.5))
+end
+
+local function protectedWord(c: unknown): string
+    local fn = tbl.field(c, "IsProtected")
+    if type(fn) ~= "function" then
+        return "protected ?"
+    end
+    local ok, prot, explicit = pcall(fn :: (unknown) -> (unknown, unknown), c)
+    if not ok then
+        return "protected error"
+    end
+    if prot then
+        return explicit and "protected (explicit)" or "protected"
+    end
+    return "not protected"
+end
+
+local function kindOf(c: unknown, name: string?, key: string?, parent: unknown, dbSet: { [unknown]: string }): string
+    if dbSet[c] then
+        return "LibDBIcon"
+    end
+    if isSuuUI(c) then
+        return "SuuUI"
+    end
+    if name then
+        if BLIZZARD[name] then
+            return "Blizzard"
+        end
+        if looksLikeButton(name) then
+            return "addon button"
+        end
+        return secureGlobal(name) and "Blizzard" or "addon frame"
+    end
+    if key then
+        return secureKey(parent, key) and "Blizzard" or "addon frame"
+    end
+    return "unnamed"
+end
+
+local function scanOne(
+    s: Store,
+    title: string,
+    parent: unknown,
+    dbSet: { [unknown]: string },
+    seen: { [unknown]: boolean },
+    candidates: unknown[]
+)
+    if parent == nil then
+        s.scans[title] = { children = "missing", list = {} }
+        return
+    end
+    if forbidden(parent) then
+        s.scans[title] = { children = "forbidden", list = {} }
+        return
+    end
+    local all, children = gather(parent)
+    local list: string[] = {}
+    s.scans[title] = { children = children, list = list }
+    if not all then
+        return
+    end
+    local keys = keysOf(parent)
+    for _, c in ipairs(all) do
+        if not seen[c] then
+            seen[c] = true
+            local kind: string
+            local line: string
+            if forbidden(c) then
+                kind = "forbidden"
+                line = "forbidden"
+            else
+                local name = nameOf(c)
+                local key = keys[c]
+                kind = kindOf(c, name, key, parent, dbSet)
+                local okT, objType = ask(c, "GetObjectType")
+                local okS, shown = ask(c, "IsShown")
+                local okSt, strata = ask(c, "GetFrameStrata")
+                local okL, level = ask(c, "GetFrameLevel")
+                local pattern = buttonPattern(name)
+                local global = name and (secureGlobal(name) and " (secure global)" or " (addon global)") or ""
+                line = ("%s: %s%s%s · %s · %s · %s · parent %s · %s %s · %s · %s · %s"):format(
+                    kind,
+                    name or "<unnamed>",
+                    global,
+                    key and (" [." .. key .. "]") or "",
+                    okT and show(objType) or "?",
+                    okS and (shown and "shown" or "hidden") or "?",
+                    size(c),
+                    label(select(2, ask(c, "GetParent"))),
+                    okSt and show(strata) or "?",
+                    okL and show(level) or "?",
+                    protectedWord(c),
+                    scripts(c),
+                    pattern and ("pattern " .. pattern) or "no pattern"
+                )
+                if
+                    (kind == "LibDBIcon" or kind == "addon button") and
+                    protectedWord(c) == "not protected"
+                then
+                    candidates[#candidates + 1] = c
+                end
+            end
+            s.kinds[kind] = (s.kinds[kind] or 0) + 1
+            if #list < MAX_LINES then
+                list[#list + 1] = line
+            end
+        end
+    end
+    if #all > MAX_LINES then
+        list[#list + 1] = ("… %d more"):format(#all - MAX_LINES)
+    end
+end
+
+local function scans(s: Store, dbSet: { [unknown]: string }, seen: { [unknown]: boolean }, candidates: unknown[])
+    local container = tbl.field(MinimapCluster, "MinimapContainer")
+    local okP, minimapParent = ask(Minimap, "GetParent")
+    local list: { title: string, frame: unknown }[] = {
+        { title = "Minimap", frame = Minimap },
+        { title = "MinimapBackdrop", frame = tbl.field(_G, "MinimapBackdrop") },
+        { title = "MinimapCluster", frame = tbl.field(_G, "MinimapCluster") },
+        { title = "MinimapContainer", frame = container },
+    }
+    if okP and minimapParent ~= nil and minimapParent ~= container and minimapParent ~= MinimapCluster then
+        list[#list + 1] = { title = "Minimap's parent (" .. label(minimapParent) .. ")", frame = minimapParent }
+    end
+    for _, e in ipairs(list) do
+        step(s, "scan " .. e.title, function()
+            scanOne(s, e.title, e.frame, dbSet, seen, candidates)
+        end)
+    end
+    -- LibDBIcon's and LibMapButton's buttons parented elsewhere count too
+    for b in pairs(dbSet) do
+        if not seen[b] and not forbidden(b) and protectedWord(b) == "not protected" then
+            candidates[#candidates + 1] = b
+        end
+    end
+end
+
+-- Global frames named like minimap buttons that no scan found.
+local function globals(s: Store, seen: { [unknown]: boolean })
+    local out: string[] = {}
+    for k, v in pairs(_G :: { [unknown]: unknown }) do
+        if type(k) == "string" and buttonPattern(k) and not seen[v] and #out < MAX_KEPT * 2 then
+            if type(v) == "table" and not forbidden(v) and frames.asFrame(v) then
+                out[#out + 1] = ("%s (parent %s, %s)"):format(
+                    k,
+                    label(select(2, ask(v, "GetParent"))),
+                    k:sub(1, 5) == "SuuUI" and "SuuUI's" or (secureGlobal(k) and "secure global" or "addon global")
+                )
+            end
+        end
+    end
+    table.sort(out)
+    s.globals = out
+end
+
+--------------------------------------------------------------------------------
+-- The panel (the reparent test's home, and the Escape test)
+--------------------------------------------------------------------------------
+
+type Point = { point: unknown, rel: unknown, relPoint: unknown, x: unknown, y: unknown }
+type Held = {
+    button: Frame,
+    name: string,
+    parent: unknown,
+    points: Point[],
+    scale: unknown,
+    ignoreScale: unknown,
+    strata: unknown,
+    level: unknown,
+    shown: unknown,
+    fields: { [string]: unknown },
+    drags: { [string]: unknown },
+    onClick: unknown,
+    hits: { [string]: number },
+    taint: string[],
+    report: { [string]: unknown },
+}
+
+local panel: Frame? = nil
+local panelText: FontString? = nil
+local held: Held? = nil
+local waitingForEscape = false
+-- buttons whose clicks the probe hooked (the hooks do nothing unless held)
+local clickHooked: { [Frame]: boolean } = tbl.weakKeys()
+
+local function noop() end
+
+local function inSpecial(): number?
+    for i, n in ipairs(UISpecialFrames) do
+        if n == PANEL_NAME then
+            return i
+        end
+    end
+    return nil
+end
+
+local function addSpecial()
+    if not inSpecial() then
+        tinsert(UISpecialFrames, PANEL_NAME)
+    end
+end
+
+local function removeSpecial()
+    local i = inSpecial()
+    if i then
+        table.remove(UISpecialFrames, i)
+    end
+end
+
+local release: (why: string) -> ()
+
+local function onPanelHide()
+    if waitingForEscape then
+        waitingForEscape = false
+        local s = store()
+        s.hold.closed = ("%s, %s (Escape, or closed another way)"):format(clock(), combatWord())
+        removeSpecial()
+        if held then
+            release("the panel closed")
+        end
+    end
+end
+
+local function makePanel(): Frame
+    if panel then
+        return panel
+    end
+    local p = CreateFrame("Frame", PANEL_NAME, UIParent)
+    p:SetSize(260, 96)
+    p:SetPoint("CENTER", UIParent, "CENTER", 0, 160)
+    p:SetFrameStrata("DIALOG")
+    p:SetClampedToScreen(true)
+    local bg = p:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints()
+    bg:SetColorTexture(0.05, 0.05, 0.07, 0.92)
+    local text = p:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    text:SetPoint("TOP", p, "TOP", 0, -8)
+    text:SetWidth(240)
+    text:SetText("SuuUI probe")
+    p:SetScript("OnHide", onPanelHide)
+    p:Hide()
+    panel, panelText = p, text
+    return p
+end
+
+local function pointsOf(b: Frame): Point[]
+    local out: Point[] = {}
+    local n = b:GetNumPoints()
+    for i = 1, n do
+        local point, rel, relPoint, x, y = b:GetPoint(i)
+        out[#out + 1] = { point = point, rel = rel, relPoint = relPoint, x = x, y = y }
+    end
+    return out
+end
+
+local function pointText(p: Point): string
+    return ("%s %s %s %s %s"):format(show(p.point), label(p.rel), show(p.relPoint), show(p.x), show(p.y))
+end
+
+local function near(a: unknown, b: unknown): boolean
+    if type(a) == "number" and type(b) == "number" then
+        return math.abs(a - b) < 0.01
+    end
+    return a == b
+end
+
+local function newTaint(before: string[]): string[]
+    local had: { [string]: boolean } = {}
+    for _, l in ipairs(before) do
+        had[l] = true
+    end
+    local out: string[] = {}
+    for _, l in ipairs(scan()) do
+        if not had[l] and #out < MAX_KEPT then
+            out[#out + 1] = l
+        end
+    end
+    return out
+end
+
+local function hookClicks(b: Frame)
+    if clickHooked[b] then
+        return
+    end
+    clickHooked[b] = true
+    for _, script in ipairs({ "OnClick", "OnMouseUp" }) do
+        local okH, can = ask(b, "HasScript", script)
+        if okH and can then
+            b:HookScript(script, function(_: Frame, mouse: unknown)
+                local h = held
+                if h and h.button == b then
+                    local s = store()
+                    table.insert(s.clicks, ("%s %s %s (%s)"):format(clock(), script, show(mouse), combatWord()))
+                    while #s.clicks > MAX_KEPT do
+                        table.remove(s.clicks, 1)
+                    end
+                end
+            end)
+        end
+    end
+end
+
+-- Takes `b` into the panel as the gatherer would; `report` gets each
+-- check. (Left as it is on an error: release puts back what it can.)
+local function take(b: Frame, report: { [string]: unknown }): Held
+    local p = makePanel()
+    local h: Held = {
+        button = b,
+        name = label(b),
+        parent = b:GetParent(),
+        points = pointsOf(b),
+        scale = b:GetScale(),
+        ignoreScale = select(2, ask(b, "IsIgnoringParentScale")),
+        strata = b:GetFrameStrata(),
+        level = b:GetFrameLevel(),
+        shown = b:IsShown(),
+        fields = {},
+        drags = {},
+        onClick = b:GetScript("OnClick"),
+        hits = { Show = 0, Hide = 0 },
+        taint = scan(),
+        report = report,
+    }
+    for _, k in ipairs(KEPT) do
+        h.fields[k] = rawget(b :: table, k)
+    end
+    report.target = h.name
+    report.before = ("parent %s · %s · scale %s · %s %s · %s · %s · OnClick %s"):format(
+        label(h.parent),
+        #h.points > 0 and pointText(h.points[1]) or "no point",
+        show(h.scale),
+        show(h.strata),
+        show(h.level),
+        h.shown and "shown" or "hidden",
+        protectedWord(b),
+        type(b:GetScript("OnClick"))
+    )
+    report.ownFieldsBefore = (function(): string
+        local own: string[] = {}
+        for _, k in ipairs(KEPT) do
+            if h.fields[k] ~= nil then
+                own[#own + 1] = k
+            end
+        end
+        return #own > 0 and table.concat(own, " ") or "none"
+    end)()
+    held = h
+    p:Show()
+    -- what the gatherer does to a button
+    b:SetParent(p)
+    b:ClearAllPoints()
+    b:SetPoint("CENTER", p, "CENTER", 0, -10)
+    pcall(b.SetIgnoreParentScale, b, false)
+    b:SetFrameStrata(p:GetFrameStrata())
+    b:SetFrameLevel(p:GetFrameLevel() + 2)
+    for _, script in ipairs(DRAGS) do
+        local okH, can = ask(b, "HasScript", script)
+        if okH and can then
+            h.drags[script] = b:GetScript(script)
+            b:SetScript(script, nil)
+        end
+    end
+    for _, k in ipairs(PINNED) do
+        rawset(b :: table, k, noop)
+    end
+    for _, k in ipairs({ "Show", "Hide" }) do
+        hooksecurefunc(b :: table, k, function()
+            if held == h then
+                h.hits[k] = (h.hits[k] or 0) + 1
+            end
+        end)
+    end
+    -- the checks
+    local first = pointsOf(b)[1]
+    report.moved = ("parent %s · %s"):format(label(b:GetParent()), first and pointText(first) or "no point")
+    -- the button's own code moving it: kept in the panel?
+    b:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 0, 0)
+    b:SetParent(UIParent)
+    b:SetScale(3)
+    b:ClearAllPoints()
+    local after = pointsOf(b)[1]
+    report.overridesHold = (b:GetParent() == p and after ~= nil and after.rel == p and near(b:GetScale(), h.scale)) and
+        "yes" or
+        ("no: parent %s, %s, scale %s"):format(label(b:GetParent()), after and pointText(after) or "no point", show(b:GetScale()))
+    b:Hide()
+    b:Show()
+    report.showHideHooks = ("Show %d, Hide %d"):format(h.hits.Show, h.hits.Hide)
+    report.shows = ("IsShown %s, IsVisible %s"):format(show(b:IsShown()), show(b:IsVisible()))
+    local onClick = b:GetScript("OnClick")
+    report.click = ("OnClick %s (%s), mouse %s"):format(
+        type(onClick),
+        onClick == h.onClick and "the same" or "changed",
+        show(select(2, ask(b, "IsMouseEnabled")))
+    )
+    report.protectedAfter = ("button %s · Minimap %s · panel %s"):format(
+        protectedWord(b),
+        protectedWord(Minimap),
+        protectedWord(p)
+    )
+    local okSec, secure = pcall(issecurevariable, b :: table, "SetPoint")
+    report.setPointField = okSec and (secure and "secure" or "addon-written") or "?"
+    hookClicks(b)
+    return h
+end
+
+-- Puts the held button back and compares it with before.
+release = function(why: string)
+    local h = held
+    if not h then
+        return
+    end
+    held = nil
+    local b, report = h.button, h.report
+    report.released = why
+    local ok, err = pcall(function()
+        for _, k in ipairs(KEPT) do
+            rawset(b :: table, k, h.fields[k])
+        end
+        for script, fn in pairs(h.drags) do
+            b:SetScript(script :: ScriptType, fn :: function?)
+        end
+        b:SetParent(h.parent :: Frame?)
+        b:ClearAllPoints()
+        local setPoint = b.SetPoint :: (...unknown) -> ()
+        for _, p in ipairs(h.points) do
+            setPoint(b, p.point, p.rel, p.relPoint, p.x, p.y)
+        end
+        b:SetScale(h.scale :: number)
+        if type(h.ignoreScale) == "boolean" then
+            pcall(b.SetIgnoreParentScale, b, h.ignoreScale)
+        end
+        b:SetFrameStrata(h.strata :: FrameStrata)
+        b:SetFrameLevel(h.level :: number)
+        b:SetShown(h.shown == true)
+    end)
+    if not ok then
+        report.restoreError = tostring(err):sub(1, 200)
+    end
+    -- the comparison
+    local diffs: string[] = {}
+    if b:GetParent() ~= h.parent then
+        diffs[#diffs + 1] = "parent " .. label(b:GetParent())
+    end
+    local now = pointsOf(b)
+    if #now ~= #h.points then
+        diffs[#diffs + 1] = ("%d points, was %d"):format(#now, #h.points)
+    else
+        for i, p in ipairs(h.points) do
+            local q = now[i]
+            if
+                not (q.point == p.point and q.rel == p.rel and q.relPoint == p.relPoint and near(q.x, p.x) and
+                    near(q.y, p.y))
+            then
+                diffs[#diffs + 1] = ("point %d %s, was %s"):format(i, pointText(q), pointText(p))
+            end
+        end
+    end
+    if not near(b:GetScale(), h.scale) then
+        diffs[#diffs + 1] = "scale " .. show(b:GetScale())
+    end
+    if b:GetFrameStrata() ~= h.strata then
+        diffs[#diffs + 1] = "strata " .. show(b:GetFrameStrata())
+    end
+    if b:GetFrameLevel() ~= h.level then
+        diffs[#diffs + 1] = "level " .. show(b:GetFrameLevel())
+    end
+    if b:IsShown() ~= h.shown then
+        diffs[#diffs + 1] = "shown " .. show(b:IsShown())
+    end
+    for _, k in ipairs(KEPT) do
+        if rawget(b :: table, k) ~= h.fields[k] then
+            diffs[#diffs + 1] = "own field " .. k
+        end
+    end
+    for script, fn in pairs(h.drags) do
+        if b:GetScript(script :: ScriptType) ~= fn then
+            diffs[#diffs + 1] = "script " .. script
+        end
+    end
+    report.restored = #diffs == 0 and "exact" or table.concat(diffs, "; ")
+    report.after = ("parent %s · %s · %s"):format(
+        label(b:GetParent()),
+        #now > 0 and pointText(now[1]) or "no point",
+        protectedWord(b)
+    )
+    report.minimapProtected = protectedWord(Minimap)
+    report.taintNew = newTaint(h.taint)
+    if panel and not waitingForEscape then
+        panel:Hide()
+    end
+end
+
+-- The button to test: the one named, else a LibDBIcon button, else the
+-- first candidate.
+local function pick(name: string?, candidates: unknown[], dbSet: { [unknown]: string }): (Frame?, string?)
+    if name and name ~= "" then
+        local f = frames.find(name)
+        if not f then
+            return nil, "no frame named " .. name
+        end
+        return f, nil
+    end
+    local first: Frame? = nil
+    for _, c in ipairs(candidates) do
+        local f = frames.asFrame(c)
+        if f then
+            if dbSet[c] then
+                return f, nil
+            end
+            first = first or f
+        end
+    end
+    if first then
+        return first, nil
+    end
+    return nil, "no addon button found"
+end
+
+local function reparent(s: Store, b: Frame?, why: string?)
+    local report: { [string]: unknown } = {}
+    s.reparent = report
+    if not b then
+        report.result = "not run: " .. tostring(why)
+        return
+    end
+    if InCombatLockdown() then
+        report.result = "not run: in combat (run it out of combat)"
+        report.target = label(b)
+        return
+    end
+    if held then
+        release("a new test")
+    end
+    local ok, err = pcall(take, b, report)
+    report.result = ok and "ok" or ("error: " .. tostring(err):sub(1, 200))
+    release("the test's end")
+end
+
+--------------------------------------------------------------------------------
+-- Escape
+--------------------------------------------------------------------------------
+
+local function esc(s: Store)
+    local e = s.esc
+    e.closeSpecialWindows = type(tbl.field(_G, "CloseSpecialWindows"))
+    e.uiSpecialFrames = type(tbl.field(_G, "UISpecialFrames"))
+    if InCombatLockdown() then
+        e.plainFrame = "not tried: in combat"
+        return
+    end
+    -- (it would close them too, from addon code: then it isn't called)
+    local open: string[] = {}
+    for _, n in ipairs(UISpecialFrames) do
+        local f = n ~= PANEL_NAME and frames.find(n) or nil
+        if f and select(2, ask(f, "IsShown")) == true then
+            open[#open + 1] = n
+        end
+    end
+    if #open > 0 then
+        e.plainFrame = "not tried: open now " .. table.concat(open, ", ") .. " (close them and run it again)"
+        return
+    end
+    local p = makePanel()
+    if held then
+        release("the Escape check")
+    end
+    waitingForEscape = false
+    addSpecial()
+    p:Show()
+    local ok, closed = pcall(CloseSpecialWindows)
+    e.plainFrame = ok and
+        ("CloseSpecialWindows returned %s; the panel %s"):format(show(closed), p:IsShown() and "stayed" or "hid") or
+        ("CloseSpecialWindows error: " .. tostring(closed):sub(1, 160))
+    p:Hide()
+    removeSpecial()
+end
+
+--------------------------------------------------------------------------------
+-- Commands
+--------------------------------------------------------------------------------
+
+local function begin(s: Store)
+    s.at = clock()
+    s.combat = combatWord()
+    s.libs = {}
+    s.scans = {}
+    s.kinds = {}
+    s.candidates = {}
+    s.globals = {}
+    s.errors = {}
+end
+
+-- Everything; `target`: the frame name to test reparenting on.
+export function run(target: string?): Store
+    local s = store()
+    begin(s)
+    s.target = target
+    local dbSet: { [unknown]: string } = {}
+    local seen: { [unknown]: boolean } = {}
+    local candidates: unknown[] = {}
+    libs(s, dbSet)
+    scans(s, dbSet, seen, candidates)
+    for _, c in ipairs(candidates) do
+        s.candidates[#s.candidates + 1] = (dbSet[c] and "LibDBIcon " or "") .. label(c)
+    end
+    step(s, "globals", function()
+        globals(s, seen)
+    end)
+    step(s, "reparent", function()
+        local b, why = pick(target, candidates, dbSet)
+        reparent(s, b, why)
+    end)
+    step(s, "esc", function()
+        esc(s)
+    end)
+    return s
+end
+
+-- The button stays in the panel (in UISpecialFrames) until it closes.
+export function hold(target: string?)
+    local s = store()
+    local dbSet: { [unknown]: string } = {}
+    local seen: { [unknown]: boolean } = {}
+    local candidates: unknown[] = {}
+    local scratch = fresh()
+    libs(scratch, dbSet)
+    scans(scratch, dbSet, seen, candidates)
+    local b, why = pick(target, candidates, dbSet)
+    s.hold = { at = clock(), combat = combatWord() }
+    if InCombatLockdown() then
+        s.hold.result = "not run: in combat"
+        print("Addon buttons probe: out of combat, please.")
+        return
+    end
+    if held then
+        release("a new hold")
+    end
+    local p = makePanel()
+    if b then
+        local report: { [string]: unknown } = {}
+        s.hold.test = report
+        local ok, err = pcall(take, b, report)
+        if not ok then
+            report.result = "error: " .. tostring(err):sub(1, 200)
+            release("the hold failed")
+            print("Addon buttons probe: the hold failed. /reload to save.")
+            return
+        end
+        report.result = "held"
+    else
+        s.hold.result = "no button: " .. tostring(why)
+    end
+    addSpecial()
+    waitingForEscape = true
+    p:Show()
+    if panelText then
+        panelText:SetText(
+            b and ("%s: click it, then press Escape."):format(label(b)) or
+                "No addon button found: press Escape to close."
+        )
+    end
+    print("Addon buttons probe: click the button in the panel, then press Escape (also in combat). /reload to save.")
+end
+
+export function isHeld(): boolean
+    return held ~= nil
+end
+
+export function command(rest: string?)
+    local arg = (rest or ""):match("^%s*(.-)%s*$") or ""
+    if arg == "reset" then
+        if held then
+            release("reset")
+        end
+        DB.probe.addonButtons = nil
+        print("Addon buttons probe: forgotten.")
+        return
+    end
+    if arg == "release" then
+        if not held then
+            print("Addon buttons probe: nothing held.")
+            return
+        end
+        waitingForEscape = false
+        removeSpecial()
+        release("/suu probe addonbuttons release")
+        if panel then
+            panel:Hide()
+        end
+        print("Addon buttons probe: put back. /reload to save.")
+        return
+    end
+    local holdTarget = arg:match("^hold%s*(.*)$")
+    if holdTarget then
+        hold(holdTarget ~= "" and holdTarget or nil)
+        return
+    end
+    local s = run(arg ~= "" and arg or nil)
+    local errors = tbl.count(s.errors)
+    print(
+        ("Addon buttons probe: %d candidates, LibDBIcon %s, reparent %s, %s. /reload to save."):format(
+            #s.candidates,
+            show(s.libs.libDBIcon),
+            show(s.reparent.restored or s.reparent.result),
+            errors > 0 and (errors .. " steps failed") or "no step failed"
+        )
+    )
+end

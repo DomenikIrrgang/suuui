@@ -258,6 +258,20 @@ with its key in combat then refuses nothing. The tests check the fields with
 `issecurevariable` (`toBeSecure`) instead of a refusal. The map's sizing (a
 scale, Units/Windows/WorldMap) leaves them secure in the VM.
 
+<a id="v10"></a>
+
+### V10. A named frame made by addon code: its global secure in the VM (to confirm in game)
+
+In `wowlua test` (0.13.17) `CreateFrame("Button", "SomeName", Minimap)` from
+a test (tests run tainted) leaves `issecurevariable(_G, "SomeName")` true,
+as for Blizzard's own frames. Gathering addons' minimap buttons tells
+Blizzard's frames from addons' by exactly this check, which assumes the game
+leaves an addon frame's global addon-written. `/suu probe addonbuttons`
+prints "(secure global)" or "(addon global)" beside every named child of
+the minimap's frames: an addon's button with "(addon global)" there settles
+it. Until then the probe names a frame an addon button by its name's
+pattern before it asks `issecurevariable`, and its tests don't rely on it.
+
 ## 2. Compiler and tooling issues
 
 C1–C3 are the original entries. Entries marked *pattern* are by the spec, not

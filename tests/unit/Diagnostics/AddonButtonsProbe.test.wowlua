@@ -1,0 +1,278 @@
+-- Diagnostics/AddonButtonsProbe: "/suu probe addonbuttons" records the
+-- minimap button libraries (LibDBIcon, LibMapButton), the minimap frames'
+-- children by kind, the buttons an "Addon buttons" list would gather, a
+-- reparent test that puts the button back exactly, and whether a plain
+-- frame in UISpecialFrames closes; "hold" keeps a button in the probe's
+-- panel until Escape closes it.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import field from "wowlua:table"
+import * as DB from "/Core/DB"
+import * as probe from "/Diagnostics/AddonButtonsProbe"
+import type Store, Scan from "/Diagnostics/AddonButtonsProbe"
+import expectNoErrors from "../../helpers"
+
+local realStub: unknown = rawget(_G, "LibStub")
+-- frames a test parents to the minimap, taken off again after it
+local made: Frame[] = {}
+local away = CreateFrame("Frame")
+away:Hide()
+
+local function store(): Store
+    return assert(field(DB.probe, "addonButtons")) :: Store
+end
+
+local function button(name: string?, parent: Frame?): Button
+    local b = CreateFrame("Button", name, parent or Minimap)
+    b:SetSize(31, 31)
+    b:SetPoint("CENTER", Minimap, "CENTER", -52, 61)
+    b:RegisterForClicks("AnyUp")
+    b:SetScript("OnClick", function() end)
+    b:SetScript("OnDragStart", function() end)
+    made[#made + 1] = b
+    return b
+end
+
+local function minimapScan(s: Store): Scan
+    return assert(s.scans.Minimap)
+end
+
+-- the line that starts so (else "")
+local function lineOf(list: string[], start: string): string
+    for _, l in ipairs(list) do
+        if l:sub(1, #start) == start then
+            return l
+        end
+    end
+    return ""
+end
+
+local function has(list: string[], text: string): boolean
+    for _, l in ipairs(list) do
+        if l:find(text, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+type FakeIcon = {
+    objects: { [string]: Frame },
+    notCreated: { [string]: boolean },
+    fire?: (button: Frame, name: string) -> (),
+    [string]: any,
+}
+
+-- A stand-in LibDBIcon with the calls the probe makes.
+local function fakeIcon(buttons: { [string]: Frame }): FakeIcon
+    local lib: FakeIcon = { objects = buttons, notCreated = { Unshown = true } }
+    lib.GetButtonList = function(_: unknown): string[]
+        local names: string[] = {}
+        for n in pairs(lib.objects) do
+            names[#names + 1] = n
+        end
+        return names
+    end
+    lib.GetMinimapButton = function(_: unknown, n: string): Frame?
+        return lib.objects[n]
+    end
+    lib.RegisterCallback = function(_: unknown, event: string, fn: (...unknown) -> ())
+        if event == "LibDBIcon_IconCreated" then
+            lib.fire = function(b: Frame, n: string)
+                fn(event, b, n)
+            end
+        end
+    end
+    mock.provideLibrary("LibDBIcon-1.0", lib, 52)
+    return lib
+end
+
+@afterEach
+local function cleanup()
+    probe.command("release")
+    probe.command("reset")
+    for _, f in ipairs(made) do
+        f:SetParent(away)
+        f:Hide()
+    end
+    made = {}
+    rawset(_G, "LibStub", realStub)
+    if InCombatLockdown() then
+        mock.player:leaveCombat()
+    end
+    expectNoErrors()
+end
+
+@test("names: the minimap button patterns; a digit at the end or a pin's name is no button")
+local function names()
+    expect(probe.looksLikeButton("LibDBIcon10_Placeholder")).toBe(true)
+    expect(probe.looksLikeButton("LibDBIcon10_Placeholder2")).toBe(true)
+    expect(probe.looksLikeButton("PlaceholderMinimapButton")).toBe(true)
+    expect(probe.looksLikeButton("Placeholder_Minimap_Icon")).toBe(true)
+    expect(probe.looksLikeButton("PlaceholderMinimap")).toBe(true)
+    expect(probe.looksLikeButton("PlaceholderMinimapButton3")).toBe(false)
+    expect(probe.looksLikeButton("PinMinimapButton")).toBe(false)
+    expect(probe.looksLikeButton("PlaceholderFrame")).toBe(false)
+    expect(probe.looksLikeButton(nil)).toBe(false)
+    expect(probe.buttonPattern("PlaceholderMinimapIcon")).toBe("MinimapIcon")
+end
+
+@test("without libraries: the scans by kind, SuuUI's ring apart, no candidate, the Escape check")
+local function plain()
+    rawset(_G, "LibStub", nil)
+    local s = probe.run(nil)
+    expect(s.combat).toBe("out of combat")
+    expect(s.libs.libStub).toBe("missing")
+    expect(s.libs.libDBIcon).toBe("missing")
+    expect(s.libs.libMapButton).toBe("missing")
+    expect(s.errors).toEqual({})
+    local minimap = minimapScan(s)
+    expect(minimap.children:match("^%d+ %(GetNumChildren %d+%)$")).never.toBeNil()
+    -- Minimap lives in SuuUI's disc: the ring (SuuUI's buttons) is its sibling
+    expect(tostring(s.libs.minimapParents):find("SuuUIMinimap", 1, true)).never.toBeNil()
+    expect(s.libs.suuuiRing).toBe("SuuUIMinimap present")
+    expect((s.kinds.SuuUI or 0) > 0).toBe(true)
+    expect(s.kinds["addon button"]).toBeNil()
+    expect(s.candidates).toEqual({})
+    expect(s.reparent.result).toBe("not run: no addon button found")
+    expect(s.esc.closeSpecialWindows).toBe("function")
+    expect(tostring(s.esc.plainFrame):match("^CloseSpecialWindows returned (.-); the panel hid$")).never.toBeNil()
+    expect(_G[probe.PANEL_NAME]).never.toBeShown()
+end
+
+@test("a LibDBIcon button and an addon's own: listed, gathered, and the reparent test puts it back exactly")
+local function reparent()
+    local icon = button("LibDBIcon10_Placeholder")
+    local own = button("PlaceholderMinimapButton")
+    local pin = button("PinPlaceholder7")
+    fakeIcon({ Placeholder = icon })
+    probe.command("")
+    local s = store()
+    expect(s.libs.libDBIcon).toBe("present, minor 52")
+    expect(s.libs.libDBIconButtons).toEqual({ "Placeholder (LibDBIcon10_Placeholder, shown, parent Minimap)" })
+    expect(s.libs.libDBIconNotCreated).toEqual({ "Unshown" })
+    expect(s.libs.libDBIconCallback).toBe("registered")
+    expect(s.kinds.LibDBIcon).toBe(1)
+    expect(s.kinds["addon button"]).toBe(1)
+    local line = lineOf(minimapScan(s).list, "LibDBIcon: LibDBIcon10_Placeholder (")
+    expect(line:find(" · Button · shown · 31x31 · parent Minimap · ", 1, true)).never.toBeNil()
+    expect(line:find(" · not protected · OnClick · pattern ^LibDBIcon10_", 1, true)).never.toBeNil()
+    expect(lineOf(minimapScan(s).list, "addon button: PlaceholderMinimapButton (")).never.toBe("")
+    -- (a pin's name is no button's; the emulator calls a test's global
+    -- secure, so it counts as Blizzard's here)
+    expect(has(minimapScan(s).list, "PinPlaceholder7")).toBe(true)
+    expect(s.candidates).never.toContain("PinPlaceholder7")
+    expect(s.candidates).toContain("LibDBIcon LibDBIcon10_Placeholder")
+    expect(s.candidates).toContain("PlaceholderMinimapButton")
+    -- the reparent test ran on the LibDBIcon button
+    local r = s.reparent
+    expect(r.target).toBe("LibDBIcon10_Placeholder")
+    expect(r.result).toBe("ok")
+    expect(r.moved).toBe("parent SuuUIProbeAddonButtons · CENTER SuuUIProbeAddonButtons CENTER 0 -10")
+    expect(r.overridesHold).toBe("yes")
+    expect(r.showHideHooks).toBe("Show 1, Hide 1")
+    expect(r.click).toBe("OnClick function (the same), mouse true")
+    expect(r.restored).toBe("exact")
+    -- back where it was, its own methods again
+    expect(icon:GetParent()).toBe(Minimap)
+    local point, rel, _, x, y = icon:GetPoint(1)
+    expect({ point, rel, x, y }).toEqual({ "CENTER", Minimap, -52, 61 })
+    expect(rawget(icon :: table, "SetPoint")).toBeNil()
+    expect(rawget(icon :: table, "Show")).toBeNil()
+    expect(icon:GetScript("OnDragStart")).never.toBeNil()
+    expect(own:GetParent()).toBe(Minimap)
+    expect(pin:GetParent()).toBe(Minimap)
+end
+
+@test("a button named on the command is the one tested")
+local function named()
+    button("PlaceholderMinimapButton")
+    local other = button("PlaceholderOtherFrame")
+    probe.command("PlaceholderOtherFrame")
+    expect(store().reparent.target).toBe("PlaceholderOtherFrame")
+    expect(store().reparent.restored).toBe("exact")
+    expect(other:GetParent()).toBe(Minimap)
+    probe.command("PlaceholderNoSuchFrame")
+    expect(store().reparent.result).toBe("not run: no frame named PlaceholderNoSuchFrame")
+end
+
+@test("LibDBIcon's callback: an icon made after the probe is recorded")
+local function created()
+    local lib = fakeIcon({})
+    probe.command("")
+    local later = button("LibDBIcon10_Later")
+    assert(lib.fire)(later, "Later")
+    expect(has(store().created, "Later (LibDBIcon10_Later, out of combat)")).toBe(true)
+end
+
+@test("hold: the button sits in the panel, a click is recorded, Escape closes it and puts it back")
+local function holdIt()
+    local icon = button("LibDBIcon10_Placeholder")
+    fakeIcon({ Placeholder = icon })
+    probe.command("hold")
+    local panel = _G[probe.PANEL_NAME] :: Frame
+    expect(probe.isHeld()).toBe(true)
+    expect(panel).toBeShown()
+    expect(icon:GetParent()).toBe(panel)
+    expect(icon:IsVisible()).toBe(true)
+    mock.click(icon)
+    expect(has(store().clicks, "OnClick LeftButton (out of combat)")).toBe(true)
+    mock.pressKey("ESCAPE")
+    expect(panel).never.toBeShown()
+    expect(probe.isHeld()).toBe(false)
+    local h = store().hold
+    expect(h.closed).never.toBeNil()
+    expect((h.test :: { [string]: unknown }).restored).toBe("exact")
+    expect(icon:GetParent()).toBe(Minimap)
+end
+
+@test("release puts a held button back without Escape")
+local function releaseIt()
+    local own = button("PlaceholderMinimapButton")
+    probe.command("hold")
+    expect(own:GetParent()).toBe(_G[probe.PANEL_NAME])
+    probe.command("release")
+    expect(own:GetParent()).toBe(Minimap)
+    expect(probe.isHeld()).toBe(false)
+    expect((store().hold.test :: { [string]: unknown }).restored).toBe("exact")
+end
+
+@test("another window in UISpecialFrames open: CloseSpecialWindows isn't called (it would close it)")
+local function otherOpen()
+    local f = CreateFrame("Frame", "PlaceholderSpecialWindow", UIParent)
+    made[#made + 1] = f
+    tinsert(UISpecialFrames, "PlaceholderSpecialWindow")
+    f:Show()
+    local s = probe.run(nil)
+    expect(s.esc.plainFrame).toBe("not tried: open now PlaceholderSpecialWindow (close them and run it again)")
+    expect(f).toBeShown()
+    table.remove(UISpecialFrames, #UISpecialFrames)
+end
+
+@test("in combat: no reparent test and no CloseSpecialWindows; the combat state recorded")
+local function inCombat()
+    button("PlaceholderMinimapButton")
+    mock.player:enterCombat()
+    local s = probe.run(nil)
+    expect(s.combat).toBe("in combat")
+    expect(s.reparent.result).toBe("not run: in combat (run it out of combat)")
+    expect(s.esc.plainFrame).toBe("not tried: in combat")
+    probe.command("hold")
+    expect(store().hold.result).toBe("not run: in combat")
+    expect(probe.isHeld()).toBe(false)
+end
+
+@test("many children: gathered inside the protected call, all counted")
+local function many()
+    for _ = 1, 150 do
+        local f = CreateFrame("Frame", nil, Minimap)
+        made[#made + 1] = f
+    end
+    local s = probe.run(nil)
+    local n = tonumber(minimapScan(s).children:match("^(%d+)")) or 0
+    expect(n >= 150).toBe(true)
+    expect(minimapScan(s).children:find("GetNumChildren " .. n, 1, true)).never.toBeNil()
+    expect((s.kinds.unnamed or 0) >= 150).toBe(true)
+    expect(has(minimapScan(s).list, "more")).toBe(true)
+end
