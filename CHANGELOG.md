@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.26.0 (2026-12-10)
 
 ### New
 
@@ -12,6 +12,7 @@
 - Frame markers: party and raid frames can show who is missing your blessing, out of combat.
 - A note when someone else changes what you give.
 - Your own blessing assignments are kept across a reload and a login, and told to the group again (except when another blessing addon on your character handles them).
+- For plugin authors (API 0.51): addon messages on another prefix (`M:OnPrefixMessage`, `M:SendPrefixMessage`), markers on party and raid frames beside the buff indicators (`SuuUI.UI.SetGroupMarkers`), the `blessings` service with `SUUUI_BLESSINGS_CHANGED`, an aura button's `SetDurationCooldown`, key presses as bindings (`SuuUI.UI.KeyChord` and its helpers) and frames of your own in keybind mode (`SuuUI.KeybindMode.AddTarget`).
 
 ### Fixed
 
