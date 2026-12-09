@@ -12,6 +12,7 @@
 - Frame markers: party and raid frames can show who is missing your blessing, out of combat.
 - A note when someone else changes what you give.
 - Your own blessing assignments are kept across a reload and a login, and told to the group again (except when another blessing addon on your character handles them).
+- Addon buttons: one round button on the minimap's ring (upper right) gathers every addon's minimap button into a list with their names and a search. Click it to open the list (new buttons first, marked until you've seen them); click a button in it as you would on the ring. Right-click it for Settings › Minimap › Addon buttons, where each button can stay gathered, go back on the ring or be hidden, and where you can turn it off; changes apply at once. Blizzard's own minimap buttons and the addon compartment stay as they are.
 
 ### Fixed
 

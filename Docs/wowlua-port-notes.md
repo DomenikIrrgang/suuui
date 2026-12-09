@@ -260,17 +260,19 @@ scale, Units/Windows/WorldMap) leaves them secure in the VM.
 
 <a id="v10"></a>
 
-### V10. A named frame made by addon code: its global secure in the VM (to confirm in game)
+### V10. A named frame made by addon code: its global secure in the VM, addon-written in the game (confirmed 2026-12-07)
 
 In `wowlua test` (0.13.17) `CreateFrame("Button", "SomeName", Minimap)` from
 a test (tests run tainted) leaves `issecurevariable(_G, "SomeName")` true,
-as for Blizzard's own frames. Gathering addons' minimap buttons tells
-Blizzard's frames from addons' by exactly this check, which assumes the game
-leaves an addon frame's global addon-written. `/suu probe addonbuttons`
-prints "(secure global)" or "(addon global)" beside every named child of
-the minimap's frames: an addon's button with "(addon global)" there settles
-it. Until then the probe names a frame an addon button by its name's
-pattern before it asks `issecurevariable`, and its tests don't rely on it.
+as for Blizzard's own frames. The game doesn't: `/suu probe addonbuttons`
+(2026-12-07) printed "(addon global)" beside both of the player's addons'
+minimap buttons (LibDBIcon's, children of Minimap) and "(secure global)"
+beside Blizzard's frames there, so the check tells addons' frames from
+Blizzard's reliably in game. Addon buttons (Units/AddonButtons/Find) leaves
+a frame named like a minimap button alone when its global is secure. In
+the VM every test frame would then count as Blizzard's: the module's finding
+takes the check as a dependency (`Checks.secureGlobal`, `M.checks`), and
+its tests give their own, never the VM's answer.
 
 ## 2. Compiler and tooling issues
 

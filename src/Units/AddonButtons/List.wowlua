@@ -1,0 +1,661 @@
+-- Units/AddonButtons/List.wowlua
+-- The list (design "Minimap addon buttons", option C · List): a 264 px
+-- panel beside the ring button, opening towards the screen's centre (left
+-- of the button and down from its top on the screen's upper right; the
+-- other way where the minimap was moved). A search field at the top ("Search
+-- addon buttons", its match marked on a faint ink ground, underlined), the
+-- rows under it (36 px: the addon's own button in a 32 px slot, its name,
+-- "New" on the right of a new one, with an ink diamond on its art), heads
+-- between the parts (Order), nine rows in sight and then it scrolls; at the
+-- foot how many are gathered and Settings.
+--
+-- A row is its button: a click on it clicks the button (the button's own
+-- click script, with the mouse button used), hovering it shows the
+-- button's tooltip, put beside the list level with the row (an addon
+-- anchors it to its button, where it would cover the list). A button its
+-- addon doesn't show now is a dimmed row with an empty dashed circle and
+-- "Not shown by its addon now", not clickable.
+--
+-- The real buttons are placed into the rows by the module (`place`): the
+-- list says where each goes, a row's slot or, for a button not in a row
+-- (searched away), a hidden frame of its own. A preview's list shows a copy
+-- of each button's art instead (`art`).
+--
+-- Esc closes it (the module puts its name in UISpecialFrames: that works in
+-- combat too), and so does a click elsewhere (CloseOnOutside), unless the
+-- click is on the ring button or a menu is open (a button's own right-click
+-- menu: the list stays while a button in it is used).
+
+import SuuUI from "/Core/API"
+import type Panel, TextField, ScrollArea, SuuButton, StateBadge, Text from "/Core/API"
+import * as tbl from "wowlua:table"
+import * as frames from "wowlua:frames"
+import * as order from "./Order"
+import type Entry, Item from "./Order"
+import SLOT from "./Hold"
+
+local UI, T = SuuUI.UI, SuuUI.Tokens
+local S = T.space
+
+export const WIDTH = 264
+export const ROW_H = 36
+export const GAP = 1
+export const VISIBLE = 9
+export const FIELD_H = 26
+export const FOOT_H = 24
+export const PLACEHOLDER = "Search addon buttons"
+export const OFF_NOTE = "Not shown by its addon now"
+export const NONE_NOTE = "The search looks at the names only."
+-- the tooltip's distance from the list
+local TIP_GAP = 8
+
+-- A copy of a button's art (a preview's rows): its texture and coordinates.
+export type Art = { file: string | number, coords: number[]? }
+
+export type ListOptions = {
+    -- a global name (Esc closes it by UISpecialFrames)
+    name?: string,
+    -- the real button `key` into `host` (a row's slot, or the list's hidden frame)
+    place?: (key: string, host: Frame) -> (),
+    -- the real button, for a row that is its button
+    button?: (key: string) -> Frame?,
+    -- a preview's art for a button
+    art?: (key: string) -> Art?,
+    -- the new buttons whose rows came into sight
+    onViewed?: (keys: string[]) -> (),
+    onSettings?: () -> (),
+}
+
+local function headH(): number
+    return S["space-3"] + T.type.caption.lineHeight + S["space-1"]
+end
+
+-- An item's height in the list.
+local function itemH(item: Item): number
+    return item.head and headH() or ROW_H
+end
+
+-- Whether a menu is open (the game's, or a dropdown library's): a click
+-- then is a menu's, or closes it.
+local function menuOpen(): boolean
+    for _, n in ipairs({ "DropDownList1", "L_DropDownList1" }) do
+        local f = frames.asFrame(tbl.field(_G, n))
+        if f and f:IsShown() then
+            return true
+        end
+    end
+    local getManager = tbl.field(tbl.field(_G, "Menu"), "GetManager")
+    if type(getManager) == "function" then
+        local ok, manager = pcall(getManager :: () -> unknown)
+        local getOpen = ok and tbl.field(manager, "GetOpenMenu") or nil
+        if type(getOpen) == "function" then
+            local okOpen, open = pcall(getOpen :: (unknown) -> unknown, manager)
+            if okOpen and open ~= nil then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+--------------------------------------------------------------------------------
+-- A head and a row
+--------------------------------------------------------------------------------
+
+export class ListHead extends Frame
+    readonly label: Text
+    readonly rule: Texture
+
+    constructor(parent: Frame)
+        super(nil, parent)
+        self:SetHeight(headH())
+        self.label = UI.Text(self, "caption", "ink-muted")
+        self.label:SetPoint("BOTTOMLEFT", S["space-4"], S["space-1"])
+        self.rule = UI.Fill(self, "gilt-faint")
+        self.rule:SetHeight(1)
+        self.rule:SetPoint("LEFT", self.label, "RIGHT", S["space-3"], 0)
+        self.rule:SetPoint("RIGHT", self, "RIGHT", -S["space-4"], 0)
+    end
+end
+
+export class ListRow extends Button
+    readonly hover: Texture
+    readonly slot: Frame
+    readonly art: Texture
+    readonly empty: Texture
+    readonly mark: Frame
+    readonly label: Text
+    readonly note: Text
+    readonly ground: Texture
+    readonly under: Texture
+    readonly badge: StateBadge
+    entry: Entry? = nil
+    -- its top in the list's content (px)
+    top: number = 0
+
+    constructor(parent: Frame)
+        super(nil, parent)
+        self:SetHeight(ROW_H)
+        self.hover = UI.Fill(self, "surface-raised", "BACKGROUND")
+        self.hover:SetAllPoints()
+        self.hover:Hide()
+        local slot = CreateFrame("Frame", nil, self)
+        slot:SetSize(SLOT, SLOT)
+        slot:SetPoint("LEFT", S["space-2"], 0)
+        slot:SetFrameLevel(self:GetFrameLevel() + 1)
+        self.slot = slot
+        -- a preview's copy of the art
+        self.art = slot:CreateTexture(nil, "ARTWORK")
+        self.art:SetSize(SLOT - 1, SLOT - 1)
+        self.art:SetPoint("CENTER")
+        self.art:Hide()
+        -- not shown by its addon: an empty dashed circle
+        self.empty = slot:CreateTexture(nil, "ARTWORK")
+        UI.Skin(self.empty, "circle-dash")
+        UI.Paint(self.empty, "ink-faint")
+        self.empty:SetSize(SLOT - 1, SLOT - 1)
+        self.empty:SetPoint("CENTER")
+        self.empty:Hide()
+        -- new: an ink diamond on the art's upper right, over the button
+        local mark = CreateFrame("Frame", nil, self)
+        mark:SetSize(8, 8)
+        mark:SetPoint("CENTER", slot, "TOPRIGHT", -3, -3)
+        mark:SetFrameLevel(slot:GetFrameLevel() + 8)
+        UI.Diamond(mark, 8, "surface", "OVERLAY", 6):SetPoint("CENTER")
+        UI.Diamond(mark, 6, "ink", "OVERLAY", 7):SetPoint("CENTER")
+        mark:Hide()
+        self.mark = mark
+        self.badge = UI.StateBadge(self, "neutral", order.HEAD_NEW)
+        self.badge:SetPoint("RIGHT", -S["space-4"], 0)
+        self.label = UI.Text(self, "label", "ink")
+        self.label:SetJustifyH("LEFT")
+        self.note = UI.Text(self, "caption", "ink-faint")
+        self.note:SetJustifyH("LEFT")
+        self.note:SetValue(OFF_NOTE)
+        -- the search's match: a faint ink ground, underlined
+        self.ground = UI.Fill(self, "ink", "BORDER")
+        UI.Paint(self.ground, "ink", 0.16)
+        self.under = UI.Fill(self, "ink", "BORDER")
+        self.under:SetHeight(1)
+        self.ground:Hide()
+        self.under:Hide()
+        self:RegisterForClicks("AnyUp")
+    end
+
+    -- The text's room: from after the art to before the badge.
+    function TextLeft(): number
+        return S["space-2"] + SLOT + S["space-4"]
+    end
+
+    function SetEntry(entry: Entry, q: string, art: Art?)
+        self.entry = entry
+        local off = entry.off
+        self.empty:SetShown(off)
+        self.art:SetShown(art ~= nil and not off)
+        if art and not off then
+            self.art:SetTexture(art.file)
+            local c = art.coords
+            if c and #c >= 4 then
+                self.art:SetTexCoord(c[1], c[2], c[3], c[4])
+            else
+                self.art:SetTexCoord(0, 1, 0, 1)
+            end
+        end
+        self.mark:SetShown(entry.isNew and not off)
+        self.badge:SetShown(entry.isNew and not off)
+        local left = self:TextLeft()
+        local right = S["space-4"] + (entry.isNew and not off and (self.badge.knownWidth + S["space-4"]) or 0)
+        local width = WIDTH - S["space-3"] * 2 - left - right
+        self.label:SetValue(entry.name)
+        self.label:SetColor(off and "ink-muted" or "ink")
+        self.label:SetWidth(width)
+        self.label:ClearAllPoints()
+        self.note:SetShown(off)
+        if off then
+            local h = T.type.label.lineHeight + T.type.caption.lineHeight
+            self.label:SetPoint("TOPLEFT", self, "LEFT", left, h / 2)
+            self.note:ClearAllPoints()
+            self.note:SetPoint("TOPLEFT", self.label, "BOTTOMLEFT", 0, 0)
+            self.note:SetWidth(width)
+        else
+            self.label:SetPoint("LEFT", left, 0)
+        end
+        -- (dimmed rows take no click; the others are their button)
+        self:EnableMouse(not off)
+        self.hover:Hide()
+        self:Mark(q, left, width)
+    end
+
+    -- The match in the name, marked (the name measured up to it).
+    function Mark(q: string, left: number, width: number)
+        self.ground:Hide()
+        self.under:Hide()
+        local e = self.entry
+        if not e or q == "" then
+            return
+        end
+        local first, last = order.matchSpan(e.name, q)
+        if not first or not last then
+            return
+        end
+        local x1 = UI.MeasureText("label", e.name:sub(1, first - 1), self)
+        local x2 = UI.MeasureText("label", e.name:sub(1, last), self)
+        if x2 > width then
+            return
+        end
+        local lineH = T.type.label.lineHeight
+        self.ground:ClearAllPoints()
+        self.ground:SetPoint("TOPLEFT", self.label, "LEFT", x1 - 1, lineH / 2)
+        self.ground:SetPoint("BOTTOMRIGHT", self.label, "LEFT", x2 + 1, -lineH / 2)
+        self.ground:Show()
+        self.under:ClearAllPoints()
+        self.under:SetPoint("BOTTOMLEFT", self.label, "LEFT", x1, -lineH / 2)
+        self.under:SetPoint("BOTTOMRIGHT", self.label, "LEFT", x2, -lineH / 2)
+        self.under:Show()
+    end
+end
+
+--------------------------------------------------------------------------------
+-- The list
+--------------------------------------------------------------------------------
+
+export class AddonList
+    readonly opts: ListOptions
+    readonly panel: Panel
+    readonly field: TextField
+    readonly glyph: Texture
+    readonly clear: Button
+    readonly scroll: ScrollArea
+    -- where a real button not in a row waits (hidden)
+    readonly park: Frame
+    readonly none: Frame
+    readonly noneText: Text
+    readonly noneNote: Text
+    readonly rule: Texture
+    readonly count: Text
+    readonly settings: SuuButton
+    readonly rows: ListRow[] = {}
+    readonly heads: ListHead[] = {}
+    entries: Entry[] = {}
+    items: Item[] = {}
+    text: string = ""
+    -- the list opens left of the ring button (the screen's right half)
+    opensLeft: boolean = true
+    -- the frames a click on isn't elsewhere (the ring button)
+    inside: Region[] = {}
+
+    constructor(parent: Frame, opts: ListOptions?)
+        local o: ListOptions = opts or {}
+        self.opts = o
+        local p = UI.Panel(parent, { name = o.name, ornament = true, width = WIDTH, height = 100 })
+        self.panel = p
+        p:SetClampedToScreen(true)
+        p:EnableMouse(true)
+        p:Hide()
+        -- the search
+        local field = UI.TextField(p, {
+            placeholder = PLACEHOLDER,
+            onTextChanged = function(text: string)
+                self:Search(text)
+            end,
+            onChange = function(text: string)
+                self:Search(text)
+            end,
+        })
+        field:SetHeight(FIELD_H)
+        field:SetPoint("TOPLEFT", S["space-3"] + S["space-2"], -S["space-4"])
+        field:SetPoint("TOPRIGHT", -(S["space-3"] + S["space-2"]), -S["space-4"])
+        self.field = field
+        local glyph = field:CreateTexture(nil, "ARTWORK")
+        UI.Glyph(glyph, "search")
+        UI.Paint(glyph, "ink-muted")
+        glyph:SetSize(13, 13)
+        glyph:SetPoint("LEFT", S["space-4"], 0)
+        self.glyph = glyph
+        local textX = S["space-4"] + 13 + S["space-3"]
+        field.edit:ClearAllPoints()
+        field.edit:SetPoint("TOPLEFT", textX, 0)
+        field.edit:SetPoint("BOTTOMRIGHT", -(S["space-2"] + 18), 0)
+        field.placeholder:ClearAllPoints()
+        field.placeholder:SetPoint("LEFT", textX, 0)
+        local clear = UI.CloseButton(field, function()
+            field:SetValue("")
+            field.edit:ClearFocus()
+            self:Search("")
+        end)
+        clear:SetSize(18, 18)
+        clear:SetPoint("RIGHT", -S["space-2"], 0)
+        clear:Hide()
+        self.clear = clear
+        -- the rows
+        local scroll = UI.ScrollArea(p, -3)
+        scroll:SetPoint("TOPLEFT", field, "BOTTOMLEFT", -S["space-2"], -S["space-3"])
+        scroll:SetWidth(WIDTH - S["space-3"] * 2)
+        scroll.child:SetWidth(WIDTH - S["space-3"] * 2)
+        scroll:HookScript("OnVerticalScroll", function()
+            self:Viewed()
+        end)
+        self.scroll = scroll
+        local park = CreateFrame("Frame", nil, p)
+        park:Hide()
+        self.park = park
+        -- nothing found
+        local none = CreateFrame("Frame", nil, p)
+        none:SetPoint("TOPLEFT", scroll, "TOPLEFT")
+        none:SetPoint("TOPRIGHT", scroll, "TOPRIGHT")
+        none:SetHeight(S["space-4"] + T.type.body.lineHeight + S["space-2"] + T.type.caption.lineHeight + S["space-3"])
+        self.noneText = UI.Text(none, "body", "ink")
+        self.noneText:SetPoint("TOPLEFT", S["space-4"], -S["space-4"])
+        self.noneText:SetPoint("RIGHT", -S["space-4"], 0)
+        self.noneText:SetJustifyH("LEFT")
+        self.noneNote = UI.Text(none, "caption", "ink-muted")
+        self.noneNote:SetPoint("TOPLEFT", self.noneText, "BOTTOMLEFT", 0, -S["space-2"])
+        self.noneNote:SetValue(NONE_NOTE)
+        none:Hide()
+        self.none = none
+        -- the foot: a gilt-faint rule, how many, Settings
+        self.rule = UI.Fill(p, "gilt-faint")
+        self.rule:SetHeight(1)
+        self.count = UI.Text(p, "caption", "ink-faint")
+        self.settings = UI.Button(p, {
+            text = "Settings",
+            onClick = function()
+                local fn = self.opts.onSettings
+                if fn then
+                    fn()
+                end
+            end,
+        })
+        self.settings:SetHeight(FOOT_H)
+        self.settings:SetPoint("BOTTOMRIGHT", -(S["space-3"] + S["space-4"]), S["space-3"])
+        self.count:SetPoint("LEFT", p, "BOTTOMLEFT", S["space-3"] + S["space-4"], S["space-3"] + FOOT_H / 2)
+        self.rule:SetPoint("BOTTOMLEFT", S["space-3"], S["space-3"] + FOOT_H + S["space-3"])
+        self.rule:SetPoint("BOTTOMRIGHT", -S["space-3"], S["space-3"] + FOOT_H + S["space-3"])
+        p:HookScript("OnShow", function()
+            self:Viewed()
+        end)
+        p:HookScript("OnHide", function()
+            if self.text ~= "" then
+                field:SetValue("")
+                self:Search("")
+            end
+        end)
+    end
+
+    function IsShown(): boolean
+        return self.panel:IsShown()
+    end
+
+    function Row(i: number): ListRow
+        local r = self.rows[i]
+        if r then
+            return r
+        end
+        r = ListRow.new(self.scroll.child)
+        r:SetPoint("LEFT", self.scroll.child, "LEFT")
+        r:SetPoint("RIGHT", self.scroll.child, "RIGHT")
+        r:SetScript("OnEnter", function()
+            self:Enter(r)
+        end)
+        r:SetScript("OnLeave", function()
+            self:Leave(r)
+        end)
+        r:SetScript("OnClick", function(_, mouse: string)
+            self:ClickRow(r, mouse)
+        end)
+        self.rows[i] = r
+        return r
+    end
+
+    function Head(i: number): ListHead
+        local h = self.heads[i]
+        if h then
+            return h
+        end
+        h = ListHead.new(self.scroll.child)
+        h:SetPoint("LEFT", self.scroll.child, "LEFT")
+        h:SetPoint("RIGHT", self.scroll.child, "RIGHT")
+        self.heads[i] = h
+        return h
+    end
+
+    -- The gathered buttons to show (the list's order is Order's).
+    function SetEntries(entries: Entry[])
+        self.entries = entries
+        self:Draw()
+    end
+
+    function Search(text: string)
+        if text == self.text then
+            return
+        end
+        self.text = text
+        self.scroll:SetVerticalScroll(0)
+        self:Draw()
+        self:Viewed()
+    end
+
+    -- The lines laid out, the real buttons placed, the panel sized.
+    function Draw()
+        local q = order.query(self.text)
+        self.clear:SetShown(self.text ~= "")
+        local items = order.arrange(self.entries, self.text)
+        self.items = items
+        local y, nRows, nHeads = 0, 0, 0
+        local inRow: { [string]: boolean } = {}
+        local place, art = self.opts.place, self.opts.art
+        for i, item in ipairs(items) do
+            if i > 1 then
+                y = y + GAP
+            end
+            local entry = item.entry
+            if entry then
+                nRows = nRows + 1
+                local r = self:Row(nRows)
+                r.top = y
+                r:SetPoint("TOP", self.scroll.child, "TOP", 0, -y)
+                r:SetEntry(entry, q, art and art(entry.key) or nil)
+                r:Show()
+                inRow[entry.key] = true
+                if place and not entry.off then
+                    place(entry.key, r.slot)
+                end
+            else
+                nHeads = nHeads + 1
+                local h = self:Head(nHeads)
+                h:SetPoint("TOP", self.scroll.child, "TOP", 0, -y)
+                h.label:SetValue(item.head)
+                h:Show()
+            end
+            y = y + itemH(item)
+        end
+        for i = nRows + 1, #self.rows do
+            self.rows[i].entry = nil
+            self.rows[i]:Hide()
+        end
+        for i = nHeads + 1, #self.heads do
+            self.heads[i]:Hide()
+        end
+        -- the buttons not in a row (searched away, or not shown by their addon) wait hidden
+        if place then
+            for _, e in ipairs(self.entries) do
+                if not inRow[e.key] or e.off then
+                    place(e.key, self.park)
+                end
+            end
+        end
+        self.scroll.child:SetHeight(math.max(1, y))
+        local nothing = #items == 0 and q ~= ""
+        self.none:SetShown(nothing)
+        if nothing then
+            self.noneText:SetValue(("No addon button named \226\128\156%s\226\128\157"):format(self.text))
+        end
+        local most = VISIBLE * (ROW_H + GAP) - GAP
+        local areaH = nothing and self.none:GetHeight() or math.max(1, math.min(y, most))
+        self.scroll:SetHeight(areaH)
+        self.count:SetValue(("%d gathered"):format(#self.entries))
+        local top = S["space-4"] + FIELD_H + S["space-3"]
+        local foot = S["space-3"] + 1 + S["space-3"] + FOOT_H + S["space-3"]
+        self.panel:SetHeight(top + areaH + foot)
+    end
+
+    -- The rows wholly in sight now (their tops and bottoms in the area).
+    function RowsInView(): ListRow[]
+        local out: ListRow[] = {}
+        local from = self.scroll:GetVerticalScroll() or 0
+        local to = from + (self.scroll:GetHeight() or 0)
+        for _, r in ipairs(self.rows) do
+            if r.entry and r.top >= from - 0.5 and r.top + ROW_H <= to + 0.5 then
+                out[#out + 1] = r
+            end
+        end
+        return out
+    end
+
+    -- The new buttons whose rows are in sight, told (while open).
+    function Viewed()
+        local fn = self.opts.onViewed
+        if not fn or not self.panel:IsShown() then
+            return
+        end
+        local keys: string[] = {}
+        for _, r in ipairs(self:RowsInView()) do
+            local e = r.entry
+            if e and e.isNew then
+                keys[#keys + 1] = e.key
+            end
+        end
+        if #keys > 0 then
+            fn(keys)
+        end
+    end
+
+    function RowOf(key: string): ListRow?
+        for _, r in ipairs(self.rows) do
+            local e = r.entry
+            if e and e.key == key then
+                return r
+            end
+        end
+        return nil
+    end
+
+    -- Beside `ring`, towards the screen's centre.
+    function AnchorTo(ring: Frame)
+        local p = self.panel
+        local x, y = ring:GetCenter()
+        local cx, cy = UIParent:GetCenter()
+        local right, top = true, true
+        if x and y and cx and cy then
+            local s, us = ring:GetEffectiveScale(), UIParent:GetEffectiveScale()
+            right = x * s >= cx * us
+            top = y * s >= cy * us
+        end
+        self.opensLeft = right
+        local v = top and "TOP" or "BOTTOM"
+        p:ClearAllPoints()
+        p:SetPoint(
+            (v .. (right and "RIGHT" or "LEFT")) :: FramePoint,
+            ring,
+            (v .. (right and "LEFT" or "RIGHT")) :: FramePoint,
+            right and -6 or 6,
+            0
+        )
+    end
+
+    -- A click elsewhere: closes it (not on the ring button, not while a
+    -- menu is open).
+    function CloseOnOutside()
+        local p = self.panel
+        if not p:IsShown() or p:IsMouseOver() or menuOpen() then
+            return
+        end
+        for _, r in ipairs(self.inside) do
+            if r:IsMouseOver() then
+                return
+            end
+        end
+        p:Hide()
+    end
+
+    -- The tooltip a row's button shows, beside the list level with the row
+    -- (on the side away from the ring button). Only GameTooltip, and only
+    -- while that button owns it.
+    function PlaceTooltip(r: ListRow, b: Frame)
+        local tip = GameTooltip
+        if not tip or not tip:IsShown() or tip:GetOwner() ~= b then
+            return
+        end
+        tip:ClearAllPoints()
+        local inset = S["space-3"] + TIP_GAP
+        if self.opensLeft then
+            tip:SetPoint("TOPRIGHT", r, "TOPLEFT", -inset, 0)
+        else
+            tip:SetPoint("TOPLEFT", r, "TOPRIGHT", inset, 0)
+        end
+    end
+
+    -- A row hovered: lit, and its button's own OnEnter (the addon's tooltip).
+    function Enter(r: ListRow)
+        r.hover:Show()
+        local e, get = r.entry, self.opts.button
+        local b = e and get and get(e.key)
+        if not b then
+            return
+        end
+        local fn = b:GetScript("OnEnter")
+        if fn then
+            pcall(fn :: (Frame, boolean) -> (), b, true)
+            self:PlaceTooltip(r, b)
+        end
+    end
+
+    function Leave(r: ListRow)
+        r.hover:Hide()
+        local e, get = r.entry, self.opts.button
+        local b = e and get and get(e.key)
+        if not b then
+            return
+        end
+        local fn = b:GetScript("OnLeave")
+        if fn then
+            pcall(fn :: (Frame, boolean) -> (), b, true)
+        end
+    end
+
+    -- The button itself hovered (it sits on its row): the row lit, the
+    -- tooltip moved beside the list.
+    function ButtonEntered(key: string, b: Frame)
+        local r = self:RowOf(key)
+        if r and self.panel:IsShown() then
+            r.hover:Show()
+            self:PlaceTooltip(r, b)
+        end
+    end
+
+    function ButtonLeft(key: string)
+        local r = self:RowOf(key)
+        if r then
+            r.hover:Hide()
+        end
+    end
+
+    -- A click on a row clicks its button (its own click script, or its
+    -- mouse-up one, with the mouse button used).
+    function ClickRow(r: ListRow, mouse: string)
+        local e, get = r.entry, self.opts.button
+        local b = e and not e.off and get and get(e.key)
+        if not b then
+            return
+        end
+        local button = frames.asButton(b)
+        if button and button:GetScript("OnClick") then
+            button:Click(mouse)
+            return
+        end
+        local up = b:GetScript("OnMouseUp")
+        if up then
+            pcall(up :: (Frame, string) -> (), b, mouse)
+        end
+    end
+end

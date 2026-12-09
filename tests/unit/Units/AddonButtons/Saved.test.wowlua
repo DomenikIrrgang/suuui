@@ -1,0 +1,44 @@
+-- Units/AddonButtons/Saved: where each button goes (gathered unless the
+-- setting says "ring" or "hidden"; a change made as a copy, gathered left
+-- out) and the seen set in the account's data.
+
+import test, expect, afterEach from "wowlua:test"
+import * as saved from "/Units/AddonButtons/Saved"
+import expectNoErrors from "../../../helpers"
+
+@afterEach
+local function cleanup()
+    expectNoErrors()
+end
+
+@test("where a button goes: gathered unless set; anything else saved reads as gathered")
+local function places()
+    local p: saved.Placement = { PlaceholderA = "ring", PlaceholderB = "hidden", PlaceholderC = "elsewhere" }
+    expect(saved.placeOf(p, "PlaceholderA")).toBe("ring")
+    expect(saved.placeOf(p, "PlaceholderB")).toBe("hidden")
+    expect(saved.placeOf(p, "PlaceholderC")).toBe("gathered")
+    expect(saved.placeOf(p, "PlaceholderD")).toBe("gathered")
+    expect(saved.PLACES).toEqual({ "gathered", "ring", "hidden" })
+end
+
+@test("a change is a copy; gathered is left out")
+local function change()
+    local p: saved.Placement = { PlaceholderA = "ring" }
+    local q = saved.withPlace(p, "PlaceholderB", "hidden")
+    expect(q).toEqual({ PlaceholderA = "ring", PlaceholderB = "hidden" })
+    expect(p).toEqual({ PlaceholderA = "ring" })
+    expect(saved.withPlace(q, "PlaceholderA", "gathered")).toEqual({ PlaceholderB = "hidden" })
+end
+
+@test("the seen set: made in the data on first use, kept; marking says whether any was new")
+local function seen()
+    local data: { [string]: unknown } = {}
+    local s = saved.seenIn(data)
+    expect(data.seen).toBe(s)
+    expect(saved.markSeen(s, { "PlaceholderA" })).toBe(true)
+    expect(saved.markSeen(s, { "PlaceholderA" })).toBe(false)
+    expect(saved.seenIn(data).PlaceholderA).toBe(true)
+    -- something else saved there: a fresh set
+    local broken: { [string]: unknown } = { seen = "x" }
+    expect(saved.seenIn(broken)).toEqual({})
+end

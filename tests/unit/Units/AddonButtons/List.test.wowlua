@@ -1,0 +1,206 @@
+-- Units/AddonButtons/List: 264 px; the search field (its placeholder, a
+-- clear button while something is typed); rows of 36 px with the button in
+-- a 32 px slot, heads between the parts, nine rows in sight then it
+-- scrolls; a row not in sight's button waits hidden; "N gathered" and
+-- Settings at the foot; beside the ring button towards the screen's
+-- centre; a click elsewhere closes it; a row clicks its button; a
+-- preview's rows show the art copied; the new rows in sight told.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import AddonList, WIDTH, ROW_H, GAP, VISIBLE, PLACEHOLDER from "/Units/AddonButtons/List"
+import type ListOptions from "/Units/AddonButtons/List"
+import type Entry from "/Units/AddonButtons/Order"
+import expectNoErrors, newParent from "../../../helpers"
+
+local made: Frame[] = {}
+
+@afterEach
+local function cleanup()
+    for _, f in ipairs(made) do
+        f:Hide()
+    end
+    made = {}
+    mock.hover(nil)
+    mock.advanceFrames(1)
+    expectNoErrors()
+end
+
+local function e(key: string, name: string, isNew: boolean?, off: boolean?): Entry
+    return { key = key, name = name, isNew = isNew == true, off = off == true }
+end
+
+local function newList(opts: ListOptions?): AddonList
+    local l = AddonList.new(newParent(600, 600), opts)
+    made[#made + 1] = l.panel
+    return l
+end
+
+@test("264 px, its search field, rows of 36 px with the buttons placed in their slots, the foot")
+local function drawn()
+    local placed: { [string]: Frame } = {}
+    local settings = 0
+    local l = newList({
+        place = function(key: string, host: Frame)
+            placed[key] = host
+        end,
+        onSettings = function()
+            settings = settings + 1
+        end,
+    })
+    l:SetEntries({ e("b", "Brightforge"), e("a", "Ashgrove"), e("o", "Owlfeather", false, true) })
+    expect(l.panel:GetWidth()).toBe(WIDTH)
+    expect(l.field.placeholder.value).toBe(PLACEHOLDER)
+    expect(l.clear).never.toBeShown()
+    expect(l.rows[1]:GetHeight()).toBe(ROW_H)
+    expect(l.rows[1].label.value).toBe("Ashgrove")
+    expect(placed.a).toBe(l.rows[1].slot)
+    expect(placed.b).toBe(l.rows[2].slot)
+    -- not shown by its addon: a dimmed row, its button waiting hidden
+    expect(placed.o).toBe(l.park)
+    expect(l.park).never.toBeShown()
+    expect(l.heads[1].label.value).toBe("Not shown now")
+    expect(l.count.value).toBe("3 gathered")
+    l.panel:Show()
+    mock.click(l.settings)
+    expect(settings).toBe(1)
+end
+
+@test("nine rows in sight, then it scrolls")
+local function scrolls()
+    local l = newList()
+    local list: Entry[] = {}
+    for i = 1, 4 do
+        list[#list + 1] = e("k" .. i, "Placeholder " .. i)
+    end
+    l:SetEntries(list)
+    local short = l.scroll:GetHeight()
+    expect(short).toBe(4 * ROW_H + 3 * GAP)
+    for i = 5, 14 do
+        list[#list + 1] = e("k" .. i, "Placeholder " .. string.format("%02d", i))
+    end
+    l:SetEntries(list)
+    expect(l.scroll:GetHeight()).toBe(VISIBLE * (ROW_H + GAP) - GAP)
+    expect(l.scroll.child:GetHeight() > l.scroll:GetHeight()).toBe(true)
+    expect(l.panel:GetHeight() > short).toBe(true)
+end
+
+@test("the search: the rows that match, the rest's buttons waiting hidden; the clear button clears")
+local function search()
+    local placed: { [string]: Frame } = {}
+    local l = newList({
+        place = function(key: string, host: Frame)
+            placed[key] = host
+        end,
+    })
+    l:SetEntries({ e("a", "Ashgrove"), e("b", "Brightforge"), e("c", "Copperpot") })
+    l.panel:Show()
+    l:Search("bright")
+    expect(l.rows[1].label.value).toBe("Brightforge")
+    expect(l.rows[2]).never.toBeShown()
+    expect(placed.b).toBe(l.rows[1].slot)
+    expect(placed.a).toBe(l.park)
+    expect(placed.c).toBe(l.park)
+    expect(l.clear).toBeShown()
+    l.field:SetValue("bright")
+    mock.click(l.clear)
+    expect(l.text).toBe("")
+    expect(l.field:GetValue()).toBe("")
+    expect(placed.a).toBe(l.rows[1].slot)
+end
+
+@test("beside the ring button towards the screen's centre: left and down on the right, right and up lower left")
+local function anchored()
+    local l = newList()
+    local ring = CreateFrame("Button", nil, UIParent)
+    made[#made + 1] = ring
+    ring:SetSize(24, 24)
+    ring:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -40, -100)
+    l:AnchorTo(ring)
+    local point, rel, relPoint, x, y = l.panel:GetPoint(1)
+    expect({ point, rel, relPoint, x, y }).toEqual({ "TOPRIGHT", ring, "TOPLEFT", -6, 0 })
+    expect(l.opensLeft).toBe(true)
+    ring:ClearAllPoints()
+    ring:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", 40, 100)
+    l:AnchorTo(ring)
+    point, rel, relPoint, x, y = l.panel:GetPoint(1)
+    expect({ point, rel, relPoint, x, y }).toEqual({ "BOTTOMLEFT", ring, "BOTTOMRIGHT", 6, 0 })
+    expect(l.opensLeft).toBe(false)
+end
+
+@test("a row clicks its button: its click script, else its mouse-up one; a dimmed row takes no click")
+local function clicks()
+    local got: string[] = {}
+    local clicky = CreateFrame("Button", nil, UIParent)
+    clicky:SetScript("OnClick", function(_, mouse: string)
+        got[#got + 1] = "click " .. mouse
+    end)
+    local upper = CreateFrame("Frame", nil, UIParent)
+    upper:SetScript("OnMouseUp", function(_, mouse: string)
+        got[#got + 1] = "up " .. mouse
+    end)
+    made[#made + 1] = clicky
+    made[#made + 1] = upper
+    local frames: { [string]: Frame } = { a = clicky, b = upper }
+    local l = newList({
+        button = function(key: string): Frame?
+            return frames[key]
+        end,
+    })
+    l:SetEntries({ e("a", "Ashgrove"), e("b", "Brightforge"), e("o", "Owlfeather", false, true) })
+    l.panel:Show()
+    mock.script(l.rows[1], "OnClick", "LeftButton")
+    mock.script(l.rows[2], "OnClick", "RightButton")
+    expect(got).toEqual({ "click LeftButton", "up RightButton" })
+    expect(l.rows[3]:IsMouseEnabled()).toBe(false)
+end
+
+@test("a preview: the art copied into the rows")
+local function preview()
+    local l = newList({
+        art = function(key: string)
+            return key == "a" and { file = 136243, coords = { 0.1, 0.9, 0.1, 0.9 } } or nil
+        end,
+    })
+    l:SetEntries({ e("a", "Ashgrove"), e("b", "Brightforge") })
+    expect(l.rows[1].art).toBeShown()
+    expect(l.rows[1].art:GetTexture()).toBe(136243)
+    expect(l.rows[2].art).never.toBeShown()
+end
+
+@test("shown: the new rows in sight told")
+local function viewed()
+    local told: string[] = {}
+    local l = newList({
+        onViewed = function(keys: string[])
+            for _, k in ipairs(keys) do
+                told[#told + 1] = k
+            end
+        end,
+    })
+    l:SetEntries({ e("a", "Ashgrove", true), e("b", "Brightforge") })
+    expect(told).toEqual({})
+    l.panel:Show()
+    expect(told).toEqual({ "a" })
+end
+
+@test("a click elsewhere closes it; on it, or on what is inside, doesn't")
+local function outside()
+    local l = newList()
+    local opener = newParent(24, 24)
+    made[#made + 1] = opener
+    opener:SetPoint("TOPLEFT")
+    l.inside = { opener }
+    l.panel:SetPoint("CENTER")
+    l:SetEntries({ e("a", "Ashgrove") })
+    l.panel:Show()
+    mock.hover(l.panel)
+    l:CloseOnOutside()
+    expect(l.panel).toBeShown()
+    mock.hover(opener)
+    l:CloseOnOutside()
+    expect(l.panel).toBeShown()
+    mock.hover(nil)
+    l:CloseOnOutside()
+    expect(l.panel).never.toBeShown()
+end

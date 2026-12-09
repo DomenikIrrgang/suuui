@@ -1,0 +1,170 @@
+-- Units/AddonButtons/Hold: a button held (placed with the widget's own
+-- methods, fitted to the slot, over its host; its addon's own SetPoint,
+-- ClearAllPoints, SetParent and SetScale do nothing; its drag scripts off;
+-- its addon showing or hiding it told), and released exactly as it was
+-- (parent, points, scale, ignore-parent-scale, strata, level, its own
+-- fields and drag scripts), its shown state its addon's. In combat too.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import Held, SLOT from "/Units/AddonButtons/Hold"
+import expectNoErrors, newParent from "../../../helpers"
+
+local made: Frame[] = {}
+local away = CreateFrame("Frame")
+away:Hide()
+
+local function button(name: string?): Button
+    local b = CreateFrame("Button", name, Minimap)
+    b:SetSize(31, 31)
+    b:SetPoint("CENTER", Minimap, "CENTER", -52, 61)
+    b:SetFrameStrata("MEDIUM")
+    b:SetFrameLevel(8)
+    b:SetScale(1.1)
+    b:RegisterForClicks("AnyUp")
+    b:SetScript("OnClick", function() end)
+    b:SetScript("OnDragStart", function() end)
+    b:SetScript("OnDragStop", function() end)
+    made[#made + 1] = b
+    return b
+end
+
+@afterEach
+local function cleanup()
+    for _, f in ipairs(made) do
+        f:SetParent(away)
+        f:Hide()
+    end
+    made = {}
+    if InCombatLockdown() then
+        mock.player:leaveCombat()
+    end
+    expectNoErrors()
+end
+
+@test("held: placed in its host, fitted to the slot, over it; its own placement does nothing")
+local function hold()
+    local b = button("PlaceholderMinimapButton")
+    local host = newParent(40, 40)
+    made[#made + 1] = host
+    host:SetFrameStrata("HIGH")
+    local h = Held.new(b, nil)
+    h:Place(host)
+    expect(b:GetParent()).toBe(host)
+    local point, rel, relPoint, x, y = b:GetPoint(1)
+    expect({ point, rel, relPoint, x, y }).toEqual({ "CENTER", host, "CENTER", 0, 0 })
+    expect(b:GetFrameStrata()).toBe("HIGH")
+    expect(b:GetFrameLevel()).toBe(host:GetFrameLevel() + 2)
+    expect(b:GetScale()).toBe(1)
+    -- its addon pulling it back onto the ring: nothing happens
+    b:SetParent(Minimap)
+    b:ClearAllPoints()
+    b:SetPoint("TOPLEFT", UIParent, "TOPLEFT")
+    b:SetScale(3)
+    expect(b:GetParent()).toBe(host)
+    expect(b:GetNumPoints()).toBe(1)
+    expect(select(2, b:GetPoint(1))).toBe(host)
+    expect(b:GetScale()).toBe(1)
+    -- no dragging, its click as it was
+    expect(b:GetScript("OnDragStart")).toBeNil()
+    expect(b:GetScript("OnDragStop")).toBeNil()
+    expect(b:GetScript("OnClick")).never.toBeNil()
+    expect(h:Release()).toEqual({})
+end
+
+@test("a big button is scaled down to the slot, never up")
+local function fitted()
+    local big = button("PlaceholderBigMinimapButton")
+    big:SetSize(48, 40)
+    local host = newParent(40, 40)
+    made[#made + 1] = host
+    local h = Held.new(big, nil)
+    h:Place(host)
+    expect(math.abs(big:GetScale() - SLOT / 48) < 0.001).toBe(true)
+    h:Release()
+    local small = button("PlaceholderSmallMinimapButton")
+    small:SetSize(20, 20)
+    local h2 = Held.new(small, nil)
+    h2:Place(host)
+    expect(small:GetScale()).toBe(1)
+    h2:Release()
+end
+
+@test("its addon showing or hiding it is told; SuuUI never shows or hides it")
+local function showHide()
+    local b = button("PlaceholderMinimapButton")
+    local host = newParent(40, 40)
+    made[#made + 1] = host
+    local told = 0
+    local h = Held.new(b, function()
+        told = told + 1
+    end)
+    h:Place(host)
+    expect(b:IsShown()).toBe(true)
+    b:Hide()
+    b:Show()
+    b:SetShown(false)
+    expect(told).toBe(3)
+    expect(h:Release()).toEqual({})
+    -- (hidden by its addon: it stays so)
+    expect(b:IsShown()).toBe(false)
+    b:Show()
+    expect(told).toBe(3)
+end
+
+@test("released: exactly as it was (parent, points, scale, strata, level, its own fields, drags)")
+local function exact()
+    local b = button("PlaceholderMinimapButton")
+    b:SetPoint("TOP", Minimap, "TOP", 0, 4)
+    b:SetIgnoreParentScale(true)
+    -- an addon's own SetPoint on its button stays its own
+    local ownSetPoint = function() end
+    rawset(b :: table, "SetPoint", ownSetPoint)
+    local drag = b:GetScript("OnDragStart")
+    local host = newParent(40, 40)
+    made[#made + 1] = host
+    local h = Held.new(b, nil)
+    h:Place(host)
+    -- placed with the widget's own method, not the addon's
+    expect(b:GetParent()).toBe(host)
+    expect(select(2, b:GetPoint(1))).toBe(host)
+    expect(b:IsIgnoringParentScale()).toBe(false)
+    expect(h:Release()).toEqual({})
+    expect(b:GetParent()).toBe(Minimap)
+    expect(b:GetNumPoints()).toBe(2)
+    local points: { [string]: unknown[] } = {}
+    for i = 1, 2 do
+        local p, r, rp, x, y = b:GetPoint(i)
+        points[p] = { r, rp, x, y }
+    end
+    expect(points).toEqual({ CENTER = { Minimap, "CENTER", -52, 61 }, TOP = { Minimap, "TOP", 0, 4 } })
+    expect(math.abs(b:GetScale() - 1.1) < 0.001).toBe(true)
+    expect(b:IsIgnoringParentScale()).toBe(true)
+    expect(b:GetFrameStrata()).toBe("MEDIUM")
+    expect(b:GetFrameLevel()).toBe(8)
+    expect(rawget(b :: table, "SetPoint")).toBe(ownSetPoint)
+    expect(rawget(b :: table, "Show")).toBeNil()
+    expect(rawget(b :: table, "ClearAllPoints")).toBeNil()
+    -- (its drag script again: a dev build sets SuuUI's scripts through its
+    -- monitor's wrapper, so the test sees that one; Release compared it)
+    expect(drag).never.toBeNil()
+    expect(b:GetScript("OnDragStart")).never.toBeNil()
+    -- twice: nothing more
+    expect(h:Release()).toEqual({})
+    h:Place(host)
+    expect(b:GetParent()).toBe(Minimap)
+end
+
+@test("in combat: held and released all the same (nothing protected)")
+local function combat()
+    local b = button("PlaceholderMinimapButton")
+    local host = newParent(40, 40)
+    made[#made + 1] = host
+    mock.player:enterCombat()
+    local h = Held.new(b, nil)
+    h:Place(host)
+    expect(b:GetParent()).toBe(host)
+    expect(h:Release()).toEqual({})
+    expect(b:GetParent()).toBe(Minimap)
+    expect(#mock.refusals()).toBe(0)
+end

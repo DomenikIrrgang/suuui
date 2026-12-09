@@ -1,0 +1,374 @@
+-- Units/AddonButtons/Find.wowlua
+-- Finding addons' minimap buttons (what `/suu probe addonbuttons` found in
+-- game, 2026-12-07): LibDBIcon-1.0's buttons (GetButtonList and
+-- GetMinimapButton, the `objects` table on older versions), LibMapButton's
+-- when it is there, and the children of Minimap named like a minimap
+-- button. Each found once, by its frame.
+--
+-- Never found: Blizzard's own frames on and around the minimap (a name in
+-- BLIZZARD, or a name the game's own code wrote: issecurevariable says so in
+-- game, the probe's "(secure global)"), the game's addon compartment (left
+-- alone, asked 2026-12-06), SuuUI's frames (a name, or a parent's, starting
+-- with "SuuUI"), map pins (names starting with "Pin", or ending in a digit),
+-- and anything forbidden or protected.
+--
+-- Minimap's children are gathered inside the protected call (frames.children
+-- does): a pcall handing back a hundred values or more crashes the Forever
+-- client, as Minimap's children would with many map pins.
+
+import * as tbl from "wowlua:table"
+import * as frames from "wowlua:frames"
+import isSecret from "wowlua:secret"
+import type Art from "./List"
+
+local DBICON = "LibDBIcon-1.0"
+local MAP_BUTTON = { "LibMapButton-1.1", "LibMapButton-1.0" }
+local BROKER = "LibDataBroker-1.1"
+
+-- Where a button was found.
+export type Source = "LibDBIcon" | "LibMapButton" | "scan"
+
+-- A button found: `key` its frame's name (a library's own name for one
+-- without), `name` what the list shows.
+export type Found = { key: string, frame: Frame, name: string, source: Source }
+
+-- What finding asks the game: whether the game's own code wrote a global
+-- (issecurevariable; the test emulator calls a test's globals secure, so a
+-- test gives its own).
+export type Checks = { secureGlobal: (name: string) -> boolean }
+
+local function secureGlobal(name: string): boolean
+    local ok, secure = pcall(issecurevariable, _G, name)
+    return ok and secure == true
+end
+
+export const GAME: Checks = { secureGlobal = secureGlobal }
+
+-- Names of minimap buttons: LibDBIcon's prefix (some addons name theirs so
+-- by hand), and names around "Minimap".
+export const BUTTON_PATTERNS = {
+    "^LibDBIcon10_",
+    "MinimapButton",
+    "MinimapFrame",
+    "MinimapIcon",
+    "[-_]Minimap[-_]",
+    "Minimap$",
+} :: string[]
+
+-- Blizzard's own frames on and around the minimap: Forever's and the older
+-- clients' names. The addon compartment among them: never gathered.
+local BLIZZARD: { [string]: boolean } = {}
+for _, n in ipairs({
+    "Minimap",
+    "MinimapCluster",
+    "MinimapBackdrop",
+    "MinimapCompassTexture",
+    "MinimapZoneText",
+    "MinimapZoneTextButton",
+    "MinimapZoomIn",
+    "MinimapZoomOut",
+    "MinimapBorder",
+    "MinimapBorderTop",
+    "MinimapNorthTag",
+    "MinimapToggleButton",
+    "MiniMapMailFrame",
+    "MiniMapMailIcon",
+    "MiniMapTracking",
+    "MiniMapTrackingButton",
+    "MiniMapTrackingFrame",
+    "MiniMapWorldMapButton",
+    "MiniMapLFGFrame",
+    "MiniMapBattlefieldFrame",
+    "MiniMapInstanceDifficulty",
+    "GuildInstanceDifficulty",
+    "MiniMapChallengeMode",
+    "GameTimeFrame",
+    "TimeManagerClockButton",
+    "QueueStatusButton",
+    "ExpansionLandingPageMinimapButton",
+    "AddonCompartmentFrame",
+}) do
+    BLIZZARD[n] = true
+end
+
+--------------------------------------------------------------------------------
+-- Names
+--------------------------------------------------------------------------------
+
+-- A method's first answer, protected: nil when missing or failing.
+local function ask(obj: unknown, method: string, ...: unknown): unknown
+    if obj == nil or isSecret(obj) then
+        return nil
+    end
+    local fn = tbl.field(obj, method)
+    if type(fn) ~= "function" then
+        return nil
+    end
+    local ok, v = pcall(fn :: (...unknown) -> unknown, obj, ...)
+    return ok and v or nil
+end
+
+export function nameOf(f: unknown): string?
+    local n = ask(f, "GetName")
+    if type(n) == "string" and not isSecret(n) then
+        return n
+    end
+    return nil
+end
+
+-- The first pattern a name matches, or nil.
+export function buttonPattern(name: string?): string?
+    if not name then
+        return nil
+    end
+    for _, p in ipairs(BUTTON_PATTERNS) do
+        if name:match(p) then
+            return p
+        end
+    end
+    return nil
+end
+
+-- (a map pin's name: never a button)
+local function isPin(name: string): boolean
+    return name:match("^[Pp]in") ~= nil
+end
+
+-- Whether a name says minimap button (LibDBIcon's prefix counts even with
+-- a digit at the end; another name ending in a digit is one of many: pins).
+export function looksLikeButton(name: string?): boolean
+    if not name or isPin(name) then
+        return false
+    end
+    local p = buttonPattern(name)
+    if p == "^LibDBIcon10_" then
+        return true
+    end
+    return p ~= nil and name:match("%d$") == nil
+end
+
+-- The suffixes a button's frame name has around "Minimap".
+local SUFFIXES = {
+    "[-_]?Minimap[-_]?Button$",
+    "[-_]?Minimap[-_]?Icon$",
+    "[-_]?Minimap[-_]?Frame$",
+    "[-_]?Minimap$",
+    "[-_]?Button$",
+} :: string[]
+
+-- What the list calls a button found by its frame's name: the name without
+-- LibDBIcon's prefix and the "Minimap…" suffix, its parts as words
+-- ("JuniperMailbagMinimap" -> "Juniper Mailbag").
+export function nameFromFrame(frameName: string): string
+    local n = frameName:gsub("^LibDBIcon10_", "")
+    for _, s in ipairs(SUFFIXES) do
+        local cut = n:gsub(s, "")
+        if cut ~= "" and cut ~= n then
+            n = cut
+            break
+        end
+    end
+    n = n:gsub("[-_]+", " ")
+    n = n:gsub("(%l)(%u)", "%1 %2")
+    n = n:match("^%s*(.-)%s*$") or n
+    return n ~= "" and n or frameName
+end
+
+--------------------------------------------------------------------------------
+-- What may be gathered
+--------------------------------------------------------------------------------
+
+local function forbidden(f: unknown): boolean
+    return ask(f, "IsForbidden") == true
+end
+
+local function protected(f: unknown): boolean
+    local fn = tbl.field(f, "IsProtected")
+    if type(fn) ~= "function" then
+        return false
+    end
+    local ok, prot = pcall(fn :: (unknown) -> unknown, f)
+    -- (an error reading it: left alone)
+    return not ok or prot == true
+end
+
+-- Whether a frame is SuuUI's: its name, or a parent's up to the minimap's
+-- own frames, starts with "SuuUI".
+local function isSuuUI(f: unknown): boolean
+    local node: unknown = f
+    for _ = 1, 24 do
+        if node == nil or node == Minimap or node == MinimapCluster or node == UIParent then
+            return false
+        end
+        local n = nameOf(node)
+        if n and n:sub(1, 5) == "SuuUI" then
+            return true
+        end
+        node = ask(node, "GetParent")
+    end
+    return false
+end
+
+-- A frame SuuUI may hold: one, readable, not protected, not SuuUI's own.
+export function holdable(f: unknown): Frame?
+    if f == nil or isSecret(f) or forbidden(f) then
+        return nil
+    end
+    local frame = frames.asFrame(f)
+    if not frame or protected(frame) or isSuuUI(frame) then
+        return nil
+    end
+    return frame
+end
+
+-- Whether one of Minimap's children is an addon's minimap button.
+export function isAddonButton(f: unknown, checks: Checks?): boolean
+    local c = checks or GAME
+    local name = nameOf(f)
+    if not name or BLIZZARD[name] or not looksLikeButton(name) then
+        return false
+    end
+    if c.secureGlobal(name) then
+        return false
+    end
+    return holdable(f) ~= nil
+end
+
+--------------------------------------------------------------------------------
+-- The libraries
+--------------------------------------------------------------------------------
+
+-- A library from LibStub, or nil.
+export function library(major: string): unknown
+    local stub = tbl.field(_G, "LibStub")
+    if stub == nil then
+        return nil
+    end
+    -- (LibStub is a table one calls)
+    local ok: boolean, lib: unknown = pcall(stub :: (major: string, silent: boolean) -> unknown, major, true)
+    return ok and lib or nil
+end
+
+export function dbIcon(): unknown
+    return library(DBICON)
+end
+
+-- A LibDBIcon name's label (its data object's, from LibDataBroker), or nil.
+local function brokerLabel(name: string): string?
+    local broker = library(BROKER)
+    local obj = ask(broker, "GetDataObjectByName", name)
+    local label = tbl.field(obj, "label")
+    if type(label) == "string" and not isSecret(label) and label ~= "" then
+        return label
+    end
+    return nil
+end
+
+-- LibDBIcon's buttons: name -> frame (the ones it made).
+local function dbIconButtons(lib: unknown): { [string]: unknown }
+    local out: { [string]: unknown } = {}
+    local names = ask(lib, "GetButtonList")
+    if type(names) == "table" then
+        for _, n in ipairs(tbl.list(names)) do
+            if type(n) == "string" then
+                out[n] = ask(lib, "GetMinimapButton", n)
+            end
+        end
+    end
+    -- (older versions: only the objects table)
+    local objects = tbl.field(lib, "objects")
+    if type(objects) == "table" then
+        for n, b in pairs(objects :: { [unknown]: unknown }) do
+            if type(n) == "string" and out[n] == nil then
+                out[n] = b
+            end
+        end
+    end
+    return out
+end
+
+local function add(out: Found[], seen: { [Frame]: boolean }, f: unknown, name: string, libKey: string, source: Source)
+    local frame = holdable(f)
+    if not frame or seen[frame] then
+        return
+    end
+    seen[frame] = true
+    out[#out + 1] = { key = nameOf(frame) or libKey, frame = frame, name = name, source = source }
+end
+
+--------------------------------------------------------------------------------
+-- Finding
+--------------------------------------------------------------------------------
+
+-- Every addon button there is now, LibDBIcon's first.
+export function scan(checks: Checks?): Found[]
+    local out: Found[] = {}
+    local seen: { [Frame]: boolean } = {}
+    local icon = dbIcon()
+    if icon ~= nil then
+        local buttons = dbIconButtons(icon)
+        for _, n in ipairs(tbl.keys(buttons)) do
+            add(out, seen, buttons[n], brokerLabel(n) or n, "LibDBIcon:" .. n, "LibDBIcon")
+        end
+    end
+    for _, major in ipairs(MAP_BUTTON) do
+        local lib = library(major)
+        local buttons = tbl.field(lib, "buttons")
+        if type(buttons) == "table" then
+            for k, b in pairs(buttons :: { [unknown]: unknown }) do
+                local key = type(k) == "string" and k or (nameOf(b) or "")
+                if key ~= "" then
+                    add(out, seen, b, nameOf(b) and nameFromFrame(nameOf(b) :: string) or key, "LibMapButton:" .. key, "LibMapButton")
+                end
+            end
+            break
+        end
+    end
+    -- Minimap's children named like a minimap button
+    local ok, children = pcall(frames.children, Minimap)
+    if ok then
+        for _, c in ipairs(children) do
+            if not seen[c] and isAddonButton(c, checks) then
+                local name = nameOf(c) :: string
+                add(out, seen, c, nameFromFrame(name), name, "scan")
+            end
+        end
+    end
+    return out
+end
+
+--------------------------------------------------------------------------------
+-- A copy of a button's art (the settings' rows, a preview)
+--------------------------------------------------------------------------------
+
+local function artFrom(t: Texture?): Art?
+    if not t then
+        return nil
+    end
+    local okFile, file = pcall(t.GetTexture, t)
+    if not okFile or file == nil or isSecret(file) or (type(file) ~= "string" and type(file) ~= "number") then
+        return nil
+    end
+    local ok, ulx, uly, _llx, lly, urx = pcall(t.GetTexCoord, t)
+    local coords: number[]? = nil
+    if ok and type(ulx) == "number" and type(uly) == "number" and type(lly) == "number" and type(urx) == "number" then
+        coords = { ulx, urx, uly, lly }
+    end
+    return { file = file :: string | number, coords = coords }
+end
+
+-- Its icon (LibDBIcon's `icon`, or an `Icon`), else its normal texture.
+export function artOf(f: Frame): Art?
+    for _, k in ipairs({ "icon", "Icon" }) do
+        local art = artFrom(frames.asTexture(tbl.field(f, k)))
+        if art then
+            return art
+        end
+    end
+    local button = frames.asButton(f)
+    if button then
+        local ok, normal = pcall(button.GetNormalTexture, button)
+        return artFrom(ok and frames.asTexture(normal) or nil)
+    end
+    return nil
+end

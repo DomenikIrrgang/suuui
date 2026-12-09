@@ -1,0 +1,84 @@
+-- Units/AddonButtons/Order: new first, then A to Z, then the ones their
+-- addon doesn't show (dimmed, at the end), under their heads; a search in
+-- any case, by name only, without the heads; where the match is.
+
+import test, expect, afterEach from "wowlua:test"
+import * as order from "/Units/AddonButtons/Order"
+import type Entry, Item from "/Units/AddonButtons/Order"
+import expectNoErrors from "../../../helpers"
+
+@afterEach
+local function cleanup()
+    expectNoErrors()
+end
+
+local function e(key: string, name: string, isNew: boolean?, off: boolean?): Entry
+    return { key = key, name = name, isNew = isNew == true, off = off == true }
+end
+
+-- the lines as text: "# Head" or the entry's name
+local function lines(items: Item[]): string[]
+    local out: string[] = {}
+    for _, it in ipairs(items) do
+        local entry = it.entry
+        out[#out + 1] = it.head and ("# " .. it.head) or (entry and entry.name or "?")
+    end
+    return out
+end
+
+local LIST = {
+    e("c", "Copperpot Recipes"),
+    e("n", "Nettlecap Herbs", true),
+    e("a", "ashgrove Timers"),
+    e("o", "Owlfeather", false, true),
+    e("b", "Brightforge Prices"),
+}
+
+@test("new first, then A to Z (any case), then the ones not shown, under heads")
+local function arranged()
+    expect(lines(order.arrange(LIST, ""))).toEqual({
+        "# New",
+        "Nettlecap Herbs",
+        "# All",
+        "ashgrove Timers",
+        "Brightforge Prices",
+        "Copperpot Recipes",
+        "# Not shown now",
+        "Owlfeather",
+    })
+end
+
+@test("nothing new: no heads but the one for those not shown; none at all with one part")
+local function fewHeads()
+    expect(lines(order.arrange({ e("b", "Brightforge"), e("a", "Ashgrove") }, nil))).toEqual({ "Ashgrove", "Brightforge" })
+    expect(lines(order.arrange({ e("b", "Brightforge"), e("o", "Owlfeather", true, true) }, nil))).toEqual({
+        "Brightforge",
+        "# Not shown now",
+        "Owlfeather",
+    })
+    -- a new one not shown by its addon goes with those not shown
+    expect(lines(order.arrange({ e("o", "Owlfeather", true, true) }, ""))).toEqual({ "# Not shown now", "Owlfeather" })
+end
+
+@test("a search: names only, any case, same order, no heads")
+local function search()
+    expect(lines(order.arrange(LIST, "  ES "))).toEqual({ "Brightforge Prices", "Copperpot Recipes" })
+    expect(lines(order.arrange(LIST, "e"))).toEqual({
+        "Nettlecap Herbs",
+        "ashgrove Timers",
+        "Brightforge Prices",
+        "Copperpot Recipes",
+        "Owlfeather",
+    })
+    expect(order.arrange(LIST, "auction")).toEqual({})
+    -- a search is plain text, not a pattern
+    expect(order.arrange({ e("x", "Placeholder (old)") }, "(old")[1] ~= nil).toBe(true)
+end
+
+@test("where the match is in a name")
+local function span()
+    expect({ order.matchSpan("Pebblebrook Bags", "bag") }).toEqual({ 13, 15 })
+    expect({ order.matchSpan("Pebblebrook Bags", order.query(" BAG")) }).toEqual({ 13, 15 })
+    expect({ order.matchSpan("Pebblebrook Bags", "") }).toEqual({})
+    expect({ order.matchSpan("Pebblebrook Bags", "fish") }).toEqual({})
+end
