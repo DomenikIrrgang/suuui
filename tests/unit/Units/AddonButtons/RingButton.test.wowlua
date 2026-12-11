@@ -1,0 +1,105 @@
+-- Units/AddonButtons/RingButton: one of SuuUI's round ring buttons, 24 px,
+-- the four-buttons glyph in ink; open: a gilt edge on surface-raised with
+-- a faint ring; hovered: gilt, with its tooltip; the new mark; on a map's
+-- edge by angle (upper right), following the map's size.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as ringPart from "/Units/AddonButtons/RingButton"
+import RingButton from "/Units/AddonButtons/RingButton"
+import tokenOf from "../../UI/PrimitivesHelpers"
+import * as draw from "/UI/Draw"
+import expectNoErrors, newParent from "../../../helpers"
+
+@afterEach
+local function cleanup()
+    mock.hover(nil)
+    mock.advanceFrames(1)
+    expectNoErrors()
+end
+
+@test("24 px, round, the four-buttons glyph in ink; its new mark hidden")
+local function look()
+    local r = RingButton.new(newParent(), nil)
+    expect(r:GetWidth()).toBe(24)
+    expect(tokenOf(r.fill)).toBe("surface")
+    expect(tokenOf(r.edge)).toBe("gilt-line")
+    expect(tokenOf(r.icon)).toBe("ink")
+    expect(draw.glyphOf(r.icon)).toBe("addons")
+    expect(r.mark).never.toBeShown()
+    r:SetNew(true)
+    expect(r.mark).toBeShown()
+    r:SetNew(false)
+    expect(r.mark).never.toBeShown()
+end
+
+@test("open: a gilt edge on surface-raised, a faint ring round it; hovered: gilt")
+local function open()
+    local r = RingButton.new(newParent(), nil)
+    r:SetOpen(true)
+    expect(tokenOf(r.edge)).toBe("gilt")
+    expect(tokenOf(r.fill)).toBe("surface-raised")
+    expect(r.halo).toBeShown()
+    r:SetOpen(false)
+    expect(tokenOf(r.edge)).toBe("gilt-line")
+    expect(r.halo).never.toBeShown()
+    mock.hover(r)
+    expect(tokenOf(r.edge)).toBe("gilt")
+    mock.hover(nil)
+    expect(tokenOf(r.edge)).toBe("gilt-line")
+end
+
+@test("hovered: its tooltip")
+local function tip()
+    local r = RingButton.new(newParent(), nil)
+    local asked = 0
+    r.tip = function()
+        asked = asked + 1
+        return { title = "Addon buttons" }
+    end
+    mock.hover(r)
+    expect(asked).toBe(1)
+end
+
+@test("on a map's edge by angle: upper right, 6 px out, following the map's size")
+local function placed()
+    local x, y = ringPart.offset(88)
+    expect(math.abs(x - 94 * math.cos(math.rad(32))) < 0.01).toBe(true)
+    expect(math.abs(y - 94 * math.sin(math.rad(32))) < 0.01).toBe(true)
+    local map = newParent(176, 176)
+    local r = RingButton.new(map, nil)
+    r:PlaceOn(map)
+    -- on a 1 px anchor that is the map's child, placed in the map's units
+    local anchor = assert(r.anchor)
+    expect(anchor:GetParent()).toBe(map)
+    local _, onto = r:GetPoint(1)
+    expect(onto).toBe(anchor)
+    local point, rel, relPoint, px, py = anchor:GetPoint(1)
+    expect({ point, rel, relPoint }).toEqual({ "CENTER", map, "CENTER" })
+    expect(math.abs(px - x) < 0.01 and math.abs(py - y) < 0.01).toBe(true)
+    map:SetSize(240, 240)
+    r:PlaceOn(map)
+    local _, _, _, px2 = anchor:GetPoint(1)
+    expect(px2 > px).toBe(true)
+end
+
+@test("over the ring's art: MEDIUM again when its map moves into a LOW disc (placed or shown)")
+local function lifted()
+    local map = newParent(176, 176)
+    local r = RingButton.new(map, nil)
+    expect(r:GetFrameStrata()).toBe("MEDIUM")
+    local disc = newParent(176, 176)
+    disc:SetFrameStrata("LOW")
+    map:SetParent(disc)
+    map:SetFrameStrata("LOW")
+    -- as the game passes a moved parent's strata on to its children
+    r:SetFrameStrata("LOW")
+    r:PlaceOn(map)
+    expect(r:GetFrameStrata()).toBe("MEDIUM")
+    r:SetFrameStrata("LOW")
+    r:Hide()
+    r:Show()
+    expect(r:GetFrameStrata()).toBe("MEDIUM")
+    expect(r:GetFrameLevel()).toBe(8)
+    expectNoErrors()
+end

@@ -1,0 +1,228 @@
+-- Units/AddonButtons/Find: LibDBIcon's buttons (its list, and its objects
+-- table on older versions; a data object's label as the name),
+-- LibMapButton's, and Minimap's children named like a minimap button; never
+-- Blizzard's frames, the addon compartment, SuuUI's, pins, protected or
+-- secure-global ones; the names the list shows; a copy of a button's art.
+-- (The emulator calls a test's globals secure, unlike the game: the scans
+-- here are given their own check.)
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as find from "/Units/AddonButtons/Find"
+import type Found, Checks from "/Units/AddonButtons/Find"
+import expectNoErrors from "../../../helpers"
+
+local realStub: unknown = rawget(_G, "LibStub")
+local made: Frame[] = {}
+local away = CreateFrame("Frame")
+away:Hide()
+
+-- the game's answer for an addon's global: not secure
+local ADDON: Checks = {
+    secureGlobal = function(_: string): boolean
+        return false
+    end,
+}
+
+local function button(name: string?, parent: Frame?): Button
+    local b = CreateFrame("Button", name, parent or Minimap)
+    b:SetSize(31, 31)
+    b:SetPoint("CENTER", Minimap, "CENTER", -52, 61)
+    made[#made + 1] = b
+    return b
+end
+
+local function keys(list: Found[]): string[]
+    local out: string[] = {}
+    for _, f in ipairs(list) do
+        out[#out + 1] = f.key
+    end
+    table.sort(out)
+    return out
+end
+
+local function byKey(list: Found[], key: string): Found?
+    for _, f in ipairs(list) do
+        if f.key == key then
+            return f
+        end
+    end
+    return nil
+end
+
+type FakeIcon = { objects: { [string]: Frame }, [string]: any }
+
+local function fakeIcon(buttons: { [string]: Frame }, withList: boolean?): FakeIcon
+    local lib: FakeIcon = { objects = buttons }
+    if withList ~= false then
+        lib.GetButtonList = function(_: unknown): string[]
+            local names: string[] = {}
+            for n in pairs(lib.objects) do
+                names[#names + 1] = n
+            end
+            return names
+        end
+        lib.GetMinimapButton = function(_: unknown, n: string): Frame?
+            return lib.objects[n]
+        end
+    end
+    mock.provideLibrary("LibDBIcon-1.0", lib, 51)
+    return lib
+end
+
+@afterEach
+local function cleanup()
+    for _, f in ipairs(made) do
+        f:SetParent(away)
+        f:Hide()
+    end
+    made = {}
+    rawset(_G, "LibStub", realStub)
+    expectNoErrors()
+end
+
+@test("names: the minimap button patterns; a digit at the end or a pin's name is no button")
+local function patterns()
+    expect(find.looksLikeButton("LibDBIcon10_Placeholder")).toBe(true)
+    expect(find.looksLikeButton("LibDBIcon10_Placeholder2")).toBe(true)
+    expect(find.looksLikeButton("PlaceholderMinimapButton")).toBe(true)
+    expect(find.looksLikeButton("Placeholder_Minimap_Icon")).toBe(true)
+    expect(find.looksLikeButton("PlaceholderMinimap")).toBe(true)
+    expect(find.looksLikeButton("PlaceholderMinimapButton3")).toBe(false)
+    expect(find.looksLikeButton("PinMinimapButton")).toBe(false)
+    expect(find.looksLikeButton("PlaceholderFrame")).toBe(false)
+    expect(find.looksLikeButton(nil)).toBe(false)
+end
+
+@test("the name a button found by its frame shows: no prefix, no Minimap suffix, words")
+local function names()
+    expect(find.nameFromFrame("PlaceholderMinimapButton")).toBe("Placeholder")
+    expect(find.nameFromFrame("Placeholder_Minimap_Button")).toBe("Placeholder")
+    expect(find.nameFromFrame("PlaceholderMinimapIcon")).toBe("Placeholder")
+    expect(find.nameFromFrame("PlaceholderMinimapFrame")).toBe("Placeholder")
+    expect(find.nameFromFrame("JuniperMailbagMinimap")).toBe("Juniper Mailbag")
+    expect(find.nameFromFrame("LibDBIcon10_PlaceholderTools")).toBe("Placeholder Tools")
+    expect(find.nameFromFrame("Placeholder-Minimap-Toggle")).toBe("Placeholder Minimap Toggle")
+    -- nothing left: the frame's name
+    expect(find.nameFromFrame("Minimap")).toBe("Minimap")
+end
+
+@test("LibDBIcon's buttons by its list, named by their data object's label, else their registered name")
+local function dbIcon()
+    local a = button("LibDBIcon10_Placeholder")
+    local b = button("LibDBIcon10_OtherPlaceholder")
+    fakeIcon({ Placeholder = a, OtherPlaceholder = b })
+    mock.provideLibrary("LibDataBroker-1.1", {
+        GetDataObjectByName = function(_: unknown, n: string): unknown
+            return n == "Placeholder" and { label = "Placeholder Tools" } or nil
+        end,
+    }, 4)
+    local list = find.scan(ADDON)
+    expect(keys(list)).toEqual({ "LibDBIcon10_OtherPlaceholder", "LibDBIcon10_Placeholder" })
+    local one = assert(byKey(list, "LibDBIcon10_Placeholder"))
+    expect(one.name).toBe("Placeholder Tools")
+    expect(one.source).toBe("LibDBIcon")
+    expect(one.frame).toBe(a)
+    expect(assert(byKey(list, "LibDBIcon10_OtherPlaceholder")).name).toBe("OtherPlaceholder")
+end
+
+@test("an older LibDBIcon: its objects table; a nameless button under the library's name")
+local function olderIcon()
+    local nameless = button(nil)
+    fakeIcon({ Placeholder = nameless }, false)
+    local list = find.scan(ADDON)
+    expect(#list).toBe(1)
+    expect(list[1].key).toBe("LibDBIcon:Placeholder")
+    expect(list[1].name).toBe("Placeholder")
+    expect(list[1].frame).toBe(nameless)
+end
+
+@test("LibMapButton's buttons, when it is there")
+local function mapButton()
+    local b = button("PlaceholderMapButtonFrame")
+    mock.provideLibrary("LibMapButton-1.1", { buttons = { Placeholder = b } }, 3)
+    local list = find.scan(ADDON)
+    local f = assert(byKey(list, "PlaceholderMapButtonFrame"))
+    expect(f.source).toBe("LibMapButton")
+end
+
+@test("Minimap's children: an addon's minimap button found once, the rest left alone")
+local function children()
+    rawset(_G, "LibStub", nil)
+    local own = button("PlaceholderMinimapButton")
+    local icon = button("LibDBIcon10_Placeholder")
+    button("PinPlaceholder7")
+    button("PlaceholderMinimapButton3")
+    button("PlaceholderFrame")
+    button(nil)
+    button("SuuUIPlaceholderMinimapButton")
+    local prot = button("ProtectedPlaceholderMinimapButton")
+    mock.protect(prot, true)
+    local list = find.scan(ADDON)
+    mock.protect(prot, false)
+    expect(keys(list)).toEqual({ "LibDBIcon10_Placeholder", "PlaceholderMinimapButton" })
+    expect(assert(byKey(list, "PlaceholderMinimapButton")).name).toBe("Placeholder")
+    expect(assert(byKey(list, "PlaceholderMinimapButton")).frame).toBe(own)
+    expect(assert(byKey(list, "LibDBIcon10_Placeholder")).frame).toBe(icon)
+    expect(assert(byKey(list, "PlaceholderMinimapButton")).source).toBe("scan")
+end
+
+@test("a name the game's own code wrote is Blizzard's: never gathered (the game's check by default)")
+local function secureNames()
+    rawset(_G, "LibStub", nil)
+    button("PlaceholderMinimapButton")
+    local blizzard: Checks = {
+        secureGlobal = function(name: string): boolean
+            return name == "PlaceholderMinimapButton"
+        end,
+    }
+    expect(find.scan(blizzard)).toEqual({})
+    -- (the emulator leaves a test's globals secure: the game's check finds none)
+    expect(find.scan()).toEqual({})
+    expect(find.scan(find.GAME)).toEqual({})
+end
+
+@test("Blizzard's own frames and the addon compartment are never gathered, nor SuuUI's ring")
+local function blizzard()
+    rawset(_G, "LibStub", nil)
+    for _, f in ipairs(find.scan(ADDON)) do
+        expect(f.key:sub(1, 5)).never.toBe("SuuUI")
+        expect(f.key).never.toBe("AddonCompartmentFrame")
+        expect(f.key).never.toBe("MinimapZoomIn")
+    end
+    local compartment = button("AddonCompartmentFrame")
+    expect(find.isAddonButton(compartment, ADDON)).toBe(false)
+end
+
+@test("holdable: a readable frame, not protected, not SuuUI's")
+local function holdable()
+    local b = button("PlaceholderMinimapButton")
+    expect(find.holdable(b)).toBe(b)
+    expect(find.holdable(nil)).toBeNil()
+    expect(find.holdable({})).toBeNil()
+    local prot = button("ProtectedPlaceholderMinimapButton")
+    mock.protect(prot, true)
+    expect(find.holdable(prot)).toBeNil()
+    mock.protect(prot, false)
+    local parent = CreateFrame("Frame", "SuuUIPlaceholderHolder", UIParent)
+    made[#made + 1] = parent
+    expect(find.holdable(button("PlaceholderChild", parent))).toBeNil()
+end
+
+@test("a copy of a button's art: its icon (LibDBIcon's), else its normal texture, else nothing")
+local function art()
+    local b = button("LibDBIcon10_Placeholder")
+    local icon = b:CreateTexture(nil, "ARTWORK")
+    icon:SetTexture(136243)
+    icon:SetTexCoord(0.05, 0.95, 0.1, 0.9)
+    ;(b :: any).icon = icon
+    local a = assert(find.artOf(b))
+    expect(a.file).toBe(136243)
+    local c = assert(a.coords)
+    expect(math.abs(c[1] - 0.05) < 0.001 and math.abs(c[2] - 0.95) < 0.001).toBe(true)
+    expect(math.abs(c[3] - 0.1) < 0.001 and math.abs(c[4] - 0.9) < 0.001).toBe(true)
+    local plain = button("PlaceholderMinimapButton")
+    plain:SetNormalTexture("Interface\\Icons\\INV_Misc_QuestionMark")
+    expect(assert(find.artOf(plain)).file).never.toBeNil()
+    expect(find.artOf(button("PlaceholderOtherMinimapButton"))).toBeNil()
+end

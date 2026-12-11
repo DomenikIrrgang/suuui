@@ -1,0 +1,104 @@
+-- Units/AddonButtons/SettingsList: the buttons found A to Z, each with its
+-- art (copied), its name, "New" or "Not shown by its addon now" under it,
+-- its frame's name, and Gathered / On the ring / Hidden (a change told at
+-- once); how many of each above; a filter by name only when the list is
+-- long; nothing found says so; dimmed while off.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import Board, LONG, NONE, NEW_NOTE, OFF_NOTE, WIDTH from "/Units/AddonButtons/SettingsList"
+import * as boardPart from "/Units/AddonButtons/SettingsList"
+import type BoardEntry from "/Units/AddonButtons/SettingsList"
+import type Place from "/Units/AddonButtons/Saved"
+import expectNoErrors, newParent from "../../../helpers"
+
+@afterEach
+local function cleanup()
+    mock.advanceFrames(1)
+    expectNoErrors()
+end
+
+local function be(key: string, name: string, place: Place?, isNew: boolean?, off: boolean?): BoardEntry
+    local p: Place = place or "gathered"
+    return { key = key, name = name, place = p, isNew = isNew == true, off = off == true, art = nil }
+end
+
+@test("how many: found, gathered, on the ring, hidden; the line under a name")
+local function words()
+    expect(boardPart.countText({ be("a", "A"), be("b", "B", "ring"), be("c", "C", "hidden"), be("d", "D") })).toBe(
+        "4 found \194\183 2 gathered \194\183 1 on the ring \194\183 1 hidden"
+    )
+    expect(boardPart.noteOf(be("a", "A", nil, true))).toBe(NEW_NOTE)
+    expect(boardPart.noteOf(be("a", "A", nil, true, true))).toBe(OFF_NOTE)
+    expect(boardPart.noteOf(be("a", "A"))).toBeNil()
+end
+
+@test("the rows A to Z with their names, notes, frames' names and places; a change told at once")
+local function rows()
+    local list = { be("LibDBIcon10_Copperpot", "Copperpot", "ring"), be("LibDBIcon10_Ashgrove", "Ashgrove", nil, true), be("OwlMinimapButton", "Owl", "hidden", false, true) }
+    local told: string[] = {}
+    local b = Board.new(newParent(600, 400), {
+        entries = function(): BoardEntry[]
+            return list
+        end,
+        setPlace = function(key: string, place: string)
+            told[#told + 1] = key .. " " .. place
+        end,
+    })
+    expect(b:GetWidth()).toBe(WIDTH)
+    expect(b.field).never.toBeShown()
+    expect(b.count.value).toBe("3 found \194\183 1 gathered \194\183 1 on the ring \194\183 1 hidden")
+    expect(b.rows[1].label.value).toBe("Ashgrove")
+    expect(b.rows[1].note.value).toBe(NEW_NOTE)
+    expect(b.rows[1].mark).toBeShown()
+    expect(b.rows[1].frameName.value).toBe("LibDBIcon10_Ashgrove")
+    expect(b.rows[1].place.value).toBe("gathered")
+    expect(b.rows[2].label.value).toBe("Copperpot")
+    expect(b.rows[2].note).never.toBeShown()
+    expect(b.rows[2].place.value).toBe("ring")
+    expect(b.rows[3].note.value).toBe(OFF_NOTE)
+    expect(b.rows[3].empty).toBeShown()
+    expect(b.rows[3].place.value).toBe("hidden")
+    -- Hidden chosen on Ashgrove
+    mock.click(b.rows[1].place.buttons[3])
+    expect(told).toEqual({ "LibDBIcon10_Ashgrove hidden" })
+end
+
+@test("a long list: a filter by name")
+local function long()
+    local list: BoardEntry[] = {}
+    for i = 1, LONG + 1 do
+        list[#list + 1] = be("k" .. i, "Placeholder " .. string.char(64 + i))
+    end
+    list[#list + 1] = be("x", "Other")
+    local b = Board.new(newParent(600, 600), {
+        entries = function(): BoardEntry[]
+            return list
+        end,
+        setPlace = function() end,
+    })
+    expect(b.field).toBeShown()
+    b.text = "oth"
+    b:Refresh()
+    expect(b.rows[1].label.value).toBe("Other")
+    expect(b.rows[2]).never.toBeShown()
+    b.text = "nothing"
+    b:Refresh()
+    expect(b.none).toBeShown()
+end
+
+@test("nothing found says so; dimmed while off")
+local function empty()
+    local b = Board.new(newParent(600, 300), {
+        entries = function(): BoardEntry[]
+            return {}
+        end,
+        setPlace = function() end,
+    })
+    expect(b.none).toBeShown()
+    expect(b.none.value).toBe(NONE)
+    b:SetDisabled(true)
+    expect(b:GetAlpha() < 1).toBe(true)
+    b:SetDisabled(false)
+    expect(b:GetAlpha()).toBe(1)
+end

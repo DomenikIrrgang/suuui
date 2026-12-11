@@ -1,0 +1,78 @@
+-- Units/AddonButtons/Order.wowlua
+-- The list's order and its search (design "Minimap addon buttons", C): the
+-- new buttons first (not seen in the list yet), then every other one A to
+-- Z, then the ones their addon doesn't show now (dimmed, at the end). Each
+-- part under its head ("New", "All", "Not shown now") when there is more
+-- than one part; a search shows the matches in the same order without the
+-- heads. The search looks at the names only, in any case.
+
+-- A gathered button as the list shows it.
+export type Entry = { key: string, name: string, isNew: boolean, off: boolean }
+
+-- One line of the list: a head, or a button's row.
+export type Item = { head?: string, entry?: Entry }
+
+export const HEAD_NEW = "New"
+export const HEAD_ALL = "All"
+export const HEAD_OFF = "Not shown now"
+
+local function byName(a: Entry, b: Entry): boolean
+    local x, y = a.name:lower(), b.name:lower()
+    if x ~= y then
+        return x < y
+    end
+    return a.key < b.key
+end
+
+-- What was typed, as the search reads it ("" for nothing).
+export function query(text: string?): string
+    return ((text or ""):match("^%s*(.-)%s*$") or ""):lower()
+end
+
+-- Where `q` (as `query` gives it) is in a name: its first and last
+-- character, or nil.
+export function matchSpan(name: string, q: string): (number?, number?)
+    if q == "" then
+        return nil, nil
+    end
+    local first, last = name:lower():find(q, 1, true)
+    return first, last
+end
+
+-- The list's lines for these entries and what was typed.
+export function arrange(entries: Entry[], text: string?): Item[]
+    local q = query(text)
+    local new: Entry[], all: Entry[], off: Entry[] = {}, {}, {}
+    for _, e in ipairs(entries) do
+        if q == "" or matchSpan(e.name, q) then
+            if e.off then
+                off[#off + 1] = e
+            elseif e.isNew then
+                new[#new + 1] = e
+            else
+                all[#all + 1] = e
+            end
+        end
+    end
+    table.sort(new, byName)
+    table.sort(all, byName)
+    table.sort(off, byName)
+    local out: Item[] = {}
+    local heads = q == ""
+    local function part(head: string?, list: Entry[])
+        if #list == 0 then
+            return
+        end
+        if heads and head then
+            out[#out + 1] = { head = head }
+        end
+        for _, e in ipairs(list) do
+            out[#out + 1] = { entry = e }
+        end
+    end
+    part(HEAD_NEW, new)
+    -- "All" only under a "New" part
+    part(#new > 0 and HEAD_ALL or nil, all)
+    part(HEAD_OFF, off)
+    return out
+end

@@ -1,0 +1,150 @@
+-- Units/AddonButtons/RingButton.wowlua
+-- The button on the minimap's ring (design "Minimap addon buttons"): one
+-- of SuuUI's round ring buttons, 24 px (surface, a gilt-line edge, gilt on
+-- hover), its glyph four small round buttons in ink; open: the edge gilt on
+-- surface-raised with a faint gilt ring round it. A newly found button not
+-- seen yet: a small ink diamond on its upper right, ringed in surface.
+--
+-- On the ring's upper right (mail is upper left, the SuuUI button lower
+-- left, zoom lower right), placed on Minimap's edge by angle, so it sits
+-- there with SuuUI's minimap or the game's own: 32 degrees up from the
+-- right, 6 px out from the map's edge (where the mail button sits on the
+-- other side at the design's 176 px). Not on Minimap itself: the game
+-- draws a child of Minimap under SuuUI's ring whatever its strata (seen in
+-- game 2026-12-11: MEDIUM on Minimap stayed under the LOW ring; the same
+-- button on UIParent came over it). The button sits on SuuUI's root, over
+-- the ring's art, pinned to a 1 px anchor on Minimap at that angle: the
+-- anchor follows the map's size, scale and showing.
+
+import SuuUI from "/Core/API"
+import type TooltipData from "/Core/API"
+
+local UI = SuuUI.UI
+
+export const SIZE = 24
+export const GLYPH = 14
+export const ANGLE = 32
+export const OUT = 6
+export const NAME = "SuuUIAddonButtonsRing"
+
+-- Where the button's centre is from the map's: `radius` its half width.
+export function offset(radius: number): (number, number)
+    local a = math.rad(ANGLE)
+    local r = radius + OUT
+    return r * math.cos(a), r * math.sin(a)
+end
+
+local function circle(parent: Frame, token: string, color: string, layer: DrawLayer): Texture
+    local t = parent:CreateTexture(nil, layer)
+    UI.Skin(t, token)
+    UI.Paint(t, color)
+    t:SetAllPoints()
+    return t
+end
+
+export class RingButton extends Button
+    readonly fill: Texture
+    readonly edge: Texture
+    readonly halo: Texture
+    readonly icon: Texture
+    -- the new mark: an ink diamond on a surface one
+    readonly mark: Frame
+    tip: (() -> TooltipData)? = nil
+    open: boolean = false
+    -- where it sits: a 1 px frame on the map (PlaceOn); shown while the map is
+    anchor: Frame? = nil
+    hovered: boolean = false
+
+    constructor(parent: Frame, name: string?)
+        super(name, parent)
+        self:SetSize(SIZE, SIZE)
+        -- a faint gilt ring round it while open
+        self.halo = self:CreateTexture(nil, "BACKGROUND", nil, -1)
+        UI.Skin(self.halo, "circle-edge")
+        UI.Paint(self.halo, "gilt-faint")
+        self.halo:SetPoint("TOPLEFT", -1, 1)
+        self.halo:SetPoint("BOTTOMRIGHT", 1, -1)
+        self.halo:Hide()
+        self.fill = circle(self, "circle-fill", "surface", "BACKGROUND")
+        self.edge = circle(self, "circle-edge", "gilt-line", "BORDER")
+        self.icon = self:CreateTexture(nil, "ARTWORK")
+        self.icon:SetSize(GLYPH, GLYPH)
+        self.icon:SetPoint("CENTER")
+        UI.Glyph(self.icon, "addons")
+        UI.Paint(self.icon, "ink")
+        local mark = CreateFrame("Frame", nil, self)
+        mark:SetSize(8, 8)
+        mark:SetPoint("CENTER", self, "TOPRIGHT", -3, -3)
+        mark:SetFrameLevel(self:GetFrameLevel() + 2)
+        UI.Diamond(mark, 8, "surface", "OVERLAY", 6):SetPoint("CENTER")
+        UI.Diamond(mark, 6, "ink", "OVERLAY", 7):SetPoint("CENTER")
+        mark:Hide()
+        self.mark = mark
+        self:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        self:Lift()
+        self:HookScript("OnShow", function()
+            self:Lift()
+        end)
+        self:SetScript("OnEnter", function()
+            self.hovered = true
+            self:Look()
+            local tip = self.tip
+            if tip then
+                UI.ShowTooltip(self, tip())
+            end
+        end)
+        self:SetScript("OnLeave", function()
+            self.hovered = false
+            self:Look()
+            UI.HideTooltip()
+        end)
+    end
+
+    function Look()
+        UI.Paint(self.edge, (self.open or self.hovered) and "gilt" or "gilt-line")
+        UI.Paint(self.fill, self.open and "surface-raised" or "surface")
+        self.halo:SetShown(self.open)
+    end
+
+    function SetOpen(open: boolean)
+        self.open = open
+        self:Look()
+    end
+
+    function SetNew(on: boolean)
+        self.mark:SetShown(on)
+    end
+
+    -- Over the ring's art: MEDIUM, level 8 (the ring is LOW). Set again on
+    -- every placing and showing, and held where the client can.
+    function Lift()
+        local fixed = (self :: any).SetFixedFrameStrata
+        if fixed then
+            fixed(self, false)
+        end
+        self:SetFrameStrata("MEDIUM")
+        self:SetFrameLevel(8)
+        if fixed then
+            fixed(self, true)
+        end
+    end
+
+    -- On `map`'s edge by angle (again when the map's size changes): the
+    -- anchor, a child of the map, placed in the map's units; the button on it.
+    function PlaceOn(map: Frame)
+        self:Lift()
+        local anchor = self.anchor
+        if not anchor then
+            anchor = CreateFrame("Frame", nil, map)
+            anchor:SetSize(1, 1)
+            self.anchor = anchor
+        elseif anchor:GetParent() ~= map then
+            anchor:SetParent(map)
+        end
+        local x, y = offset((map:GetWidth() or 0) / 2)
+        anchor:ClearAllPoints()
+        anchor:SetPoint("CENTER", map, "CENTER", x, y)
+        self:ClearAllPoints()
+        self:SetPoint("CENTER", anchor, "CENTER")
+    end
+end

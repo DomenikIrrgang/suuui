@@ -1,0 +1,557 @@
+-- Units/AddonButtons.wowlua
+-- Addon buttons (asked 2026-12-06; design "Minimap addon buttons", option
+-- C · List): one round button on the minimap's ring gathers every addon's
+-- minimap button into a list with names and a search. Left click opens the
+-- list, right click Settings › Minimap › Addon buttons, where each button
+-- found is Gathered (in the list), On the ring (where its addon puts it) or
+-- Hidden. With SuuUI's minimap or the game's own. Blizzard's own buttons
+-- and the game's addon compartment are never touched.
+--
+-- The entry file: the module, what it found and holds, its lifecycle; the
+-- parts in Units/AddonButtons/:
+--   Find          the buttons: LibDBIcon's, LibMapButton's, Minimap's children
+--   Hold          a button held (its addon can't move it) and given back exactly
+--   Saved         where each goes (the setting) and the ones seen (the account)
+--   Order         the list's order (new, A to Z, not shown) and its search
+--   RingButton    the button on the ring, its new mark and tooltip
+--   List          the list beside it
+--   SettingsList  the buttons found in the settings, each with where it goes
+--   Settings      the settings section and its preview
+--
+-- Found at login, a frame later, a second later, when an addon loads, when
+-- LibDBIcon makes an icon, and whenever the list opens. A change of where
+-- a button goes applies at once, as does turning the module off: every
+-- button goes back as it was (Hold). The buttons held are never protected
+-- (Find): holding and giving back work in combat too.
+
+import SuuUI, Module from "/Core/API"
+import type TooltipData, TooltipLine from "/Core/API"
+import * as find from "./AddonButtons/Find"
+import type Found, Checks from "./AddonButtons/Find"
+import Held from "./AddonButtons/Hold"
+import * as saved from "./AddonButtons/Saved"
+import type Place, Placement, Seen from "./AddonButtons/Saved"
+import type Entry from "./AddonButtons/Order"
+import RingButton, NAME as RING_NAME from "./AddonButtons/RingButton"
+import AddonList from "./AddonButtons/List"
+import type Art from "./AddonButtons/List"
+import type Board, BoardEntry from "./AddonButtons/SettingsList"
+import * as settingsPart from "./AddonButtons/Settings"
+import * as tbl from "wowlua:table"
+
+-- the list's global name (UISpecialFrames: Esc closes it)
+export const LIST_NAME = "SuuUIAddonButtons"
+
+local DEFAULTS = {
+    -- where each button goes, by its frame's name: "ring" or "hidden"
+    -- (not in it: gathered)
+    placement = {} :: Placement,
+}
+
+local M: AddonButtonsModule
+
+-- the buttons whose OnEnter and OnLeave are hooked (once: a hook stays)
+local hooked: { [Frame]: boolean } = tbl.weakKeys()
+-- the LibDBIcon its icon callback is registered with
+local callbackLib: unknown = nil
+local CALLBACK_OWNER = {}
+
+export class AddonButtonsModule extends Module<typeof(DEFAULTS)>
+    found: { [string]: Found } = {}
+    held: { [string]: Held } = {}
+    ring: RingButton? = nil
+    list: AddonList? = nil
+    -- where hidden buttons are held
+    hidden: Frame? = nil
+    -- the settings' list of buttons, once built
+    board: Board? = nil
+    -- the buttons new when the list opened: marked new until it closes
+    newAtOpen: { [string]: boolean } = {}
+    scanQueued: boolean = false
+    drawQueued: boolean = false
+    -- what finding asks the game (a test gives its own)
+    checks: Checks = find.GAME
+
+    constructor()
+        super({
+            id = "addonbuttons",
+            name = "Addon buttons",
+            description = "Every addon's minimap button gathered into one list, opened from one button on the minimap's ring.",
+            api = "0.51",
+            -- (no secure frame: on at once after a reload in combat)
+            combatSafe = true,
+            defaults = DEFAULTS,
+        })
+    end
+
+    ----------------------------------------------------------------------------
+    -- State
+    ----------------------------------------------------------------------------
+
+    function SeenSet(): Seen
+        return saved.seenIn(SuuUI.AccountData("addonbuttons"))
+    end
+
+    function PlaceOf(key: string): Place
+        return saved.placeOf(self:Peek("placement") :: Placement, key)
+    end
+
+    function SetPlace(key: string, place: Place)
+        self:Set("placement", saved.withPlace(self:Peek("placement") :: Placement, key, place))
+    end
+
+    function IsNew(key: string): boolean
+        return self.newAtOpen[key] == true or not self:SeenSet()[key]
+    end
+
+    -- The keys found, A to Z by key.
+    function Keys(): string[]
+        local keys = tbl.keys(self.found) :: string[]
+        table.sort(keys)
+        return keys
+    end
+
+    -- The gathered buttons (in the list).
+    function Gathered(): Found[]
+        local out: Found[] = {}
+        for _, key in ipairs(self:Keys()) do
+            if self:PlaceOf(key) == "gathered" then
+                out[#out + 1] = self.found[key] :: Found
+            end
+        end
+        return out
+    end
+
+    -- The gathered buttons as the list shows them.
+    function ListEntries(): Entry[]
+        local out: Entry[] = {}
+        for _, f in ipairs(self:Gathered()) do
+            out[#out + 1] = { key = f.key, name = f.name, isNew = self:IsNew(f.key), off = not f.frame:IsShown() }
+        end
+        return out
+    end
+
+    -- Every button found as the settings show it.
+    function BoardEntries(): BoardEntry[]
+        local out: BoardEntry[] = {}
+        local seen = self:SeenSet()
+        for _, key in ipairs(self:Keys()) do
+            local f = self.found[key] :: Found
+            out[#out + 1] = {
+                key = key,
+                name = f.name,
+                place = self:PlaceOf(key),
+                isNew = not seen[key],
+                off = not f.frame:IsShown(),
+                art = find.artOf(f.frame),
+            }
+        end
+        return out
+    end
+
+    function ArtOf(key: string): Art?
+        local f = self.found[key]
+        return f and find.artOf(f.frame) or nil
+    end
+
+    function ButtonOf(key: string): Frame?
+        local f = self.found[key]
+        return f and f.frame or nil
+    end
+
+    -- The settings' list, to draw again on changes.
+    function Attach(board: Board)
+        self.board = board
+    end
+
+    ----------------------------------------------------------------------------
+    -- Finding
+    ----------------------------------------------------------------------------
+
+    -- Looks for buttons now; new ones go where their setting says.
+    function Scan()
+        if not self:IsEnabled() then
+            return
+        end
+        for _, f in ipairs(find.scan(self.checks)) do
+            local had = self.found[f.key]
+            if had and had.frame ~= f.frame then
+                -- (another frame under the same name: the old one given back)
+                self:Release(f.key)
+            end
+            self.found[f.key] = f
+        end
+        self:Apply()
+    end
+
+    -- A scan after `delay` seconds (one for any number asked meanwhile).
+    function QueueScan(delay: number)
+        if self.scanQueued or not self:IsEnabled() then
+            return
+        end
+        self.scanQueued = true
+        self:After(delay, function()
+            self.scanQueued = false
+            self:Scan()
+        end)
+    end
+
+    -- LibDBIcon's icons made later (LibDBIcon_IconCreated), registered once
+    -- with each LibDBIcon there is.
+    function WatchIcons()
+        local lib = find.dbIcon()
+        local register = tbl.field(lib, "RegisterCallback")
+        if lib == nil or lib == callbackLib or type(register) ~= "function" then
+            return
+        end
+        local ok = pcall(
+            register :: (owner: table, event: string, fn: (...unknown) -> ()) -> (),
+            CALLBACK_OWNER,
+            "LibDBIcon_IconCreated",
+            function()
+                if M:IsEnabled() then
+                    M:QueueScan(0)
+                end
+            end
+        )
+        if ok then
+            callbackLib = lib
+        end
+    end
+
+    ----------------------------------------------------------------------------
+    -- Holding
+    ----------------------------------------------------------------------------
+
+    -- The button `key` held (taken now if it isn't).
+    function Hold(key: string): Held?
+        local h = self.held[key]
+        if h and not h.released then
+            return h
+        end
+        local f = self.found[key]
+        if not f or not find.holdable(f.frame) then
+            return nil
+        end
+        local made = Held.new(f.frame, function()
+            self:QueueDraw()
+        end)
+        self.held[key] = made
+        self:HookButton(key, f.frame)
+        return made
+    end
+
+    -- The button `key` held in `host`.
+    function HoldIn(key: string, host: Frame)
+        local h = self:Hold(key)
+        if h then
+            h:Place(host)
+        end
+    end
+
+    -- The button `key` given back.
+    function Release(key: string)
+        local h = self.held[key]
+        if h then
+            self.held[key] = nil
+            h:Release()
+        end
+    end
+
+    function ReleaseAll()
+        for _, key in ipairs(tbl.keys(self.held) :: string[]) do
+            self:Release(key)
+        end
+    end
+
+    -- Hovering a held button in the list lights its row and puts its
+    -- tooltip beside the list (hooked once; nothing unless held there).
+    function HookButton(key: string, b: Frame)
+        if hooked[b] then
+            return
+        end
+        hooked[b] = true
+        b:HookScript("OnEnter", function()
+            local list, h = M.list, M.held[key]
+            if list and h and not h.released and M:PlaceOf(key) == "gathered" then
+                list:ButtonEntered(key, b)
+            end
+        end)
+        b:HookScript("OnLeave", function()
+            local list = M.list
+            if list then
+                list:ButtonLeft(key)
+            end
+        end)
+    end
+
+    ----------------------------------------------------------------------------
+    -- Where each goes
+    ----------------------------------------------------------------------------
+
+    -- Every button where its setting says, the list and the ring button
+    -- drawn again.
+    function Apply()
+        local hidden = self.hidden
+        for _, key in ipairs(self:Keys()) do
+            local place = self:PlaceOf(key)
+            if place == "ring" then
+                self:Release(key)
+            elseif place == "hidden" then
+                if hidden then
+                    self:HoldIn(key, hidden)
+                end
+            else
+                -- (placed by the list: a row's slot, or its hidden frame)
+                self:Hold(key)
+            end
+        end
+        self:Draw()
+    end
+
+    -- The list, the ring button and the settings' list drawn again.
+    function Draw()
+        local list = self.list
+        if list then
+            list:SetEntries(self:ListEntries())
+        end
+        self:UpdateRing()
+        local board = self.board
+        if board and board:IsVisible() then
+            board:Refresh()
+        end
+    end
+
+    -- A draw on the next frame (a button shown or hidden by its addon).
+    function QueueDraw()
+        if self.drawQueued or not self:IsEnabled() then
+            return
+        end
+        self.drawQueued = true
+        self:After(0, function()
+            self.drawQueued = false
+            self:Draw()
+        end)
+    end
+
+    -- The gathered buttons not seen in the list yet.
+    function Unseen(): Found[]
+        local out: Found[] = {}
+        local seen = self:SeenSet()
+        for _, f in ipairs(self:Gathered()) do
+            if not seen[f.key] then
+                out[#out + 1] = f
+            end
+        end
+        return out
+    end
+
+    -- The ring button: shown while something is gathered, its new mark.
+    function UpdateRing()
+        local ring = self.ring
+        if not ring then
+            return
+        end
+        local anchor = ring.anchor
+        local mapShown = anchor == nil or anchor:IsVisible()
+        ring:SetShown(self:IsEnabled() and mapShown and #self:Gathered() > 0)
+        ring:SetNew(#self:Unseen() > 0)
+    end
+
+    function RingTip(): TooltipData
+        local names: string[] = {}
+        for _, f in ipairs(self:Unseen()) do
+            names[#names + 1] = f.name
+        end
+        table.sort(names)
+        local lines: TooltipLine[] = { { "Click", "Show the list" }, { "Right-click", "Settings" } }
+        return {
+            title = "Addon buttons",
+            subtitle = ("%d gathered"):format(#self:Gathered()),
+            lines = lines,
+            meta = #names > 0 and ("New: " .. table.concat(names, ", ")) or nil,
+        }
+    end
+
+    -- New buttons in sight in the open list: seen.
+    function Viewed(keys: string[])
+        if saved.markSeen(self:SeenSet(), keys) then
+            self:UpdateRing()
+            local board = self.board
+            if board and board:IsVisible() then
+                board:Refresh()
+            end
+        end
+    end
+
+    ----------------------------------------------------------------------------
+    -- The list
+    ----------------------------------------------------------------------------
+
+    function Open()
+        local list, ring = self.list, self.ring
+        if not list or not ring then
+            return
+        end
+        self:Scan()
+        local now: { [string]: boolean } = {}
+        for _, f in ipairs(self:Unseen()) do
+            now[f.key] = true
+        end
+        self.newAtOpen = now
+        self:Draw()
+        list:AnchorTo(ring)
+        list.panel:Show()
+    end
+
+    function Close()
+        local list = self.list
+        if list then
+            list.panel:Hide()
+        end
+    end
+
+    function Toggle()
+        local list = self.list
+        if list and list:IsShown() then
+            self:Close()
+        else
+            self:Open()
+        end
+    end
+
+    function OpenSettings()
+        self:Close()
+        SuuUI.OpenSettings(settingsPart.ID)
+    end
+
+    -- The ring button, the list and the hidden holder, made once.
+    function Build()
+        if not self.hidden then
+            local hidden = CreateFrame("Frame")
+            hidden:Hide()
+            self.hidden = hidden
+        end
+        local ring = self.ring
+        if not ring then
+            ring = RingButton.new(SuuUI.Root, RING_NAME)
+            ring:SetScript("OnClick", function(_, mouse: string)
+                if mouse == "RightButton" then
+                    M:OpenSettings()
+                else
+                    M:Toggle()
+                end
+            end)
+            ring.tip = function(): TooltipData
+                return M:RingTip()
+            end
+            ring:Hide()
+            self.ring = ring
+        end
+        if not self.list then
+            local list = AddonList.new(SuuUI.Root, {
+                name = LIST_NAME,
+                place = function(key: string, host: Frame)
+                    M:HoldIn(key, host)
+                end,
+                button = function(key: string): Frame?
+                    return M:ButtonOf(key)
+                end,
+                onViewed = function(keys: string[])
+                    M:Viewed(keys)
+                end,
+                onSettings = function()
+                    M:OpenSettings()
+                end,
+            })
+            list.panel:SetFrameStrata("HIGH")
+            list.inside = { ring }
+            list.panel:HookScript("OnShow", function()
+                local r = M.ring
+                if r then
+                    r:SetOpen(true)
+                end
+            end)
+            list.panel:HookScript("OnHide", function()
+                local r = M.ring
+                if r then
+                    r:SetOpen(false)
+                end
+                M.newAtOpen = {}
+                if M:IsEnabled() then
+                    M:Draw()
+                end
+            end)
+            tinsert(UISpecialFrames, LIST_NAME)
+            self.list = list
+        end
+    end
+
+    override function OnEnable()
+        if not Minimap then
+            return
+        end
+        self:Build()
+        local ring = assert(self.ring)
+        ring:PlaceOn(Minimap)
+        self:HookScript(Minimap, "OnSizeChanged", function()
+            local r = self.ring
+            if r then
+                r:PlaceOn(Minimap)
+            end
+        end)
+        -- shown with the map (the button isn't Minimap's child: RingButton)
+        local anchor = assert(ring.anchor)
+        self:HookScript(anchor, "OnShow", function()
+            self:UpdateRing()
+        end)
+        self:HookScript(anchor, "OnHide", function()
+            self:UpdateRing()
+        end)
+        self:WatchIcons()
+        self:OnGameEvent("GLOBAL_MOUSE_DOWN", function()
+            local list = self.list
+            if list then
+                list:CloseOnOutside()
+            end
+        end)
+        self:OnGameEvent("ADDON_LOADED", function()
+            self:WatchIcons()
+            self:QueueScan(0.5)
+        end)
+        self:OnGameEvent("PLAYER_ENTERING_WORLD", function()
+            self:QueueScan(0)
+        end)
+        self:Watch("placement", function()
+            self:Apply()
+        end)
+        self:Scan()
+        self:After(0, function()
+            self:Scan()
+        end)
+        self:After(1, function()
+            self:Scan()
+        end)
+    end
+
+    override function OnDisable()
+        self:Close()
+        local ring = self.ring
+        if ring then
+            ring:Hide()
+        end
+        self:ReleaseAll()
+        self.found = {}
+        self.newAtOpen = {}
+        self.scanQueued, self.drawQueued = false, false
+        local board = self.board
+        if board and board:IsVisible() then
+            board:Refresh()
+        end
+    end
+end
+
+M = SuuUI.AddModule(AddonButtonsModule.new())
+
+-- (always there: the switch that turned it off turns it on again in place)
+SuuUI.RegisterSettings(settingsPart.section(M))

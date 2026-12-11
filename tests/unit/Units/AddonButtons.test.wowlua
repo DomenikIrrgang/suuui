@@ -1,0 +1,468 @@
+-- Units/AddonButtons: the module. Buttons found (LibDBIcon's list, its
+-- callback for icons made later, Minimap's children) are gathered into the
+-- list, in rows in order (new, A to Z, not shown last); the ring button
+-- shows while something is gathered, its new mark until the list was open
+-- with the button in sight; its tooltip names the new ones. Left click
+-- toggles the list, right click opens the settings; Esc and a click
+-- elsewhere close it, a click on a button in it or with a menu open
+-- doesn't. Where each goes applies at once; turning the module off gives
+-- every button back exactly, and on again gathers them again.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import SuuUI from "/Core/API"
+import internal M from "/Units/AddonButtons"
+import LIST_NAME from "/Units/AddonButtons"
+import * as find from "/Units/AddonButtons/Find"
+import type Checks from "/Units/AddonButtons/Find"
+import type AddonList from "/Units/AddonButtons/List"
+import type RingButton from "/Units/AddonButtons/RingButton"
+import * as settings from "/Core/Settings"
+import * as modules from "/Core/Modules"
+import * as window from "/SettingsUI/Window"
+import expectNoErrors, cycle, holdings, NOTHING from "../../helpers"
+
+local realStub: unknown = rawget(_G, "LibStub")
+local made: Frame[] = {}
+local away = CreateFrame("Frame")
+away:Hide()
+
+local ADDON: Checks = {
+    secureGlobal = function(_: string): boolean
+        return false
+    end,
+}
+
+type FakeIcon = { objects: { [string]: Frame }, fire?: (b: Frame, n: string) -> (), [string]: any }
+
+local function fakeIcon(buttons: { [string]: Frame }): FakeIcon
+    local lib: FakeIcon = { objects = buttons }
+    lib.GetButtonList = function(_: unknown): string[]
+        local names: string[] = {}
+        for n in pairs(lib.objects) do
+            names[#names + 1] = n
+        end
+        return names
+    end
+    lib.GetMinimapButton = function(_: unknown, n: string): Frame?
+        return lib.objects[n]
+    end
+    lib.RegisterCallback = function(_: unknown, event: string, fn: (...unknown) -> ())
+        if event == "LibDBIcon_IconCreated" then
+            lib.fire = function(b: Frame, n: string)
+                fn(event, b, n)
+            end
+        end
+    end
+    mock.provideLibrary("LibDBIcon-1.0", lib, 51)
+    return lib
+end
+
+local function button(name: string?): Button
+    local b = CreateFrame("Button", name, Minimap)
+    b:SetSize(31, 31)
+    b:SetPoint("CENTER", Minimap, "CENTER", -52, 61)
+    b:SetFrameStrata("MEDIUM")
+    b:SetFrameLevel(8)
+    b:RegisterForClicks("AnyUp")
+    b:SetScript("OnClick", function() end)
+    b:SetScript("OnDragStart", function() end)
+    made[#made + 1] = b
+    return b
+end
+
+local function list(): AddonList
+    return assert(M.list)
+end
+
+local function ring(): RingButton
+    return assert(M.ring)
+end
+
+-- The names in the list's rows, top to bottom ("# Head" for a head).
+local function rows(): string[]
+    local out: string[] = {}
+    for _, it in ipairs(list().items) do
+        local e = it.entry
+        out[#out + 1] = it.head and ("# " .. it.head) or (e and e.name or "?")
+    end
+    return out
+end
+
+-- Three LibDBIcon buttons, found.
+local function three(): (Button, Button, Button)
+    local a = button("LibDBIcon10_Ashgrove")
+    local b = button("LibDBIcon10_Brightforge")
+    local c = button("LibDBIcon10_Copperpot")
+    fakeIcon({ Ashgrove = a, Brightforge = b, Copperpot = c })
+    M:Scan()
+    return a, b, c
+end
+
+local function seeAll()
+    SuuUI.AccountData("addonbuttons").seen = { LibDBIcon10_Ashgrove = true, LibDBIcon10_Brightforge = true, LibDBIcon10_Copperpot = true }
+end
+
+@afterEach
+local function cleanup()
+    if InCombatLockdown() then
+        mock.player:leaveCombat()
+    end
+    settings.set("addonbuttons", "enabled", true)
+    M:Close()
+    window.close()
+    M:ResetAll({ "placement" })
+    M:ReleaseAll()
+    M.found = {}
+    M.checks = find.GAME
+    SuuUI.AccountData("addonbuttons").seen = nil
+    for _, f in ipairs(made) do
+        f:SetParent(away)
+        f:Hide()
+    end
+    made = {}
+    rawset(_G, "LibStub", realStub)
+    M:Draw()
+    mock.advanceFrames(2)
+    expectNoErrors()
+end
+
+@test("nothing found: no ring button")
+local function nothing()
+    rawset(_G, "LibStub", nil)
+    M:Scan()
+    expect(ring()).never.toBeShown()
+end
+
+@test("LibDBIcon's buttons gathered into the list's rows A to Z; the ring button on the ring's upper right")
+local function gathered()
+    local a, b, c = three()
+    seeAll()
+    M:Draw()
+    expect(ring()).toBeShown()
+    -- on SuuUI's root (a child of Minimap is drawn under the ring in game),
+    -- pinned to its anchor on Minimap, upper right
+    expect(ring():GetParent()).toBe(SuuUI.Root)
+    local anchor = assert(ring().anchor)
+    local _, rel = ring():GetPoint(1)
+    expect(rel).toBe(anchor)
+    expect(anchor:GetParent()).toBe(Minimap)
+    local _, _, _, x, y = anchor:GetPoint(1)
+    expect(x > 0 and y > 0).toBe(true)
+    expect(rows()).toEqual({ "Ashgrove", "Brightforge", "Copperpot" })
+    -- each in its row's slot, hidden with the list
+    for i, btn in ipairs({ a, b, c }) do
+        expect(btn:GetParent()).toBe(list().rows[i].slot)
+        expect(btn:IsVisible()).toBe(false)
+    end
+    mock.click(ring())
+    expect(list().panel).toBeShown()
+    expect(a:IsVisible()).toBe(true)
+    expect(list().count.value).toBe("3 gathered")
+    -- its addon can't pull it back onto the ring
+    a:SetParent(Minimap)
+    a:SetPoint("CENTER", Minimap, "CENTER", 0, 0)
+    expect(a:GetParent()).toBe(list().rows[1].slot)
+end
+
+@test("LibDBIcon's icon made later is found through its callback")
+local function later()
+    local lib = fakeIcon({})
+    M:WatchIcons()
+    M:Scan()
+    expect(ring()).never.toBeShown()
+    local b = button("LibDBIcon10_Later")
+    lib.objects.Later = b
+    assert(lib.fire)(b, "Later")
+    mock.advanceTime(1)
+    expect(M.found.LibDBIcon10_Later).never.toBeNil()
+    expect(ring()).toBeShown()
+    expect(b:GetParent()).never.toBe(Minimap)
+end
+
+@test("Minimap's children named like a minimap button are found too; Blizzard's and pins are not")
+local function children()
+    rawset(_G, "LibStub", nil)
+    M.checks = ADDON
+    local own = button("PlaceholderMinimapButton")
+    local pin = button("PinPlaceholder3")
+    M:Scan()
+    expect(M.found.PlaceholderMinimapButton).never.toBeNil()
+    expect(M.found.PinPlaceholder3).toBeNil()
+    expect(own:GetParent()).never.toBe(Minimap)
+    expect(pin:GetParent()).toBe(Minimap)
+    expect(M.found.AddonCompartmentFrame).toBeNil()
+    for key in pairs(M.found) do
+        expect(key:sub(1, 5)).never.toBe("SuuUI")
+    end
+end
+
+@test("new first, A to Z, not shown last and dimmed; a new one's row marked")
+local function ordered()
+    local a, _, c = three()
+    SuuUI.AccountData("addonbuttons").seen = { LibDBIcon10_Ashgrove = true, LibDBIcon10_Copperpot = true }
+    a:Hide()
+    M:Draw()
+    expect(rows()).toEqual({ "# New", "Brightforge", "# All", "Copperpot", "# Not shown now", "Ashgrove" })
+    local newRow = list().rows[1]
+    expect(newRow.mark).toBeShown()
+    expect(newRow.badge).toBeShown()
+    local offRow = list().rows[3]
+    expect(offRow.empty).toBeShown()
+    expect(offRow.note).toBeShown()
+    expect(offRow:IsMouseEnabled()).toBe(false)
+    -- (not shown by its addon: waits hidden, not in the row)
+    expect(a:GetParent()).toBe(list().park)
+    -- its addon shows it again: back in a row
+    a:Show()
+    mock.advanceFrames(2)
+    expect(rows()).toEqual({ "# New", "Brightforge", "# All", "Ashgrove", "Copperpot" })
+    expect(a:GetParent()).toBe(list().rows[2].slot)
+    expect(c:GetParent()).toBe(list().rows[3].slot)
+end
+
+@test("the new mark: on the ring until the list was open with it in sight; the tooltip names the new ones")
+local function newMark()
+    three()
+    expect(ring().mark).toBeShown()
+    local tip = M:RingTip()
+    expect(tip.title).toBe("Addon buttons")
+    expect(tip.subtitle).toBe("3 gathered")
+    expect(tip.meta).toBe("New: Ashgrove, Brightforge, Copperpot")
+    expect(tip.lines).toEqual({ { "Click", "Show the list" }, { "Right-click", "Settings" } })
+    M:Toggle()
+    -- seen now: the ring's mark gone, the rows still say New while it is open
+    expect(ring().mark).never.toBeShown()
+    expect(M:RingTip().meta).toBeNil()
+    expect(rows()[1]).toBe("# New")
+    expect(SuuUI.AccountData("addonbuttons").seen).toEqual({
+        LibDBIcon10_Ashgrove = true,
+        LibDBIcon10_Brightforge = true,
+        LibDBIcon10_Copperpot = true,
+    })
+    M:Toggle()
+    expect(rows()).toEqual({ "Ashgrove", "Brightforge", "Copperpot" })
+end
+
+@test("only the rows in sight are seen: one scrolled away stays new")
+local function inSight()
+    local buttons: { [string]: Frame } = {}
+    for i = 1, 12 do
+        buttons["Placeholder" .. string.char(64 + i)] = button("LibDBIcon10_Placeholder" .. string.char(64 + i))
+    end
+    fakeIcon(buttons)
+    M:Scan()
+    M:Toggle()
+    -- the head and eight rows in sight of nine lines
+    local seen = SuuUI.AccountData("addonbuttons").seen :: { [string]: boolean }
+    expect(seen.LibDBIcon10_PlaceholderA).toBe(true)
+    expect(seen.LibDBIcon10_PlaceholderL).toBeNil()
+    expect(ring().mark).toBeShown()
+    -- scrolled down: seen too
+    list().scroll:SetVerticalScroll(list().scroll.child:GetHeight() - list().scroll:GetHeight())
+    expect(seen.LibDBIcon10_PlaceholderL).toBe(true)
+    expect(ring().mark).never.toBeShown()
+end
+
+@test("the search: matches by name, marked; nothing found says so; cleared when the list closes")
+local function search()
+    three()
+    seeAll()
+    M:Toggle()
+    list():Search("cop")
+    expect(rows()).toEqual({ "Copperpot" })
+    local r = list().rows[1]
+    expect(r.ground).toBeShown()
+    expect(r.under).toBeShown()
+    list():Search("nothing like it")
+    expect(rows()).toEqual({})
+    expect(list().none).toBeShown()
+    expect(list().noneText.value).toBe("No addon button named \226\128\156nothing like it\226\128\157")
+    M:Toggle()
+    expect(list().text).toBe("")
+    expect(#rows()).toBe(3)
+end
+
+@test("Esc closes the list; so does a click elsewhere, not one on the list, the ring button or with a menu open")
+local function closing()
+    three()
+    local found = false
+    for _, n in ipairs(UISpecialFrames) do
+        found = found or n == LIST_NAME
+    end
+    expect(found).toBe(true)
+    M:Open()
+    expect(ring().open).toBe(true)
+    mock.pressKey("ESCAPE")
+    expect(list().panel).never.toBeShown()
+    expect(ring().open).toBe(false)
+    M:Open()
+    mock.hover(list().panel)
+    mock.fireEvent("GLOBAL_MOUSE_DOWN", "LeftButton")
+    expect(list().panel).toBeShown()
+    mock.hover(ring())
+    mock.fireEvent("GLOBAL_MOUSE_DOWN", "LeftButton")
+    expect(list().panel).toBeShown()
+    -- a menu open (a button's own right-click menu): a click is the menu's
+    local menu = CreateFrame("Frame", "L_DropDownList1", UIParent)
+    made[#made + 1] = menu
+    menu:Show()
+    mock.hover(nil)
+    mock.fireEvent("GLOBAL_MOUSE_DOWN", "LeftButton")
+    expect(list().panel).toBeShown()
+    menu:Hide()
+    mock.fireEvent("GLOBAL_MOUSE_DOWN", "LeftButton")
+    expect(list().panel).never.toBeShown()
+end
+
+@test("in combat: the list opens, Esc closes it, the buttons stay held")
+local function inCombat()
+    local a = three()
+    mock.player:enterCombat()
+    mock.click(ring())
+    expect(list().panel).toBeShown()
+    expect(a:IsVisible()).toBe(true)
+    mock.pressKey("ESCAPE")
+    expect(list().panel).never.toBeShown()
+    expect(#mock.refusals()).toBe(0)
+end
+
+@test("a row is its button: a click on it clicks the button; hovering it shows the button's tooltip beside the list")
+local function rowIsButton()
+    -- (its scripts set before it is found, as its addon does: a script set
+    -- later drops the hooks on it)
+    local a = button("LibDBIcon10_Ashgrove")
+    local clicks: string[] = {}
+    a:SetScript("OnClick", function(_, mouse: string)
+        clicks[#clicks + 1] = mouse
+    end)
+    a:SetScript("OnEnter", function(self: Frame)
+        GameTooltip:SetOwner(self, "ANCHOR_NONE")
+        GameTooltip:SetPoint("TOPLEFT", self, "BOTTOMRIGHT")
+        GameTooltip:SetText("Placeholder tooltip")
+        GameTooltip:Show()
+    end)
+    a:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+    fakeIcon({ Ashgrove = a })
+    M:Scan()
+    seeAll()
+    M:Open()
+    local r = list().rows[1]
+    mock.script(r, "OnClick", "RightButton")
+    expect(clicks).toEqual({ "RightButton" })
+    mock.script(r, "OnEnter")
+    expect(r.hover).toBeShown()
+    expect(GameTooltip:IsShown()).toBe(true)
+    local point, rel = GameTooltip:GetPoint(1)
+    expect(point).toBe("TOPRIGHT")
+    expect(rel).toBe(r)
+    mock.script(r, "OnLeave")
+    expect(GameTooltip:IsShown()).toBe(false)
+    -- the button itself hovered: its tooltip moved beside the list too
+    mock.hover(a)
+    expect(r.hover).toBeShown()
+    expect(select(2, GameTooltip:GetPoint(1))).toBe(r)
+    mock.hover(nil)
+end
+
+@test("right click on the ring button opens the settings")
+local function rightClick()
+    three()
+    mock.click(ring(), "RightButton")
+    expect(_G.SuuUISettings).toBeShown()
+    expect(list().panel).never.toBeShown()
+end
+
+@test("on the ring or hidden: applied at once, and back again")
+local function places()
+    local a, b = three()
+    seeAll()
+    M:SetPlace("LibDBIcon10_Ashgrove", "ring")
+    expect(a:GetParent()).toBe(Minimap)
+    local point, rel, _, x, y = a:GetPoint(1)
+    expect({ point, rel, x, y }).toEqual({ "CENTER", Minimap, -52, 61 })
+    expect(rows()).toEqual({ "Brightforge", "Copperpot" })
+    M:SetPlace("LibDBIcon10_Brightforge", "hidden")
+    expect(b:GetParent()).toBe(M.hidden)
+    expect(b:IsVisible()).toBe(false)
+    expect(rows()).toEqual({ "Copperpot" })
+    -- its addon can't bring it back
+    b:SetParent(Minimap)
+    expect(b:GetParent()).toBe(M.hidden)
+    M:SetPlace("LibDBIcon10_Copperpot", "ring")
+    -- nothing gathered: no ring button
+    expect(ring()).never.toBeShown()
+    M:SetPlace("LibDBIcon10_Ashgrove", "gathered")
+    expect(ring()).toBeShown()
+    expect(a:GetParent()).toBe(list().rows[1].slot)
+    expect(M:Get("placement")).toEqual({ LibDBIcon10_Brightforge = "hidden", LibDBIcon10_Copperpot = "ring" })
+end
+
+@test("turned off: every button back exactly, the ring button gone; on again: gathered again")
+local function offOn()
+    local a, b = three()
+    M:SetPlace("LibDBIcon10_Brightforge", "hidden")
+    M:Open()
+    settings.set("addonbuttons", "enabled", false)
+    expect(M:IsEnabled()).toBe(false)
+    expect(ring()).never.toBeShown()
+    expect(list().panel).never.toBeShown()
+    for _, btn in ipairs({ a, b }) do
+        expect(btn:GetParent()).toBe(Minimap)
+        local point, rel, _, x, y = btn:GetPoint(1)
+        expect({ point, rel, x, y }).toEqual({ "CENTER", Minimap, -52, 61 })
+        expect(btn:GetFrameStrata()).toBe("MEDIUM")
+        expect(btn:GetFrameLevel()).toBe(8)
+        expect(rawget(btn :: table, "SetPoint")).toBeNil()
+        expect(rawget(btn :: table, "Show")).toBeNil()
+        expect(btn:GetScript("OnDragStart")).never.toBeNil()
+        expect(btn:IsVisible()).toBe(true)
+    end
+    expect(M.held).toEqual({})
+    settings.set("addonbuttons", "enabled", true)
+    expect(M:IsEnabled()).toBe(true)
+    expect(a:GetParent()).never.toBe(Minimap)
+    expect(b:GetParent()).toBe(M.hidden)
+    expect(ring()).toBeShown()
+end
+
+@test("off and on through the registry: nothing left behind, nothing doubled")
+local function cycled()
+    three()
+    mock.advanceTime(2)
+    local c = cycle("addonbuttons")
+    expect(c.stateOff).toBe(modules.ModuleState.Disabled)
+    expect(c.off).toEqual(NOTHING)
+    expect(c.stateOn).toBe(modules.ModuleState.Enabled)
+    mock.advanceTime(2)
+    expect(holdings(M)).toEqual(c.before)
+end
+
+@test("with SuuUI's minimap a different size, the ring button follows the map's edge")
+local function follows()
+    three()
+    mock.advanceFrames(2)
+    local anchor = assert(ring().anchor)
+    local _, _, _, x1 = anchor:GetPoint(1)
+    settings.set("minimap", "size", 240)
+    mock.advanceFrames(2)
+    local _, _, _, x2 = anchor:GetPoint(1)
+    settings.reset("minimap", "size")
+    mock.advanceFrames(2)
+    expect(x2 > x1).toBe(true)
+end
+
+@test("the ring button shows and hides with the minimap, though it isn't the minimap's child")
+local function withMap()
+    three()
+    seeAll()
+    M:Draw()
+    expect(ring()).toBeShown()
+    Minimap:Hide()
+    expect(ring():IsShown()).toBe(false)
+    Minimap:Show()
+    expect(ring()).toBeShown()
+    expectNoErrors()
+end

@@ -1,0 +1,134 @@
+-- Units/AddonButtons/Settings: Settings › Minimap › Addon buttons: on or
+-- off, the buttons found with where each goes (a change applies at once:
+-- the button is given back or taken), waiting while off; on the Minimap
+-- page (merged), its own page with a preview at real size when SuuUI's
+-- minimap is off; right click on the ring button opens it there.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import SuuUI from "/Core/API"
+import internal M from "/Units/AddonButtons"
+import * as settingsPart from "/Units/AddonButtons/Settings"
+import type Board from "/Units/AddonButtons/SettingsList"
+import WIDTH as LIST_W from "/Units/AddonButtons/List"
+import SIZE as RING_SIZE from "/Units/AddonButtons/RingButton"
+import * as registry from "/SettingsUI/Registry"
+import * as window from "/SettingsUI/Window"
+import * as settings from "/Core/Settings"
+import expectNoErrors, newParent from "../../../helpers"
+
+local realStub: unknown = rawget(_G, "LibStub")
+local made: Frame[] = {}
+local away = CreateFrame("Frame")
+away:Hide()
+
+local function button(name: string): Button
+    local b = CreateFrame("Button", name, Minimap)
+    b:SetSize(31, 31)
+    b:SetPoint("CENTER", Minimap, "CENTER", -52, 61)
+    made[#made + 1] = b
+    return b
+end
+
+local function found(): (Button, Button)
+    local a = button("LibDBIcon10_Ashgrove")
+    local b = button("LibDBIcon10_Brightforge")
+    local lib = {
+        GetButtonList = function(_: unknown): string[]
+            return { "Ashgrove", "Brightforge" }
+        end,
+        GetMinimapButton = function(_: unknown, n: string): Frame?
+            return n == "Ashgrove" and a or b
+        end,
+    }
+    mock.provideLibrary("LibDBIcon-1.0", lib, 51)
+    M:Scan()
+    return a, b
+end
+
+@afterEach
+local function cleanup()
+    settings.set("addonbuttons", "enabled", true)
+    window.close()
+    M:ResetAll({ "placement" })
+    M:ReleaseAll()
+    M.found = {}
+    M.board = nil
+    SuuUI.AccountData("addonbuttons").seen = nil
+    for _, f in ipairs(made) do
+        f:SetParent(away)
+        f:Hide()
+    end
+    made = {}
+    rawset(_G, "LibStub", realStub)
+    M:Draw()
+    mock.advanceFrames(2)
+    expectNoErrors()
+end
+
+@test("the section: on the Minimap page, its switch and the buttons found")
+local function shape()
+    local s = assert(registry.get("addonbuttons"))
+    expect(s.label).toBe("Addon buttons")
+    expect(s.category).toBe("World")
+    expect(s.merge).toBe("minimap")
+    expect(assert(registry.mergedInto(s)).id).toBe("minimap")
+    local group = assert(s.groups)[1]
+    expect(group.title).toBe("Addon buttons")
+    expect(group.rows[1].key).toBe("enabled")
+    expect(group.rows[1].control).toBe("toggle")
+    expect(group.rows[2].label).toBe("Buttons found")
+    expect(group.rows[2].control).toBe("custom")
+    -- the module is on by default
+    expect(settings.defaultOf("addonbuttons", "enabled")).toBe(true)
+end
+
+@test("where a button goes, chosen in the settings: applied at once")
+local function live()
+    local a = found()
+    local row = assert(settingsPart.section(M).groups)[1].rows[2]
+    local board = assert(row.build)(newParent(600, 400), function() end, row) :: Board
+    expect(M.board).toBe(board)
+    expect(a:GetParent()).never.toBe(Minimap)
+    expect(board.rows[1].label.value).toBe("Ashgrove")
+    mock.click(board.rows[1].place.buttons[2])
+    expect(M:PlaceOf("LibDBIcon10_Ashgrove")).toBe("ring")
+    expect(a:GetParent()).toBe(Minimap)
+    expect(board.rows[1].place.value).toBe("ring")
+    mock.click(board.rows[1].place.buttons[1])
+    expect(a:GetParent()).never.toBe(Minimap)
+end
+
+@test("off: the list of buttons waits; the switch stays where it was")
+local function off()
+    found()
+    local rows = assert(settingsPart.section(M).groups)[1].rows
+    expect(assert(rows[2].disabled)()).toBe(false)
+    settings.set("addonbuttons", "enabled", false)
+    local disabled, why = assert(rows[2].disabled)()
+    expect(disabled).toBe(true)
+    expect(why).toBe("Gather addon buttons is off.")
+    -- the section is still there, with the switch
+    expect(registry.get("addonbuttons")).never.toBeNil()
+end
+
+@test("its preview: the ring button and the list beside it at real size, the art copied")
+local function preview()
+    local a = found()
+    local icon = a:CreateTexture(nil, "ARTWORK")
+    icon:SetTexture(136243)
+    ;(a :: any).icon = icon
+    local s = assert(registry.get("addonbuttons"))
+    local view = assert(s.preview)(newParent(320, 500))
+    expect(view:GetWidth()).toBe(LIST_W + 6 + RING_SIZE)
+    expect(view:GetScale()).toBe(1)
+    -- made once
+    expect(assert(s.preview)(newParent(320, 500))).toBe(view)
+end
+
+@test("the ring button's right click and the list's Settings open the Minimap page")
+local function opens()
+    found()
+    M:OpenSettings()
+    expect(_G.SuuUISettings).toBeShown()
+end

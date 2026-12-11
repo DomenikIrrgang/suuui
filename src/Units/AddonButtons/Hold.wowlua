@@ -1,0 +1,259 @@
+-- Units/AddonButtons/Hold.wowlua
+-- Holding an addon's minimap button, and giving it back exactly (what
+-- `/suu probe addonbuttons` did in game, 2026-12-07: "exact", no taint,
+-- nothing protected).
+--
+-- Held: the button's own fields under the names below kept (rawget), its
+-- SetPoint, ClearAllPoints, SetParent and SetScale replaced on the button by
+-- ones that do nothing (its addon can't pull it back onto the ring), its
+-- drag scripts taken off, Show, Hide and SetShown hooked on the button (its
+-- addon showing or hiding it: the list lays out again). SuuUI places it with
+-- the widget's own methods, kept aside. SuuUI never shows or hides it: a
+-- held button shows while what holds it shows.
+--
+-- Released: its own fields put back as they were (rawset, which drops the
+-- hooks too), the drag scripts, its parent, points, scale, ignore-parent-
+-- scale, strata and level. Whether it is shown stays its addon's.
+--
+-- Only buttons that aren't protected are held (Find.holdable): nothing here
+-- can be refused in combat.
+
+local PINNED = { "SetPoint", "ClearAllPoints", "SetParent", "SetScale" } :: string[]
+local HOOKED = { "Show", "Hide", "SetShown" } :: string[]
+-- the button's own fields kept and put back
+local KEPT = { "SetPoint", "ClearAllPoints", "SetParent", "SetScale", "Show", "Hide", "SetShown" } :: string[]
+local DRAGS = { "OnDragStart", "OnDragStop" } :: ScriptType[]
+
+-- A held button fits a slot this big (scaled down, never up).
+export const SLOT = 32
+
+type Point = { point: unknown, rel: unknown, relPoint: unknown, x: unknown, y: unknown }
+type Method = (self: Frame, ...unknown) -> ...unknown
+
+local function noop() end
+
+-- The widget's own method `k`, under a field the button may have of its own.
+local function method(b: Frame, k: string): Method
+    local own = rawget(b :: table, k)
+    if own == nil then
+        return (b :: any)[k] :: Method
+    end
+    rawset(b :: table, k, nil)
+    local m = (b :: any)[k] :: Method
+    rawset(b :: table, k, own)
+    return m
+end
+
+local function pointsOf(b: Frame): Point[]
+    local out: Point[] = {}
+    for i = 1, b:GetNumPoints() do
+        local point, rel, relPoint, x, y = b:GetPoint(i)
+        out[#out + 1] = { point = point, rel = rel, relPoint = relPoint, x = x, y = y }
+    end
+    return out
+end
+
+local function near(a: unknown, b: unknown): boolean
+    if type(a) == "number" and type(b) == "number" then
+        return math.abs(a - b) < 0.01
+    end
+    return a == b
+end
+
+local function ignoringScale(b: Frame): boolean?
+    local ok, v = pcall(b.IsIgnoringParentScale, b)
+    if not ok then
+        return nil
+    end
+    return v == true
+end
+
+-- A frame's pinned flag (nil where the client has no such method).
+local function flag(b: Frame, name: string): boolean?
+    local fn = (b :: any)[name]
+    if type(fn) ~= "function" then
+        return nil
+    end
+    local ok, v = pcall(fn, b)
+    if not ok then
+        return nil
+    end
+    return v == true
+end
+
+local function setFlag(b: Frame, name: string, on: boolean)
+    local fn = (b :: any)[name]
+    if type(fn) == "function" then
+        pcall(fn, b, on)
+    end
+end
+
+-- One addon button, held until Release.
+export class Held
+    readonly button: Frame
+    readonly parent: unknown
+    readonly points: Point[]
+    readonly scale: number
+    readonly ignoreScale: boolean?
+    readonly strata: FrameStrata
+    readonly level: number
+    -- its strata and level pinned (LibDBIcon pins both): unpinned while
+    -- held, so it rises with the list (a list brought to the front lifts its
+    -- rows past a pinned button, and a lit row then covers it)
+    readonly fixedStrata: boolean?
+    readonly fixedLevel: boolean?
+    readonly fields: { [string]: unknown } = {}
+    readonly drags: { [string]: unknown } = {}
+    -- the widget's own placement methods
+    readonly setParent: Method
+    readonly setPoint: Method
+    readonly clearAllPoints: Method
+    readonly setScale: Method
+    -- its addon showed or hid it (while held)
+    onShowHide: (() -> ())? = nil
+    released: boolean = false
+
+    constructor(b: Frame, onShowHide: (() -> ())?)
+        self.button = b
+        self.onShowHide = onShowHide
+        self.parent = b:GetParent()
+        self.points = pointsOf(b)
+        self.scale = b:GetScale()
+        self.ignoreScale = ignoringScale(b)
+        self.strata = b:GetFrameStrata()
+        self.level = b:GetFrameLevel()
+        self.fixedStrata = flag(b, "HasFixedFrameStrata")
+        self.fixedLevel = flag(b, "HasFixedFrameLevel")
+        self.setParent = method(b, "SetParent")
+        self.setPoint = method(b, "SetPoint")
+        self.clearAllPoints = method(b, "ClearAllPoints")
+        self.setScale = method(b, "SetScale")
+        for _, k in ipairs(KEPT) do
+            self.fields[k] = rawget(b :: table, k)
+        end
+        for _, script in ipairs(DRAGS) do
+            if b:HasScript(script) then
+                self.drags[script] = b:GetScript(script)
+                b:SetScript(script, nil)
+            end
+        end
+        for _, k in ipairs(PINNED) do
+            rawset(b :: table, k, noop)
+        end
+        for _, k in ipairs(HOOKED) do
+            if type((b :: any)[k]) == "function" then
+                hooksecurefunc(b :: table, k, function()
+                    local fn = self.onShowHide
+                    if not self.released and fn then
+                        fn()
+                    end
+                end)
+            end
+        end
+    end
+
+    -- Into `host`, centred, fitted to SLOT, over it (its strata, above its level).
+    function Place(host: Frame)
+        if self.released then
+            return
+        end
+        local b = self.button
+        if b:GetParent() ~= host then
+            self.setParent(b, host)
+        end
+        self.clearAllPoints(b)
+        self.setPoint(b, "CENTER", host, "CENTER", 0, 0)
+        pcall(b.SetIgnoreParentScale, b, false)
+        local w, h = b:GetWidth(), b:GetHeight()
+        local big = math.max(w or 0, h or 0)
+        self.setScale(b, big > SLOT and SLOT / big or 1)
+        setFlag(b, "SetFixedFrameStrata", false)
+        setFlag(b, "SetFixedFrameLevel", false)
+        b:SetFrameStrata(host:GetFrameStrata())
+        b:SetFrameLevel(host:GetFrameLevel() + 2)
+    end
+
+    -- Back as it was. -> what differs afterwards (empty: exact).
+    function Release(): string[]
+        if self.released then
+            return {}
+        end
+        self.released = true
+        local b = self.button
+        for _, k in ipairs(KEPT) do
+            rawset(b :: table, k, self.fields[k])
+        end
+        for script, fn in pairs(self.drags) do
+            b:SetScript(script :: ScriptType, fn :: function?)
+        end
+        self.setParent(b, self.parent)
+        self.clearAllPoints(b)
+        for _, p in ipairs(self.points) do
+            self.setPoint(b, p.point, p.rel, p.relPoint, p.x, p.y)
+        end
+        self.setScale(b, self.scale)
+        if self.ignoreScale ~= nil then
+            pcall(b.SetIgnoreParentScale, b, self.ignoreScale)
+        end
+        setFlag(b, "SetFixedFrameStrata", false)
+        setFlag(b, "SetFixedFrameLevel", false)
+        b:SetFrameStrata(self.strata)
+        b:SetFrameLevel(self.level)
+        if self.fixedStrata ~= nil then
+            setFlag(b, "SetFixedFrameStrata", self.fixedStrata)
+        end
+        if self.fixedLevel ~= nil then
+            setFlag(b, "SetFixedFrameLevel", self.fixedLevel)
+        end
+        return self:Differences()
+    end
+
+    -- What differs from before it was held (empty: exact).
+    function Differences(): string[]
+        local b = self.button
+        local diffs: string[] = {}
+        if b:GetParent() ~= self.parent then
+            diffs[#diffs + 1] = "parent"
+        end
+        local now = pointsOf(b)
+        if #now ~= #self.points then
+            diffs[#diffs + 1] = "points"
+        else
+            for i, p in ipairs(self.points) do
+                local q = now[i]
+                if not (q.point == p.point and q.rel == p.rel and q.relPoint == p.relPoint and near(q.x, p.x) and near(q.y, p.y)) then
+                    diffs[#diffs + 1] = "point " .. i
+                end
+            end
+        end
+        if not near(b:GetScale(), self.scale) then
+            diffs[#diffs + 1] = "scale"
+        end
+        if self.ignoreScale ~= nil and ignoringScale(b) ~= self.ignoreScale then
+            diffs[#diffs + 1] = "ignore parent scale"
+        end
+        if b:GetFrameStrata() ~= self.strata then
+            diffs[#diffs + 1] = "strata"
+        end
+        if b:GetFrameLevel() ~= self.level then
+            diffs[#diffs + 1] = "level"
+        end
+        if self.fixedStrata ~= nil and flag(b, "HasFixedFrameStrata") ~= self.fixedStrata then
+            diffs[#diffs + 1] = "strata pinned"
+        end
+        if self.fixedLevel ~= nil and flag(b, "HasFixedFrameLevel") ~= self.fixedLevel then
+            diffs[#diffs + 1] = "level pinned"
+        end
+        for _, k in ipairs(KEPT) do
+            if rawget(b :: table, k) ~= self.fields[k] then
+                diffs[#diffs + 1] = "own field " .. k
+            end
+        end
+        for script, fn in pairs(self.drags) do
+            if b:GetScript(script :: ScriptType) ~= fn then
+                diffs[#diffs + 1] = "script " .. script
+            end
+        end
+        return diffs
+    end
+end

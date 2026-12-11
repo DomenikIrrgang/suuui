@@ -1,0 +1,300 @@
+-- Units/AddonButtons/SettingsList.wowlua
+-- The buttons found, in Settings › Minimap › Addon buttons (design
+-- "Minimap addon buttons", the settings list): a row each on a sunk ground
+-- (its art, its name, "New" or "Not shown by its addon now" under it, its
+-- frame's name, faint), A to Z, and where it goes: Gathered (in the list),
+-- On the ring (where its addon puts it) or Hidden (not shown at all). A
+-- change applies at once. Above them how many are found, gathered, on the
+-- ring and hidden; with more than LONG of them, a field to filter by name.
+-- The art is a copy of the button's (the button itself is in the list).
+
+import SuuUI from "/Core/API"
+import type TextField, Text, Segmented from "/Core/API"
+import type Place from "./Saved"
+import type Art from "./List"
+import * as order from "./Order"
+
+local UI, T = SuuUI.UI, SuuUI.Tokens
+local S = T.space
+
+export const WIDTH = 520
+export const LONG = 8
+export const ROW_MIN = 42
+export const ART = 31
+export const PLACEHOLDER = "Filter by name"
+export const NONE = "No addon buttons found yet. They are looked for at login, shortly after, and when the list opens."
+export const NEW_NOTE = "New, not seen in the list yet"
+export const OFF_NOTE = "Not shown by its addon now"
+
+local OPTIONS = {
+    { value = "gathered", label = "Gathered" },
+    { value = "ring", label = "On the ring" },
+    { value = "hidden", label = "Hidden" },
+}
+
+-- A button as the settings list shows it.
+export type BoardEntry = { key: string, name: string, place: Place, isNew: boolean, off: boolean, art: Art? }
+
+export type BoardOptions = {
+    entries: () -> BoardEntry[],
+    setPlace: (key: string, place: Place) -> (),
+}
+
+local function byName(a: BoardEntry, b: BoardEntry): boolean
+    local x, y = a.name:lower(), b.name:lower()
+    if x ~= y then
+        return x < y
+    end
+    return a.key < b.key
+end
+
+-- The line under a name: new, not shown, or nothing.
+export function noteOf(e: BoardEntry): string?
+    if e.off then
+        return OFF_NOTE
+    end
+    if e.isNew then
+        return NEW_NOTE
+    end
+    return nil
+end
+
+-- "4 found · 2 gathered · 1 on the ring · 1 hidden"
+export function countText(entries: BoardEntry[]): string
+    local n: { [string]: number } = { gathered = 0, ring = 0, hidden = 0 }
+    for _, e in ipairs(entries) do
+        n[e.place] = (n[e.place] or 0) + 1
+    end
+    return ("%d found \194\183 %d gathered \194\183 %d on the ring \194\183 %d hidden"):format(
+        #entries,
+        n.gathered or 0,
+        n.ring or 0,
+        n.hidden or 0
+    )
+end
+
+export class BoardRow extends Frame
+    readonly rule: Texture
+    readonly art: Texture
+    readonly empty: Texture
+    readonly mark: Frame
+    readonly label: Text
+    readonly note: Text
+    readonly frameName: Text
+    readonly place: Segmented<string>
+    entry: BoardEntry? = nil
+
+    constructor(parent: Frame, onPlace: (row: BoardRow, place: string) -> ())
+        super(nil, parent)
+        self:SetHeight(ROW_MIN)
+        self.rule = UI.Fill(self, "gilt-faint")
+        self.rule:SetHeight(1)
+        self.rule:SetPoint("TOPLEFT")
+        self.rule:SetPoint("TOPRIGHT")
+        local slot = CreateFrame("Frame", nil, self)
+        slot:SetSize(32, 32)
+        slot:SetPoint("LEFT", S["space-4"], 0)
+        self.art = slot:CreateTexture(nil, "ARTWORK")
+        self.art:SetSize(ART, ART)
+        self.art:SetPoint("CENTER")
+        self.empty = slot:CreateTexture(nil, "ARTWORK")
+        UI.Skin(self.empty, "circle-dash")
+        UI.Paint(self.empty, "ink-faint")
+        self.empty:SetSize(ART, ART)
+        self.empty:SetPoint("CENTER")
+        local mark = CreateFrame("Frame", nil, slot)
+        mark:SetSize(8, 8)
+        mark:SetPoint("CENTER", slot, "TOPRIGHT", -3, -3)
+        mark:SetFrameLevel(slot:GetFrameLevel() + 2)
+        UI.Diamond(mark, 8, "surface", "OVERLAY", 6):SetPoint("CENTER")
+        UI.Diamond(mark, 6, "ink", "OVERLAY", 7):SetPoint("CENTER")
+        self.mark = mark
+        self.place = UI.Segmented(self, {
+            options = OPTIONS,
+            onChange = function(v: string)
+                onPlace(self, v)
+            end,
+        })
+        self.place:SetPoint("RIGHT", -S["space-4"], 0)
+        local left = S["space-4"] + 32 + S["space-4"]
+        local width = WIDTH - 2 - left - S["space-4"] - self.place:GetWidth() - S["space-4"]
+        self.label = UI.Text(self, "label", "ink")
+        self.label:SetJustifyH("LEFT")
+        self.label:SetWidth(width)
+        self.note = UI.Text(self, "caption", "ink-muted")
+        self.note:SetJustifyH("LEFT")
+        self.note:SetWidth(width)
+        self.frameName = UI.Text(self, "micro", "ink-faint")
+        self.frameName:SetJustifyH("LEFT")
+        self.frameName:SetWidth(width)
+        self.label:SetPoint("TOPLEFT", left, 0)
+        self.note:SetPoint("TOPLEFT", self.label, "BOTTOMLEFT", 0, -1)
+    end
+
+    function SetEntry(e: BoardEntry)
+        self.entry = e
+        local art = e.art
+        self.empty:SetShown(e.off or not art)
+        self.art:SetShown(art ~= nil and not e.off)
+        if art and not e.off then
+            self.art:SetTexture(art.file)
+            local c = art.coords
+            if c and #c >= 4 then
+                self.art:SetTexCoord(c[1], c[2], c[3], c[4])
+            else
+                self.art:SetTexCoord(0, 1, 0, 1)
+            end
+        end
+        self.mark:SetShown(e.isNew and not e.off)
+        self.label:SetValue(e.name)
+        local note = noteOf(e)
+        self.note:SetValue(note or "")
+        self.note:SetShown(note ~= nil)
+        self.note:SetColor(e.isNew and not e.off and "ink" or "ink-muted")
+        self.frameName:SetValue(e.key)
+        self.frameName:ClearAllPoints()
+        self.frameName:SetPoint("TOPLEFT", note and self.note or self.label, "BOTTOMLEFT", 0, -1)
+        self.place:SetValue(e.place)
+        local textH = T.type.label.lineHeight + 1 + T.type.micro.lineHeight + (note and (1 + T.type.caption.lineHeight) or 0)
+        local h = math.max(ROW_MIN, textH + S["space-2"] * 2)
+        self:SetHeight(h)
+        self.label:SetPoint("TOPLEFT", S["space-4"] + 32 + S["space-4"], -(h - textH) / 2)
+    end
+end
+
+export class Board extends Frame
+    readonly opts: BoardOptions
+    readonly field: TextField
+    readonly count: Text
+    readonly box: Frame
+    readonly none: Text
+    readonly rows: BoardRow[] = {}
+    text: string = ""
+    disabled: boolean = false
+
+    constructor(parent: Frame, opts: BoardOptions)
+        super(nil, parent)
+        self.opts = opts
+        self:SetWidth(WIDTH)
+        local field = UI.TextField(self, {
+            width = 220,
+            placeholder = PLACEHOLDER,
+            onTextChanged = function(text: string)
+                self.text = text
+                self:Refresh()
+            end,
+            onChange = function(text: string)
+                self.text = text
+                self:Refresh()
+            end,
+        })
+        field:SetHeight(26)
+        field:SetPoint("TOPLEFT")
+        local glyph = field:CreateTexture(nil, "ARTWORK")
+        UI.Glyph(glyph, "search")
+        UI.Paint(glyph, "ink-muted")
+        glyph:SetSize(13, 13)
+        glyph:SetPoint("LEFT", S["space-4"], 0)
+        local textX = S["space-4"] + 13 + S["space-3"]
+        field.edit:ClearAllPoints()
+        field.edit:SetPoint("TOPLEFT", textX, 0)
+        field.edit:SetPoint("BOTTOMRIGHT", -S["space-4"], 0)
+        field.placeholder:ClearAllPoints()
+        field.placeholder:SetPoint("LEFT", textX, 0)
+        self.field = field
+        self.count = UI.Text(self, "caption", "ink-muted")
+        self.count:SetJustifyH("RIGHT")
+        local box = CreateFrame("Frame", nil, self)
+        UI.Fill(box, "surface-sunk"):SetAllPoints()
+        UI.Border(box, "gilt-faint")
+        self.box = box
+        self.none = UI.Text(box, "caption", "ink-muted")
+        self.none:SetPoint("TOPLEFT", S["space-4"], -S["space-4"])
+        self.none:SetPoint("RIGHT", -S["space-4"], 0)
+        self.none:SetJustifyH("LEFT")
+        self.none:SetWordWrap(true)
+        self.none:SetValue(NONE)
+        self:SetScript("OnShow", function()
+            self:Refresh()
+        end)
+        self:Refresh()
+    end
+
+    function Row(i: number): BoardRow
+        local r = self.rows[i]
+        if r then
+            return r
+        end
+        r = BoardRow.new(self.box, function(row: BoardRow, place: string)
+            local e = row.entry
+            if e and (place == "gathered" or place == "ring" or place == "hidden") then
+                self.opts.setPlace(e.key, place)
+            end
+        end)
+        r:SetPoint("LEFT", 1, 0)
+        r:SetPoint("RIGHT", -1, 0)
+        self.rows[i] = r
+        return r
+    end
+
+    -- Drawn again from what the module has now.
+    function Refresh()
+        local all = self.opts.entries()
+        table.sort(all, byName)
+        local long = #all > LONG
+        self.field:SetShown(long)
+        if not long and self.text ~= "" then
+            self.text = ""
+            self.field:SetValue("")
+        end
+        self.count:ClearAllPoints()
+        if long then
+            self.count:SetPoint("LEFT", self.field, "RIGHT", S["space-4"], 0)
+            self.count:SetPoint("RIGHT", self, "TOPRIGHT", 0, -13)
+        else
+            self.count:SetPoint("TOPLEFT", 0, 0)
+        end
+        self.count:SetValue(countText(all))
+        local q = order.query(self.text)
+        local y = 0
+        local n = 0
+        for _, e in ipairs(all) do
+            if q == "" or order.matchSpan(e.name, q) then
+                n = n + 1
+                local r = self:Row(n)
+                r:SetEntry(e)
+                r.rule:SetShown(n > 1)
+                r:SetPoint("TOP", self.box, "TOP", 0, -(1 + y))
+                r:Show()
+                y = y + r:GetHeight()
+            end
+        end
+        for i = n + 1, #self.rows do
+            self.rows[i].entry = nil
+            self.rows[i]:Hide()
+        end
+        self.none:SetShown(n == 0)
+        if n == 0 then
+            self.none:SetValue(#all == 0 and NONE or ("No addon button named \226\128\156%s\226\128\157"):format(self.text))
+            y = S["space-4"] * 2 + T.type.caption.lineHeight * 2
+        end
+        local barH = long and 26 or T.type.caption.lineHeight
+        self.box:ClearAllPoints()
+        self.box:SetPoint("TOPLEFT", 0, -(barH + S["space-3"]))
+        self.box:SetPoint("TOPRIGHT", 0, -(barH + S["space-3"]))
+        self.box:SetHeight(y + 2)
+        self:SetHeight(barH + S["space-3"] + y + 2)
+    end
+
+    -- (a settings control's shape: the rows show the module's own state)
+    function SetValue(_: unknown) end
+
+    function SetDisabled(disabled: unknown)
+        self.disabled = disabled ~= nil and disabled ~= false
+        self:SetAlpha(self.disabled and T.opacity["opacity-disabled"] or 1)
+        self.field:SetDisabled(self.disabled)
+        for _, r in ipairs(self.rows) do
+            r.place:SetDisabled(self.disabled)
+        end
+    end
+end

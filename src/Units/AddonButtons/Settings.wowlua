@@ -1,0 +1,115 @@
+-- Units/AddonButtons/Settings.wowlua
+-- Settings › Minimap › Addon buttons: on or off (on by default), and the
+-- buttons found, each Gathered, On the ring or Hidden (SettingsList). Its
+-- groups show on the Minimap page (`merge`); with SuuUI's minimap off it is
+-- a page of its own (World), with a preview: the ring button and the list
+-- open beside it, at their real size, the buttons' art copied.
+--
+-- The section is always there (the module registers it at load, not in
+-- OnEnable), so the switch that turned it off turns it on again where it
+-- was; the list of buttons waits while it is off.
+
+import type SettingsSection from "/Core/API"
+import Board from "./SettingsList"
+import type BoardEntry from "./SettingsList"
+import RingButton, SIZE as RING_SIZE from "./RingButton"
+import AddonList from "./List"
+import type Art from "./List"
+import type Entry from "./Order"
+import type Place from "./Saved"
+
+export const ID = "addonbuttons"
+export const TITLE = "Addon buttons"
+export const DESCRIPTION = "One button on the minimap's ring (upper right) gathers every addon's minimap button into a list: click it to open the list, right-click for these settings. Blizzard's own buttons and the game's addon compartment stay as they are."
+
+-- What the section reads from the module (the module itself in game).
+export interface Source
+    function IsEnabled(): boolean
+    function BoardEntries(): BoardEntry[]
+    function SetPlace(key: string, place: Place)
+    function ListEntries(): Entry[]
+    function ArtOf(key: string): Art?
+    function Attach(board: Board)
+end
+
+-- The preview: the ring button and the list open left of it (made once,
+-- its rows drawn again each time it shows).
+type Preview = { frame: Frame, list: AddonList }
+local made: Preview? = nil
+
+local function preview(src: Source, parent: Frame): Frame
+    local p = made
+    if not p then
+        local f = CreateFrame("Frame", nil, parent)
+        local ring = RingButton.new(f, nil)
+        ring:SetPoint("TOPRIGHT")
+        ring:SetOpen(true)
+        ring:EnableMouse(false)
+        local list = AddonList.new(f, {
+            art = function(key: string): Art?
+                return src:ArtOf(key)
+            end,
+        })
+        list.panel:SetPoint("TOPRIGHT", ring, "TOPLEFT", -6, 0)
+        list.panel:Show()
+        p = { frame = f, list = list }
+        made = p
+    end
+    p.frame:SetParent(parent)
+    p.list:SetEntries(src:ListEntries())
+    p.frame:SetSize(p.list.panel:GetWidth() + 6 + RING_SIZE, p.list.panel:GetHeight())
+    return p.frame
+end
+
+export function section(src: Source): SettingsSection
+    return {
+        id = ID,
+        label = TITLE,
+        category = "World",
+        order = 11,
+        namespace = ID,
+        merge = "minimap",
+        previewTitle = "Live preview \194\183 Addon buttons",
+        preview = function(parent: Frame): Frame
+            return preview(src, parent)
+        end,
+        groups = {
+            {
+                title = TITLE,
+                description = DESCRIPTION,
+                rows = {
+                    {
+                        key = "enabled",
+                        label = "Gather addon buttons",
+                        control = "toggle",
+                        description = "Off: every button goes back where its addon put it, at once.",
+                    },
+                    {
+                        label = "Buttons found",
+                        control = "custom",
+                        stacked = true,
+                        description = "Gathered: in the list. On the ring: where its addon puts it. Hidden: not shown at all. A change applies at once.",
+                        build = function(parent: Frame): Frame
+                            local board = Board.new(parent, {
+                                entries = function(): BoardEntry[]
+                                    return src:BoardEntries()
+                                end,
+                                setPlace = function(key: string, place: Place)
+                                    src:SetPlace(key, place)
+                                end,
+                            })
+                            src:Attach(board)
+                            return board
+                        end,
+                        disabled = function(): (boolean, string?)
+                            if not src:IsEnabled() then
+                                return true, "Gather addon buttons is off."
+                            end
+                            return false, nil
+                        end,
+                    },
+                },
+            },
+        },
+    }
+end
