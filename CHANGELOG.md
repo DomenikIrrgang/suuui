@@ -4,6 +4,12 @@
 
 ### New
 
+- Addon buttons: one round button on the minimap's ring (upper right) gathers every addon's minimap button into a list with their names and a search. Click it to open the list (new buttons first, marked until you've seen them); click a button in it as you would on the ring. Right-click it for Settings › Minimap › Addon buttons, where each button can stay gathered, go back on the ring or be hidden, and where you can turn it off; changes apply at once. Blizzard's own minimap buttons and the addon compartment stay as they are.
+
+## 0.26.0 (2026-12-10)
+
+### New
+
 - Chat: Whisper windows (Settings › Chat › Whisper windows, off by default). One Whispers window holds every conversation, players' and Battle.net friends': a list with its own search, and the open one with who it is (class, level, race, guild, zone, online, Friend and Guild badges; a stranger's after Who), Invite, Add friend, Ignore, Who and Target, your earlier conversation from kept chat, the time of each line, and a box to write in (Enter sends, Up brings back what you sent). A Whispers button at the right end of the chat's tabs shows how many are unread and lists your conversations with a search. While it's on there are no whisper tabs; whispers still show in the chat as before. A new whisper opens the window (or, with Open on a new whisper off, a note says who wrote). In a fight the window hides and opens again afterwards; whispers that came in the fight wait on the button until it ends. Whisper on a name opens the window on that player (in a fight it sets your chat line, as before).
 - Blessing assignments: a window for paladins, and for the leader and assistants of any class, that shows who gives which blessing and aura, class by class with the players under each class (folded until you open them). Change your own, or everyone's as the leader or an assistant; Free assignment lets other paladins change yours. Auto-assign shares Kings, Might and Wisdom out by the number of paladins, with an aura each. Opens with `/suu blessings`, a key you choose in its settings or, for paladins, the micro menu's new hand.
 - Blessing assignments work with paladins using another blessing addon, both ways: you see and set each other's blessings and auras. With such an addon on your own character too, SuuUI only shows what was agreed and stays quiet.
@@ -12,7 +18,7 @@
 - Frame markers: party and raid frames can show who is missing your blessing, out of combat.
 - A note when someone else changes what you give.
 - Your own blessing assignments are kept across a reload and a login, and told to the group again (except when another blessing addon on your character handles them).
-- Addon buttons: one round button on the minimap's ring (upper right) gathers every addon's minimap button into a list with their names and a search. Click it to open the list (new buttons first, marked until you've seen them); click a button in it as you would on the ring. Right-click it for Settings › Minimap › Addon buttons, where each button can stay gathered, go back on the ring or be hidden, and where you can turn it off; changes apply at once. Blizzard's own minimap buttons and the addon compartment stay as they are.
+- For plugin authors (API 0.51): addon messages on another prefix (`M:OnPrefixMessage`, `M:SendPrefixMessage`), markers on party and raid frames beside the buff indicators (`SuuUI.UI.SetGroupMarkers`), the `blessings` service with `SUUUI_BLESSINGS_CHANGED`, an aura button's `SetDurationCooldown`, key presses as bindings (`SuuUI.UI.KeyChord` and its helpers) and frames of your own in keybind mode (`SuuUI.KeybindMode.AddTarget`).
 
 ### Fixed
 
