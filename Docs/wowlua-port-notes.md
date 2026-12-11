@@ -274,6 +274,18 @@ the VM every test frame would then count as Blizzard's: the module's finding
 takes the check as a dependency (`Checks.secureGlobal`, `M.checks`), and
 its tests give their own, never the VM's answer.
 
+<a id="v11"></a>
+
+### V11. Pinned strata and level forgotten in the VM
+
+In `wowlua test` (0.13.17) `SetFixedFrameStrata(true)` and
+`SetFixedFrameLevel(true)` leave `HasFixedFrameStrata()` and
+`HasFixedFrameLevel()` false. In game LibDBIcon pins both on its buttons, and
+a pinned level stays behind when its new parent is lifted (Addon buttons: a
+list brought to the front covered the held button once a row was lit).
+Addon buttons unpins a held button and pins it again on release; its test
+gives the test button its own flag methods.
+
 ## 2. Compiler and tooling issues
 
 C1–C3 are the original entries. Entries marked *pattern* are by the spec, not

@@ -68,6 +68,26 @@ local function ignoringScale(b: Frame): boolean?
     return v == true
 end
 
+-- A frame's pinned flag (nil where the client has no such method).
+local function flag(b: Frame, name: string): boolean?
+    local fn = (b :: any)[name]
+    if type(fn) ~= "function" then
+        return nil
+    end
+    local ok, v = pcall(fn, b)
+    if not ok then
+        return nil
+    end
+    return v == true
+end
+
+local function setFlag(b: Frame, name: string, on: boolean)
+    local fn = (b :: any)[name]
+    if type(fn) == "function" then
+        pcall(fn, b, on)
+    end
+end
+
 -- One addon button, held until Release.
 export class Held
     readonly button: Frame
@@ -77,6 +97,11 @@ export class Held
     readonly ignoreScale: boolean?
     readonly strata: FrameStrata
     readonly level: number
+    -- its strata and level pinned (LibDBIcon pins both): unpinned while
+    -- held, so it rises with the list (a list brought to the front lifts its
+    -- rows past a pinned button, and a lit row then covers it)
+    readonly fixedStrata: boolean?
+    readonly fixedLevel: boolean?
     readonly fields: { [string]: unknown } = {}
     readonly drags: { [string]: unknown } = {}
     -- the widget's own placement methods
@@ -97,6 +122,8 @@ export class Held
         self.ignoreScale = ignoringScale(b)
         self.strata = b:GetFrameStrata()
         self.level = b:GetFrameLevel()
+        self.fixedStrata = flag(b, "HasFixedFrameStrata")
+        self.fixedLevel = flag(b, "HasFixedFrameLevel")
         self.setParent = method(b, "SetParent")
         self.setPoint = method(b, "SetPoint")
         self.clearAllPoints = method(b, "ClearAllPoints")
@@ -140,6 +167,8 @@ export class Held
         local w, h = b:GetWidth(), b:GetHeight()
         local big = math.max(w or 0, h or 0)
         self.setScale(b, big > SLOT and SLOT / big or 1)
+        setFlag(b, "SetFixedFrameStrata", false)
+        setFlag(b, "SetFixedFrameLevel", false)
         b:SetFrameStrata(host:GetFrameStrata())
         b:SetFrameLevel(host:GetFrameLevel() + 2)
     end
@@ -166,8 +195,16 @@ export class Held
         if self.ignoreScale ~= nil then
             pcall(b.SetIgnoreParentScale, b, self.ignoreScale)
         end
+        setFlag(b, "SetFixedFrameStrata", false)
+        setFlag(b, "SetFixedFrameLevel", false)
         b:SetFrameStrata(self.strata)
         b:SetFrameLevel(self.level)
+        if self.fixedStrata ~= nil then
+            setFlag(b, "SetFixedFrameStrata", self.fixedStrata)
+        end
+        if self.fixedLevel ~= nil then
+            setFlag(b, "SetFixedFrameLevel", self.fixedLevel)
+        end
         return self:Differences()
     end
 
@@ -200,6 +237,12 @@ export class Held
         end
         if b:GetFrameLevel() ~= self.level then
             diffs[#diffs + 1] = "level"
+        end
+        if self.fixedStrata ~= nil and flag(b, "HasFixedFrameStrata") ~= self.fixedStrata then
+            diffs[#diffs + 1] = "strata pinned"
+        end
+        if self.fixedLevel ~= nil and flag(b, "HasFixedFrameLevel") ~= self.fixedLevel then
+            diffs[#diffs + 1] = "level pinned"
         end
         for _, k in ipairs(KEPT) do
             if rawget(b :: table, k) ~= self.fields[k] then

@@ -168,3 +168,30 @@ local function combat()
     expect(b:GetParent()).toBe(Minimap)
     expect(#mock.refusals()).toBe(0)
 end
+
+@test("a button with its strata and level pinned (as LibDBIcon's): unpinned while held, so it rises with its row; pinned again when released")
+local function pinned()
+    local b = button(nil)
+    -- the emulated client forgets these flags (HasFixed… stay false): the
+    -- test button keeps them itself, as the game does
+    local pins: { [string]: boolean } = { strata = true, level = true }
+    rawset(b :: table, "SetFixedFrameStrata", function(_: Frame, on: boolean) pins.strata = on end)
+    rawset(b :: table, "SetFixedFrameLevel", function(_: Frame, on: boolean) pins.level = on end)
+    rawset(b :: table, "HasFixedFrameStrata", function(): boolean return pins.strata == true end)
+    rawset(b :: table, "HasFixedFrameLevel", function(): boolean return pins.level == true end)
+    local host = newParent(32, 32)
+    host:SetFrameStrata("HIGH")
+    local h = Held.new(b, nil)
+    expect({ h.fixedStrata, h.fixedLevel }).toEqual({ true, true })
+    h:Place(host)
+    expect({ pins.strata, pins.level }).toEqual({ false, false })
+    expect(b:GetFrameStrata()).toBe("HIGH")
+    -- the list brought to the front: its rows lifted, the button with them
+    host:SetFrameLevel(host:GetFrameLevel() + 30)
+    expect(b:GetFrameLevel() > host:GetFrameLevel()).toBe(true)
+    expect(h:Release()).toEqual({})
+    expect({ pins.strata, pins.level }).toEqual({ true, true })
+    expect(b:GetFrameStrata()).toBe("MEDIUM")
+    expect(b:GetFrameLevel()).toBe(8)
+    expectNoErrors()
+end
