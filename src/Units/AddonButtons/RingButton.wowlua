@@ -9,8 +9,12 @@
 -- left, zoom lower right), placed on Minimap's edge by angle, so it sits
 -- there with SuuUI's minimap or the game's own: 32 degrees up from the
 -- right, 6 px out from the map's edge (where the mail button sits on the
--- other side at the design's 176 px). On Minimap, on its strata and level
--- (as LibDBIcon puts addons' buttons): over the ring's art.
+-- other side at the design's 176 px). Not on Minimap itself: the game
+-- draws a child of Minimap under SuuUI's ring whatever its strata (seen in
+-- game 2026-12-11: MEDIUM on Minimap stayed under the LOW ring; the same
+-- button on UIParent came over it). The button sits on SuuUI's root, over
+-- the ring's art, pinned to a 1 px anchor on Minimap at that angle: the
+-- anchor follows the map's size, scale and showing.
 
 import SuuUI from "/Core/API"
 import type TooltipData from "/Core/API"
@@ -47,6 +51,8 @@ export class RingButton extends Button
     readonly mark: Frame
     tip: (() -> TooltipData)? = nil
     open: boolean = false
+    -- where it sits: a 1 px frame on the map (PlaceOn); shown while the map is
+    anchor: Frame? = nil
     hovered: boolean = false
 
     constructor(parent: Frame, name: string?)
@@ -109,10 +115,8 @@ export class RingButton extends Button
         self.mark:SetShown(on)
     end
 
-    -- Over the ring's art: MEDIUM, level 8, as LibDBIcon places addons'
-    -- buttons. A frame takes its parent's strata when the parent moves (SuuUI's
-    -- minimap takes Minimap into its LOW disc a frame after login), so it is
-    -- set again on every placing and showing, and held where the client can.
+    -- Over the ring's art: MEDIUM, level 8 (the ring is LOW). Set again on
+    -- every placing and showing, and held where the client can.
     function Lift()
         local fixed = (self :: any).SetFixedFrameStrata
         if fixed then
@@ -125,11 +129,22 @@ export class RingButton extends Button
         end
     end
 
-    -- On `map`'s edge by angle (again when the map's size changes).
+    -- On `map`'s edge by angle (again when the map's size changes): the
+    -- anchor, a child of the map, placed in the map's units; the button on it.
     function PlaceOn(map: Frame)
         self:Lift()
+        local anchor = self.anchor
+        if not anchor then
+            anchor = CreateFrame("Frame", nil, map)
+            anchor:SetSize(1, 1)
+            self.anchor = anchor
+        elseif anchor:GetParent() ~= map then
+            anchor:SetParent(map)
+        end
         local x, y = offset((map:GetWidth() or 0) / 2)
+        anchor:ClearAllPoints()
+        anchor:SetPoint("CENTER", map, "CENTER", x, y)
         self:ClearAllPoints()
-        self:SetPoint("CENTER", map, "CENTER", x, y)
+        self:SetPoint("CENTER", anchor, "CENTER")
     end
 end
