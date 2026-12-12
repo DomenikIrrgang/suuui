@@ -12,9 +12,9 @@
 -- the cast-sm height. The target's can be detached (detachTarget): then it
 -- stands on its own under SuuUI.Root (the target frame's fade and scale
 -- don't touch it), placed by targetPosition at targetWidth × targetHeight,
--- and runs without the target frame too. In edit mode its mover sits under
--- the target frame while attached; dragging it away (or the toolbar's
--- Detach, or the setting) detaches it where it is on screen.
+-- and runs without the target frame too. Only a detached bar has a mover in
+-- edit mode (its toolbar's Attach to target frame, or Reset, attaches it
+-- again); the setting detaches it where it is on screen.
 --
 -- Its settings section is "Cast & swing bars": the swing timer merges its
 -- own groups into it.
@@ -290,20 +290,6 @@ class CastBarsModule extends Module<typeof(DEFAULTS)>
         return self:Set("detachTarget", on)
     end
 
-    -- Edit mode's drop of the target's bar: attached, dragging it away
-    -- detaches it at the drop; detached, edit mode saves it as any frame.
-    function DroppedTarget(l: number, b: number, w: number, h: number): boolean
-        if self:Get("detachTarget") then
-            return false
-        end
-        local pos = self:Get("targetPosition")
-        local point, x, y = SuuUI.EditMode.AnchorFor(l, b, w, h, pos.pinned and pos.point or nil)
-        pos.point, pos.x, pos.y = point, math.floor(x + 0.5), math.floor(y + 0.5)
-        self:Set("targetPosition", pos)
-        self:Set("detachTarget", true)
-        return true
-    end
-
     function ApplyOptions()
         for name in pairs(ATTACH) do
             self:Attach(name, SuuUI.GetAnchor(name))
@@ -367,21 +353,19 @@ class CastBarsModule extends Module<typeof(DEFAULTS)>
             end,
         })
         self:Watch("showPlayer", SuuUI.EditMode.Refresh)
-        -- The target's: under the target frame while attached (dragged away,
-        -- it detaches there), on its own once detached. Shown only while it
-        -- casts.
+        -- The target's: movable only once detached (attached, it hangs under
+        -- the target frame and has no mover). Shown only while it casts.
         self:RegisterMover(target, {
             key = "targetPosition",
             label = "Target's cast bar",
             managedShow = true,
             enabled = function()
-                return self:Get("showTarget") and (self:Get("detachTarget") or SuuUI.GetAnchor("target") ~= nil)
+                return self:Get("showTarget") and self:Get("detachTarget")
             end,
+            -- (Attach places it, attached or not: edit mode never moves the
+            -- attached bar to targetPosition)
             place = function()
                 self:Attach("target", SuuUI.GetAnchor("target"))
-            end,
-            onDrop = function(l: number, b: number, w: number, h: number): boolean
-                return self:DroppedTarget(l, b, w, h)
             end,
             -- attached again, at the default place and size
             reset = function()
@@ -389,10 +373,10 @@ class CastBarsModule extends Module<typeof(DEFAULTS)>
             end,
             action = {
                 label = function()
-                    return self:Get("detachTarget") and "Attach to target frame" or "Detach"
+                    return "Attach to target frame"
                 end,
                 onClick = function()
-                    self:DetachTarget(not self:Get("detachTarget"))
+                    self:DetachTarget(false)
                 end,
             },
         })
@@ -404,9 +388,6 @@ class CastBarsModule extends Module<typeof(DEFAULTS)>
 
         self:On("SUUUI_ANCHOR_CHANGED", function(_, name, frame)
             self:Attach(name, frame)
-            if name == "target" then
-                SuuUI.EditMode.Refresh()
-            end
         end)
         -- the target's bar follows the target frame's width, live
         self:On("SUUUI_SETTING_CHANGED", function(_, namespace, key)
