@@ -1,7 +1,8 @@
 -- Diagnostics/BlessingsProbe: "/suu probe blessings" records whether the
 -- blessing-assignment prefix "PLPWR" is registered (and registers it), the
 -- PLPWR messages heard (verb, channel, the sender's shape only), Symbols of
--- Kings in the bags, the blessing and aura spells known, what the group's
+-- Kings in the bags, the blessing and aura spells known, what the client
+-- says of Reagent Economy with and without Symbols, what the group's
 -- auras and range read like in and out of combat, and whether the engine
 -- drives a Cooldown from your blessing's duration (the swipe check).
 
@@ -72,6 +73,38 @@ local function onCommand()
     expect((you.answers.helpful or ""):find("read", 1, true)).never.toBeNil()
     expect(you.answers.inSpellRange).never.toBeNil()
     mock.setBag(0, nil)
+end
+
+@test("reagent: kept under the Symbol count of the moment, with Symbols and without, both kept")
+local function reagent()
+    mock.defineItem(probe.SYMBOL_ID, { name = "Symbol of Kings" })
+    mock.setBag(0, { slots = 4, items = { [1] = { id = probe.SYMBOL_ID, count = 3 } } })
+    probe.command("")
+    local withSymbols = assert(assert(store().reagent)["with Symbols"])
+    expect(withSymbols.symbols).toBe("readable: 3")
+    expect(withSymbols.class:find("^readable: ")).never.toBeNil()
+    expect(withSymbols.byName).never.toBeNil()
+    for _, id in ipairs(probe.REAGENT_IDS) do
+        local answers = assert(withSymbols.ids[tostring(id)])
+        expect(answers.isPlayerSpell).never.toBeNil()
+        expect(answers.isSpellKnown).never.toBeNil()
+        expect(answers.name).never.toBeNil()
+        expect(answers.description).never.toBeNil()
+    end
+    for _, name in ipairs({ "Greater Blessing of Wisdom", "Greater Blessing of Might", "Greater Blessing of Kings", "Blessing of Kings" }) do
+        local answers = assert(withSymbols.usable[name])
+        expect(answers.isSpellUsable).never.toBeNil()
+        expect(answers.isUsableSpell).never.toBeNil()
+        expect(answers.cost).never.toBeNil()
+    end
+    expect(#withSymbols.auras).toBe(0)
+    expect(table.concat(mock.printed(), "\n"):find("with Symbols", 1, true)).never.toBeNil()
+    -- the Symbols in the bank: a second answer, the first kept
+    mock.setBag(0, nil)
+    probe.command("")
+    local reagents = assert(store().reagent)
+    expect(assert(reagents["no Symbols"]).symbols).toBe("readable: 0")
+    expect(assert(reagents["with Symbols"]).symbols).toBe("readable: 3")
 end
 
 @test("messages: verb, channel, the sender's shape and combat; counted, the last kept")
