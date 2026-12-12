@@ -7,8 +7,9 @@ import * as mock from "wowlua:mock"
 import SuuUI from "/Core/API"
 import internal M from "/Units/AuctionHouse"
 import internal M as Ledger from "/Units/Ledger"
-import ORE, BLADE, RING, setUp, tearDown, plain from "./AuctionHouseHelpers"
+import ORE, BLADE, RING, setUp, tearDown, plain, key, house, open, search from "./AuctionHouseHelpers"
 import * as ahPrices from "/Units/AuctionHouse/Prices"
+import keyTooltip from "/Units/AuctionHouse/Common"
 import * as events from "/Core/Events"
 import * as settings from "/Core/Settings"
 import * as prices from "/Core/Prices"
@@ -108,6 +109,94 @@ local function tooltips()
     expect(hasLine(oreTooltip(), "^Auction house")).toBe(false)
     -- hooked once
     M:HookTooltips()
+end
+
+-- The blade's random enchants ("of the Owl", "of the Bear"): suffixed keys
+-- of their own in the house, kept together per item in the price store.
+local function owl(): ItemKey
+    local k = key(BLADE, 20)
+    k.itemSuffix = 14320
+    return k
+end
+
+local function keyLines(k: ItemKey): string[]
+    keyTooltip(UIParent, k)
+    local lines = {}
+    for i, l in ipairs(tipLines()) do
+        lines[i] = plain(l)
+    end
+    GameTooltip:Hide()
+    return lines
+end
+
+@test("over an auction house row of a random enchant: that row's own lowest buyout and how many are offered, not the item's every enchant together")
+local function variantRow()
+    local h = house()
+    local bear = key(BLADE, 20)
+    bear.itemSuffix = 14336
+    h.browse[#h.browse + 1] = { itemKey = owl(), minPrice = 349, totalQuantity = 1, containsOwnerItem = false }
+    h.browse[#h.browse + 1] = { itemKey = bear, minPrice = 200, totalQuantity = 17, containsOwnerItem = false }
+    open(h)
+    search("Test Blade")
+    -- the store: the item's every row together (the lowest, the units of them all)
+    local e = assert(M:LowestSeen(BLADE))
+    expect(e.price).toBe(200)
+    expect(e.qty).toBe(20)
+    local lines = keyLines(owl())
+    expect(hasLine(lines, "^Auction house · this variant$")).toBe(true)
+    expect(hasLine(lines, "^Lowest buyout = 3s 49c$")).toBe(true)
+    expect(hasLine(lines, "^Offered = 1$")).toBe(true)
+    expect(hasLine(lines, "^Offered = 20")).toBe(false)
+    expect(hasLine(lines, "^Most sell it for")).toBe(false)
+    M:Set("tipOffered", false)
+    expect(hasLine(keyLines(owl()), "^Offered")).toBe(false)
+    M:Set("tipOffered", true)
+    -- the row without a suffix: the item's block, as kept
+    lines = keyLines(key(BLADE, 20))
+    expect(hasLine(lines, "^Auction house · " .. SuuUI.Prices.When(time()) .. "$")).toBe(true)
+    expect(hasLine(lines, "^Offered = 20$")).toBe(true)
+    -- the same item elsewhere: not the key's, the item's
+    GameTooltip:SetOwner(UIParent, "ANCHOR_NONE")
+    GameTooltip:SetItemByID(BLADE)
+    expect(hasLine(tipLines(), "this variant")).toBe(false)
+    GameTooltip:Hide()
+end
+
+@test("a random enchant without its own numbers (its row not among the results, an item elsewhere named for its enchant): the item's block, said to be of all its variants")
+local function allVariants()
+    -- the key's row not among the house's results (the blade's own only)
+    open()
+    search("Test Blade")
+    local lines = keyLines(owl())
+    expect(hasLine(lines, "^Auction house · all variants · " .. SuuUI.Prices.When(time()) .. "$")).toBe(true)
+    expect(hasLine(lines, "^Lowest buyout = 5g$")).toBe(true)
+    expect(hasLine(lines, "^Offered = 2$")).toBe(true)
+    -- a tooltip of the item under its enchant's name (a bag's, a link's)
+    local heads: string[] = {}
+    local tip: GameTooltip = mock.partial({
+        AddLine = function(_: unknown, text: string)
+            heads[#heads + 1] = text
+        end,
+        AddDoubleLine = mock.spy(),
+        GetItem = function(): (string, string)
+            return "Test Blade of the Owl", "item:" .. BLADE
+        end,
+    })
+    M:AddTooltipPrices(tip, { id = BLADE })
+    expect(heads[2]).toBe("Auction house · all variants · " .. SuuUI.Prices.When(time()))
+    -- under the item's own name: the item's block
+    heads = {}
+    local own: GameTooltip = mock.partial({
+        AddLine = function(_: unknown, text: string)
+            heads[#heads + 1] = text
+        end,
+        AddDoubleLine = mock.spy(),
+        GetItem = function(): (string, string)
+            return "Test Blade", "item:" .. BLADE
+        end,
+    })
+    M:AddTooltipPrices(own, { id = BLADE })
+    expect(heads[2]).toBe("Auction house · " .. SuuUI.Prices.When(time()))
 end
 
 @test("the price memory called directly: a price seen, kept in the price store, the newest look read back; what a list of offers says, past a cheap few")
