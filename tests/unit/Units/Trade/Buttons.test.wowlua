@@ -1,0 +1,95 @@
+-- Units/Trade/Buttons: Trade and Cancel in SuuUI's look without touching
+-- Trade's click: its scripts and methods still Blizzard's, its art faded,
+-- the labels in SuuUI's fonts (again on a theme change), Trade quiet with
+-- the alert glyph when the offer changed, "Waiting for" with a name or the
+-- other player.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as tbl from "wowlua:table"
+import SuuUI from "/Core/API"
+import internal M from "/Units/Trade"
+import BUTTON_H from "/Units/Trade/Buttons"
+import themeChanged from "../../UI/WindowsHelpers"
+import openTrade, closeTrade from "./TradeHelpers"
+
+local field = tbl.field
+
+-- A colour read back is the token's (to the colour's precision).
+local function expectColor(got: number[], token: string)
+    local want = { SuuUI.UI.RGBA(token) }
+    for i = 1, 4 do
+        expect(got[i]).toBeCloseTo(want[i], 3)
+    end
+end
+
+@afterEach
+local function cleanup()
+    closeTrade()
+end
+
+@test("Trade's scripts and methods stay Blizzard's: its click is AcceptTrade, nothing of SuuUI's written into it")
+local function untouched()
+    openTrade()
+    local b = TradeFrameTradeButton
+    expect(b:GetScript("OnClick")).toBe(AcceptTrade)
+    for _, script in ipairs({ "OnClick", "OnEnter", "OnLeave", "OnMouseDown", "OnMouseUp", "PreClick", "PostClick" }) do
+        expect(issecurevariable(b, script)).toBe(true)
+    end
+    for _, key in ipairs({ "Enable", "Disable", "SetEnabled", "Click", "enabled", "warningTooltip" }) do
+        expect(issecurevariable(b, key)).toBe(true)
+    end
+    -- its art faded, SuuUI's fill and edge on it, SuuUI's height
+    expect((assert(field(b, "Left") :: Region?)):GetAlpha()).toBe(0)
+    expect((assert(field(b, "Middle") :: Region?)):GetAlpha()).toBe(0)
+    expect(b:GetHeight()).toBeCloseTo(BUTTON_H)
+    expect(assert(M.buttons).tradeLook ~= nil).toBe(true)
+end
+
+@test("the labels in SuuUI's fonts: Trade on-signal, Cancel ink; copied again on a theme change")
+local function fonts()
+    openTrade()
+    local buttons = assert(M.buttons)
+    expect(TradeFrameTradeButton:GetNormalFontObject()).toBe(buttons.primaryFont)
+    expect(TradeFrameCancelButton:GetNormalFontObject()).toBe(buttons.quietFont)
+    expectColor({ buttons.primaryFont:GetTextColor() }, "on-signal")
+    expectColor({ buttons.quietFont:GetTextColor() }, "ink")
+    local copied = mock.spy()
+    mock.stub(buttons, "Fonts", copied)
+    themeChanged()
+    expect(copied).toHaveBeenCalled()
+end
+
+@test("Waiting for the other player's name, or \"the other player\" when the client doesn't tell it")
+local function waiting()
+    openTrade()
+    local buttons = assert(M.buttons)
+    M:SetAccepted(true, false)
+    expect(buttons.wait:GetText()).toBe("Waiting for Brannoc")
+    -- (the other player's name kept secret; every other unit's as the game has it)
+    local gameName = UnitName
+    mock.fake("UnitName", function(unit: string): ...unknown
+        if unit == "NPC" then
+            return mock.secret("Brannoc")
+        end
+        return gameName(unit)
+    end)
+    buttons:Draw()
+    expect(buttons.wait:GetText()).toBe("Waiting for the other player")
+    M:SetAccepted(false, false)
+    expect(buttons.wait:IsShown()).toBe(false)
+end
+
+@test("each button as wide as its label; Trade wider with the alert glyph")
+local function widths()
+    openTrade()
+    local buttons = assert(M.buttons)
+    local plain = TradeFrameTradeButton:GetWidth()
+    mock.stub(buttons, "Warned", function(): boolean
+        return true
+    end)
+    buttons:Draw()
+    expect(TradeFrameTradeButton:GetWidth()).toBeGreaterThan(plain)
+    expect(TradeFrameTradeButton:GetNormalFontObject()).toBe(buttons.quietFont)
+    expect(assert(buttons.alert):IsShown()).toBe(true)
+end

@@ -1,0 +1,283 @@
+-- Units/Trade/Rows.wowlua
+-- The trade window's rows (Units/Trade): Blizzard's seven item frames a
+-- side, where Blizzard puts them, in SuuUI's look. Each tradeable row: the
+-- slot (SuuUI's slot, its edge in the item's quality), the name on one
+-- line in its quality's colour, and under it one line, the first that
+-- applies: "You can't use this" (ember, the slot shaded ember), what the
+-- other player changed in a slot they had filled ("Changed: 2 → 1", arcane,
+-- the slot glowing arcane, until you accept), else the usual price ("~1g 10s
+-- each", "~14g") or "No price yet". The "Will not be traded" row (the
+-- seventh): the enchant on the item there or "Item not yet modified", in
+-- up to two lines; empty: "An item to be enchanted" (yours), "Nothing to
+-- enchant" (theirs). Your first empty row says how to put an item in while
+-- your side is empty.
+-- Blizzard's code fills the rows (names, icons, counts); Draw runs after it
+-- and reads the trade from the module's reader.
+
+import SuuUI from "/Core/API"
+import type ItemSlotSkin, Text, Border, SoftEdge from "/Core/API"
+import type TradeModule from "../Trade"
+import * as secret from "wowlua:secret"
+import * as tbl from "wowlua:table"
+import * as frames from "wowlua:frames"
+import * as offer from "./Offer"
+import type Side, SlotKey, TradeItem from "./Offer"
+
+local UI, T = SuuUI.UI, SuuUI.Tokens
+local S = T.space
+local field = tbl.field
+
+-- The name's and the second line's width: the row's room right of its slot
+-- inside the well.
+export const NAME_W = 102
+
+-- The words of the rows.
+export const WORDS = {
+    bad = "You can't use this",
+    hint = "Drop an item, or right-click one in your bags",
+    notModified = "Item not yet modified",
+    emptyYours = "An item to be enchanted",
+    emptyTheirs = "Nothing to enchant",
+}
+
+-- One row: Blizzard's item frame, its button and name, and SuuUI's parts.
+export type Row = {
+    side: Side,
+    slot: number,
+    item: Frame,
+    button: Frame,
+    name?: FontString,
+    skin: ItemSlotSkin,
+    -- the second line (tradeable rows), the two lines (the seventh)
+    sub: Text,
+    -- the edge and shade over the slot: ember (can't use it), arcane (changed)
+    mark: Frame,
+    markEdge: Border,
+    shade: Texture,
+    glow: SoftEdge,
+}
+
+-- The game's global names of a side's rows ("TradePlayerItem3").
+local function prefix(side: Side): string
+    return side == "player" and "TradePlayerItem" or "TradeRecipientItem"
+end
+
+export class Rows
+    readonly m: TradeModule
+    readonly frame: Frame
+    readonly rows: { player: Row[], target: Row[] } = { player = {}, target = {} }
+    -- what each of the other player's slots held (for what changed), and
+    -- the words for a slot that changed, until you accept or the trade ends
+    readonly seen: { [number]: SlotKey } = {}
+    readonly changes: { [number]: string } = {}
+
+    constructor(m: TradeModule, f: Frame)
+        self.m, self.frame = m, f
+        for _, side in ipairs({ "player", "target" } :: Side[]) do
+            for slot = 1, offer.ENCHANT_SLOT do
+                local row = self:Make(side, slot)
+                if row then
+                    self.rows[side][slot] = row
+                end
+            end
+        end
+        self:DrawAll()
+    end
+
+    -- A row restyled: Blizzard's slot and name art away, SuuUI's slot, the
+    -- name on one line, the second line under it.
+    function Make(side: Side, slot: number): Row?
+        local item = frames.find(prefix(side) .. slot)
+        local button = frames.find(prefix(side) .. slot .. "ItemButton")
+        if not (item and button) then
+            return nil
+        end
+        -- the slot's, the name frame's and the enchant icon's art
+        for _, t in ipairs(frames.textures(item)) do
+            t:SetAlpha(0)
+        end
+        local skin = UI.SkinItemSlot(button)
+        -- (Blizzard's "item changed" flash: SuuUI's own mark says it)
+        local alert = frames.asFrame(field(button, "Alert"))
+        if alert then
+            alert:SetAlpha(0)
+        end
+        local name = frames.asFontString(field(_G, prefix(side) .. slot .. "Name"))
+        local enchant = slot == offer.ENCHANT_SLOT
+        local sub = UI.Text(item, "caption", "ink-muted")
+        sub:SetWidth(NAME_W)
+        sub:SetJustifyH("LEFT")
+        if enchant then
+            -- (Blizzard's colour-coded line out of sight; SuuUI's two lines)
+            if name then
+                name:SetAlpha(0)
+            end
+            sub:SetWordWrap(true)
+            sub:SetMaxLines(2)
+            sub:SetPoint("LEFT", button, "RIGHT", S["space-4"], 0)
+        elseif name then
+            SuuUI.Fonts.Apply(name, "label")
+            name:SetShadowOffset(0, 0)
+            name:SetWordWrap(false)
+            name:SetJustifyH("LEFT")
+            name:SetJustifyV("MIDDLE")
+            name:SetSize(NAME_W, T.type.label.lineHeight)
+            sub:SetPoint("TOPLEFT", name, "BOTTOMLEFT", 0, 0)
+        end
+        -- the mark over the slot (above SuuUI's slot edge)
+        local mark = CreateFrame("Frame", nil, button)
+        mark:SetAllPoints(button)
+        mark:SetFrameLevel(button:GetFrameLevel() + 2)
+        local shade = mark:CreateTexture(nil, "ARTWORK")
+        shade:SetPoint("TOPLEFT", 1, -1)
+        shade:SetPoint("BOTTOMRIGHT", -1, 1)
+        UI.PaintFill(shade, "ember", 0.35)
+        local glow = UI.Shadow(mark, "glow-arcane")
+        mark:Hide()
+        return {
+            side = side,
+            slot = slot,
+            item = item,
+            button = button,
+            name = name,
+            skin = skin,
+            sub = sub,
+            mark = mark,
+            markEdge = UI.Border(mark, "ember"),
+            shade = shade,
+            glow = glow,
+        }
+    end
+
+    function DrawAll()
+        for _, side in ipairs({ "player", "target" } :: Side[]) do
+            for slot = 1, offer.ENCHANT_SLOT do
+                self:Draw(side, slot)
+            end
+        end
+    end
+
+    -- What changed in one of the other player's slots: the words kept until
+    -- you accept or the trade ends.
+    function Track(slot: number, it: TradeItem?)
+        local words = offer.changeWords(self.seen[slot], it)
+        if words then
+            self.changes[slot] = words
+        elseif not it then
+            self.changes[slot] = nil
+        end
+        local key = offer.keyOf(it)
+        -- (a slot never filled keeps no key: the first item isn't a change)
+        if it or self.seen[slot] then
+            self.seen[slot] = key
+        end
+    end
+
+    -- Once you accepted: what changed has been seen.
+    function ClearChanges()
+        for slot in pairs(self.changes) do
+            self.changes[slot] = nil
+        end
+        self:DrawAll()
+    end
+
+    -- The trade ended.
+    function Forget()
+        for slot in pairs(self.seen) do
+            self.seen[slot] = nil
+        end
+        for slot in pairs(self.changes) do
+            self.changes[slot] = nil
+        end
+    end
+
+    -- One row after Blizzard filled it.
+    function Draw(side: Side, slot: number)
+        local row = self.rows[side][slot]
+        if not row then
+            return
+        end
+        local m = self.m
+        local it = m.reader.item(side, slot)
+        local tex = row.skin.icon:GetTexture()
+        row.skin:SetItem(it and {
+            -- (an icon the client keeps secret: the one Blizzard put there)
+            icon = it.icon or secret.asNumber(tex) or secret.asString(tex),
+            count = it.count,
+            quality = offer.qualityName(it.quality),
+        } or nil)
+        if slot == offer.ENCHANT_SLOT then
+            self:DrawEnchant(row, it)
+            return
+        end
+        if side == "target" then
+            self:Track(slot, it)
+        end
+        local bad = it ~= nil and side == "target" and not it.usable
+        local changed = side == "target" and self.changes[slot] or nil
+        local name = row.name
+        if name and it then
+            -- (the name read: Blizzard's own text is the same; a secret one
+            -- stays Blizzard's)
+            if it.name then
+                name:SetText(it.name)
+            end
+            UI.Paint(name, bad and "ember-text" or ("quality-" .. (offer.qualityName(it.quality) or "common")))
+        end
+        local text: string?, color = nil, "ink-muted"
+        if it then
+            if bad then
+                text, color = WORDS.bad, "ember-text"
+            elseif changed then
+                text, color = changed, "arcane"
+            else
+                text, color = offer.priceLine(it, it.itemID and m:Usual(it.itemID) or nil)
+            end
+        elseif side == "player" and slot == 1 and #m:Items("player") == 0 and not m.youAccepted then
+            -- the hint on your first row while your side is empty (one line
+            -- across the row: there is no name)
+            text, color = WORDS.hint, "ink-faint"
+        end
+        row.sub:SetValue(text or "")
+        row.sub:SetColor(color)
+        row.sub:SetVisible(text ~= nil)
+        -- the hint has the row to itself; an item's line sits under its name
+        row.sub:ClearAllPoints()
+        if not it then
+            row.sub:SetWordWrap(true)
+            row.sub:SetMaxLines(2)
+            row.sub:SetPoint("LEFT", row.button, "RIGHT", S["space-4"], 0)
+        else
+            row.sub:SetWordWrap(false)
+            row.sub:SetMaxLines(1)
+            if name then
+                -- the two lines centred on the slot (16 + 14 in a 37px row)
+                local lines = T.type.label.lineHeight + (text and T.type.caption.lineHeight or 0)
+                name:ClearAllPoints()
+                name:SetPoint("TOPLEFT", row.button, "TOPRIGHT", S["space-4"], -math.floor((row.button:GetHeight() - lines) / 2))
+                row.sub:SetPoint("TOPLEFT", name, "BOTTOMLEFT", 0, 0)
+            end
+        end
+        -- the mark over the slot
+        row.mark:SetShown(bad or changed ~= nil)
+        row.markEdge:SetColor(bad and "ember" or "arcane")
+        row.shade:SetShown(bad)
+        row.glow:SetShown(not bad and changed ~= nil)
+    end
+
+    -- The seventh row: the enchant on the item there, in up to two lines.
+    function DrawEnchant(row: Row, it: TradeItem?)
+        local text: string = row.side == "player" and WORDS.emptyYours or WORDS.emptyTheirs
+        local style, color = "caption", "ink-faint"
+        if it and it.enchant then
+            text, style, color = it.enchant, "label", "ink"
+        elseif it then
+            text, style, color = WORDS.notModified, "caption", "ink-muted"
+        end
+        row.sub:SetStyle(style)
+        row.sub:SetColor(color)
+        row.sub:SetValue(text)
+        row.sub:SetVisible(true)
+        row.mark:Hide()
+    end
+end

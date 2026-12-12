@@ -1,0 +1,135 @@
+-- Diagnostics/TradeProbe: "/suu probe trade" records, on the trade's
+-- events, which frames are protected and which around the money field are
+-- forbidden, whether Trade's click is still AcceptTrade with SuuUI's skin
+-- on, what addon code wrote, the kind (never the value) of the other
+-- player's name, the money and each slot's item info; clicks on Trade and
+-- the accepts after them; blocked actions.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import field from "wowlua:table"
+import * as DB from "/Core/DB"
+import * as probe from "/Diagnostics/TradeProbe"
+import type Store, Snapshot from "/Diagnostics/TradeProbe"
+import command as probeCommand, TOPICS from "/Diagnostics/Probe"
+import expectNoErrors from "../../helpers"
+
+local function store(): Store
+    return assert(field(DB.probe, "trade")) :: Store
+end
+
+local function last(): Snapshot
+    local list = store().snapshots
+    return assert(list[#list])
+end
+
+local other: mock.MockUnit? = nil
+
+local function openTrade()
+    local o = other
+    if not o then
+        o = mock.spawnUnit({ name = "Brannoc", reaction = "friendly", class = "WARRIOR" })
+        other = o
+    end
+    o:setDistance(3)
+    o:openTrade()
+    mock.advanceTime(0.5)
+end
+
+@afterEach
+local function cleanup()
+    if TradeFrame:IsShown() then
+        CloseTrade()
+        mock.advanceTime(0.5)
+    end
+    probe.disarm()
+    probe.command("reset")
+    mock.hover(nil)
+    expectNoErrors()
+end
+
+@test("registered as a /suu probe topic")
+local function registered()
+    expect(table.concat(TOPICS, " "):find("trade", 1, true) ~= nil).toBe(true)
+    probeCommand("trade")
+    expect(probe.isArmed()).toBe(true)
+    expect(last().event).toBe("command")
+end
+
+@test("a value by its kind only, never itself")
+local function kinds()
+    expect(probe.kind("Brannoc")).toBe("string")
+    expect(probe.kind(12)).toBe("number")
+    expect(probe.kind(nil)).toBe("nil")
+    expect(probe.kind(mock.secret("Brannoc"))).toBe("secret")
+end
+
+@test("on the trade's events: protected frames, the money field's neighbours, Trade's click, SuuUI's skin, the values' kinds")
+local function snapshots()
+    probe.command("")
+    openTrade()
+    local s = store()
+    expect(s.counts.TRADE_SHOW).toBe(1)
+    local snap = last()
+    expect(snap.shown).toBe(true)
+    expect(snap.protected.TradeFrame ~= nil).toBe(true)
+    expect(snap.protected.CharacterFrame ~= nil).toBe(true)
+    expect(snap.protected.ClassTrainerFrame ~= nil).toBe(true)
+    for _, name in ipairs(probe.NEAR_MONEY) do
+        expect(snap.forbidden[name] ~= nil).toBe(true)
+    end
+    expect(snap.forbidden.TradePlayerItemsInset).toBe("allowed")
+    expect(snap.children.total).toBeGreaterThan(0)
+    expect(snap.onClick).toBe("AcceptTrade")
+    expect(snap.skinned).toBe(true)
+    -- kinds only: no name, no amount stored
+    expect(snap.values.npcName).toBe("name=string realm=nil")
+    expect(snap.values.targetMoney).toBe("copper=number")
+    expect(assert(snap.slots.target1):find("name=nil", 1, true) ~= nil).toBe(true)
+    expect(snap.slots.player7Link).toBe("link=nil")
+    -- what addon code wrote among the trade's values: a list, never an error
+    expect(type(snap.tainted)).toBe("table")
+    CloseTrade()
+    mock.advanceTime(0.5)
+    expect(store().counts.TRADE_CLOSED).toBe(1)
+end
+
+@test("an accept after a click on Trade counts as the click's; one without a click does not")
+local function accepts()
+    probe.command("")
+    openTrade()
+    -- no click: not counted
+    probe.acceptUpdate(1, 0)
+    expect(store().acceptsAfterClick).toBe(0)
+    expect(store().accepts[1].afterClick).toBe(false)
+    -- the mouse let go over Trade
+    mock.hover(TradeFrameTradeButton)
+    probe.mouseUp()
+    expect(store().clicks).toBe(1)
+    probe.acceptUpdate(1, 0)
+    expect(store().acceptsAfterClick).toBe(1)
+    -- (too long after the click: not the click's)
+    probe.mouseUp()
+    mock.advanceTime(probe.CLICK_WINDOW + 1)
+    probe.acceptUpdate(1, 1)
+    expect(store().acceptsAfterClick).toBe(1)
+    -- the mouse elsewhere: no click
+    mock.hover(nil)
+    probe.mouseUp()
+    expect(store().clicks).toBe(2)
+end
+
+@test("blocked actions recorded with the addon and the function, and whether a trade was open")
+local function blockedActions()
+    probe.command("")
+    openTrade()
+    mock.fireEvent("ADDON_ACTION_BLOCKED", "SomeAddon", "AcceptTrade()")
+    local b = assert(store().blocked[1])
+    expect(b.event).toBe("ADDON_ACTION_BLOCKED")
+    expect(b.addon).toBe("SomeAddon")
+    expect(b.fn).toBe("AcceptTrade()")
+    expect(b.trading).toBe(true)
+    probe.command("off")
+    mock.fireEvent("ADDON_ACTION_FORBIDDEN", "SomeAddon", "AcceptTrade()")
+    expect(#store().blocked).toBe(1)
+end

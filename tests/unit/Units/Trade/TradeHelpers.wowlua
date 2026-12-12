@@ -1,0 +1,84 @@
+-- tests/unit/Units/Trade/TradeHelpers.wowlua
+-- Shared by the Units/Trade tests (Trade, Shell, Rows, Buttons).
+--
+--   trade              the trade the module reads in place of the game's
+--                      (the emulator's trades are empty): items by side and
+--                      slot, each side's money
+--   useFakeTrade()     the module reads `trade`
+--   openTrade()        a trade opened the game's way (the other player beside
+--                      you accepted your request)
+--   closeTrade()       after each test: the trade closed, the game's reader
+--                      back, `trade` emptied, no errors
+--   item(id, name, count, more)  an item for a slot
+--   row(side, slot)    the module's row; head(side) a side's head
+
+import * as mock from "wowlua:mock"
+import internal M from "/Units/Trade"
+import * as offer from "/Units/Trade/Offer"
+import type TradeItem, Side from "/Units/Trade/Offer"
+import type Row from "/Units/Trade/Rows"
+import type Head from "/Units/Trade/Shell"
+import expectNoErrors from "../../../helpers"
+
+export type FakeTrade = {
+    player: { [number]: TradeItem },
+    target: { [number]: TradeItem },
+    money: { player?: number, target?: number },
+}
+export const trade: FakeTrade = { player = {}, target = {}, money = { player = 0, target = 0 } }
+
+export function useFakeTrade()
+    M.reader = {
+        item = function(side: Side, slot: number): TradeItem?
+            return trade[side][slot]
+        end,
+        money = function(side: Side): number?
+            return side == "player" and trade.money.player or trade.money.target
+        end,
+    }
+end
+
+export function item(id: number, name: string, count: number?, more: { quality?: number, usable?: boolean, enchant?: string }?): TradeItem
+    local o = more or {}
+    return {
+        itemID = id,
+        name = name,
+        icon = 134400,
+        count = count or 1,
+        quality = o.quality or 1,
+        usable = o.usable ~= false,
+        enchant = o.enchant,
+    }
+end
+
+local other: mock.MockUnit? = nil
+
+export function openTrade()
+    local o = other
+    if not o then
+        o = mock.spawnUnit({ name = "Brannoc", reaction = "friendly", class = "WARRIOR" })
+        other = o
+    end
+    o:setDistance(3)
+    o:openTrade()
+    mock.advanceTime(0.5)
+end
+
+export function closeTrade()
+    if TradeFrame:IsShown() then
+        CloseTrade()
+    end
+    mock.advanceTime(0.5)
+    M.reader = offer.GAME
+    trade.player, trade.target, trade.money = {}, {}, { player = 0, target = 0 }
+    mock.resetSpies()
+    expectNoErrors()
+end
+
+export function row(side: Side, slot: number): Row
+    return assert(assert(M.rows).rows[side][slot])
+end
+
+export function head(side: Side): Head
+    return assert(M.shell).sides[side].head
+end

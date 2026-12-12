@@ -5,7 +5,9 @@
 ### New
 
 - Addon buttons: one round button on the minimap's ring (upper right) gathers every addon's minimap button into a list with their names and a search. Click it to open the list (new buttons first, marked until you've seen them); click a button in it as you would on the ring. Right-click it for Settings › Minimap › Addon buttons, where each button can stay gathered, go back on the ring or be hidden, and where you can turn it off; changes apply at once. Blizzard's own minimap buttons and the addon compartment stay as they are.
-- For plugin authors (API 0.52): a window can lead the row of windows under the micro menu (`lead` for `SuuUI.UI.SkinWindow`), and your own windows can join that row (`under` and `lead` for `SuuUI.UI.WindowFrame`).
+- Trade window: the trade window in SuuUI's look, both sides side by side under their names, with "Accepted" in green once a side has accepted. Under each item's name is its usual price from the auction house prices SuuUI has seen ("~1g 10s each" for a stack), and each side's head shows about what it is worth: its items at their usual prices plus its money ("Worth at least" while an item has no price yet). An item you can't use says so, and an item the other player changes after putting it in shows what changed ("Changed: 2 → 1") until you accept. When the other player has changed their offer, the Trade button turns amber with a warning sign. The trade window opens first in the row of windows under the micro menu, the Character window moving aside. The money you give stays the game's own field: the game doesn't let addons change it.
+- Bags: your bags open when a trade starts and close when it ends, as at a vendor or the mailbox (bags you had open before stay open).
+- For plugin authors (API 0.52): a window can lead the row of windows under the micro menu (`lead` for `SuuUI.UI.SkinWindow`), and your own windows can join that row (`under` and `lead` for `SuuUI.UI.WindowFrame`). Two new glyphs: `trade` and `alert`.
 
 ### Changed
 

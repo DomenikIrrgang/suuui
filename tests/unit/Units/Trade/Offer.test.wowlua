@@ -1,0 +1,156 @@
+-- Units/Trade/Offer: the trade read from the game (empty slots, money), and
+-- the words the window says: coins, a row's price line, a side's worth, what
+-- changed in a slot.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as offer from "/Units/Trade/Offer"
+import type TradeItem, Side from "/Units/Trade/Offer"
+import openTrade, closeTrade, item from "./TradeHelpers"
+
+@afterEach
+local function cleanup()
+    closeTrade()
+end
+
+@test("amounts as the design writes them: the coins that aren't 0, copper alone under a silver")
+local function coins()
+    expect(offer.coins(125000)).toBe("12g 50s")
+    expect(offer.coins(11000)).toBe("1g 10s")
+    expect(offer.coins(140000)).toBe("14g")
+    expect(offer.coins(8500)).toBe("85s")
+    expect(offer.coins(40)).toBe("40c")
+    expect(offer.coins(10001)).toBe("1g 1c")
+    expect(offer.coins(0)).toBe("0c")
+    expect(offer.coins(-5)).toBe("0c")
+end
+
+@test("a row's price line: the price of one for a stack, the price for one item, No price yet, nothing for an item not read")
+local function priceLine()
+    local stack, one = item(90701, "Bolt of Cloth", 20), item(90702, "Pattern", 1)
+    expect(offer.priceLine(stack, 11000)).toBe("~1g 10s each")
+    expect(offer.priceLine(one, 140000)).toBe("~14g")
+    local text, color = offer.priceLine(one, nil)
+    expect(text).toBe("No price yet")
+    expect(color).toBe("ink-faint")
+    local _, muted = offer.priceLine(one, 140000)
+    expect(muted).toBe("ink-muted")
+    local unread: TradeItem = { count = 1, usable = true }
+    expect(offer.priceLine(unread, 5)).toBe(nil)
+end
+
+@test("a side's worth: items × count at the usual price plus the money; at least while an item has no price; none for an empty side")
+local function worth()
+    local prices: { [number]: number } = { [1] = 11000, [2] = 95000 }
+    local function usual(id: number): number?
+        return prices[id]
+    end
+    local w = offer.worth({ item(1, "a", 20), item(2, "b", 2) }, usual, 50000)
+    expect(w.copper).toBe(20 * 11000 + 2 * 95000 + 50000)
+    expect(w.atLeast).toBe(false)
+    expect(w.none).toBe(false)
+    expect({ offer.worthWords(w) }).toEqual({ "Worth about", "46g" })
+    -- an item without a price: at least
+    local partly = offer.worth({ item(1, "a", 1), item(3, "c", 4) }, usual, 0)
+    expect(partly.atLeast).toBe(true)
+    expect({ offer.worthWords(partly) }).toEqual({ "Worth at least", "1g 10s" })
+    -- an item the client didn't tell (no ID): at least
+    local unread: TradeItem = { count = 1, usable = true }
+    expect(offer.worth({ unread }, usual, 10000).atLeast).toBe(true)
+    -- money not known: at least
+    expect(offer.worth({ item(1, "a", 1) }, usual, nil).atLeast).toBe(true)
+    -- nothing priced and no money: no total
+    local empty = offer.worth({}, usual, 0)
+    expect(empty.none).toBe(true)
+    expect(offer.worthWords(empty)).toBe(nil)
+    expect(offer.worth({ item(3, "c", 1) }, usual, 0).none).toBe(true)
+    -- money alone
+    expect({ offer.worthWords(offer.worth({}, usual, 125000)) }).toEqual({ "Worth about", "12g 50s" })
+end
+
+@test("what changed in a slot: another count, another item, one put into an emptied slot; nothing for the first item or when too little is known")
+local function changes()
+    local two = offer.keyOf(item(5, "Metal Bar", 2))
+    expect(offer.changeWords(two, item(5, "Metal Bar", 1))).toBe("Changed: 2 → 1")
+    expect(offer.changeWords(two, item(6, "Other Bar", 2))).toBe("Changed")
+    expect(offer.changeWords(two, item(5, "Metal Bar", 2))).toBe(nil)
+    -- the first item into a slot: no change (Blizzard alerts from the second)
+    expect(offer.changeWords(nil, item(5, "Metal Bar", 2))).toBe(nil)
+    -- an emptied slot filled again
+    expect(offer.changeWords(offer.keyOf(nil), item(5, "Metal Bar", 2))).toBe("Changed")
+    -- the slot empty now: nothing to show on it
+    expect(offer.changeWords(two, nil)).toBe(nil)
+    -- by name when the client told no ID
+    local byName: TradeItem = { name = "Metal Bar", count = 1, usable = true }
+    expect(offer.changeWords({ name = "Metal Bar", count = 2 }, byName)).toBe("Changed: 2 → 1")
+    -- neither ID nor name: can't tell
+    local unread: TradeItem = { count = 1, usable = true }
+    expect(offer.changeWords({ count = 2 }, unread)).toBe(nil)
+    expect(offer.keyOf(nil)).toEqual({ count = 0 })
+end
+
+@test("an item's ID from its link, its quality by name")
+local function links()
+    expect(offer.idOfLink("|cff1eff00|Hitem:12360::::::::60:::::|h[Arcanite Bar]|h|r")).toBe(12360)
+    expect(offer.idOfLink(nil)).toBe(nil)
+    expect(offer.idOfLink("nothing")).toBe(nil)
+    expect(offer.qualityName(0)).toBe("poor")
+    expect(offer.qualityName(3)).toBe("rare")
+    expect(offer.qualityName(nil)).toBe(nil)
+end
+
+@test("the game's trade read: empty slots read as none, each side's money in copper")
+local function game()
+    openTrade()
+    for _, side in ipairs({ "player", "target" } :: Side[]) do
+        for slot = 1, offer.ENCHANT_SLOT do
+            expect(offer.GAME.item(side, slot)).toBe(nil)
+        end
+        expect(offer.GAME.money(side)).toBe(0)
+        expect(offer.sideItems(offer.GAME, side)).toEqual({})
+    end
+end
+
+@test("a slot's item read: its ID from the info or else the link; a value the client keeps secret reads as not known")
+local function read()
+    -- (the trade closed: no Blizzard code runs the faked functions)
+    mock.fake("GetTradeTargetItemInfo", function(slot: number): ...unknown
+        if slot == 1 then
+            return "Metal Bar", 133219, 2, 2, false, nil, 12360
+        elseif slot == 2 then
+            return mock.secret("Hidden Thing"), 134400, mock.secret(3), 3, mock.secret(true), nil, 0
+        end
+        return nil, nil, 0, nil, nil, nil, 0
+    end)
+    mock.fake("GetTradeTargetItemLink", function(slot: number): string?
+        return slot == 2 and "|Hitem:90799::::::::60:::::|h[Hidden Thing]|h" or nil
+    end)
+    mock.fake("GetTradePlayerItemInfo", function(slot: number): ...unknown
+        if slot == 7 then
+            return "Wardplate", 134400, 1, 4, "Enchant Chest - Greater Stats", false, false, 90704
+        end
+        return nil, nil, 0, nil, nil, false, false, 0
+    end)
+    mock.fake("GetTargetTradeMoney", function(): unknown
+        return mock.secret(125000)
+    end)
+    local bar = assert(offer.GAME.item("target", 1))
+    expect(bar.itemID).toBe(12360)
+    expect(bar.name).toBe("Metal Bar")
+    expect(bar.count).toBe(2)
+    expect(bar.usable).toBe(false)
+    -- secret: the name and count not known, usable said nothing against;
+    -- the ID from the link
+    local hidden = assert(offer.GAME.item("target", 2))
+    expect(hidden.name).toBe(nil)
+    expect(hidden.count).toBe(1)
+    expect(hidden.usable).toBe(true)
+    expect(hidden.itemID).toBe(90799)
+    expect(offer.GAME.item("target", 3)).toBe(nil)
+    -- your not-traded slot's enchant comes fifth
+    local plate = assert(offer.GAME.item("player", 7))
+    expect(plate.enchant).toBe("Enchant Chest - Greater Stats")
+    expect(plate.usable).toBe(true)
+    expect(offer.GAME.money("target")).toBe(nil)
+    expect(#offer.sideItems(offer.GAME, "target")).toBe(2)
+end

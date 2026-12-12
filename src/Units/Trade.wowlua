@@ -1,0 +1,195 @@
+-- Units/Trade.wowlua
+-- The trade window in SuuUI's look (design "Trade window" A, decided
+-- 2026-12-12): Blizzard's TradeFrame restyled in place, as the trainer and
+-- the character window are, not a window of SuuUI's own. On Forever the
+-- money you give is a forbidden field (TradePlayerInputMoneyFrame), and
+-- setting the money or accepting the trade are restricted: the field keeps
+-- Blizzard's art where Blizzard puts it, and Trade stays Blizzard's own
+-- button (its click untouched, only its look changed).
+--   SuuUI's header (the trade glyph, "Trade", close), no tabs; 16px taller
+--   than Blizzard's (the "Will not be traded" row gets a whole row)
+--   two columns, you and the other player (by name only), six rows each:
+--   the slot, the name on one line and under it the item's usual price
+--   from the shared price store, "You can't use this" or what changed
+--   each side's head: its name, "Accepted" (fel) once it accepted, "You
+--   give" or "You get", and what the side is worth at the usual prices
+--   Trade and Cancel at the foot; the offer-changed warning on Trade
+-- It leads the window row under the micro menu (SkinWindow's `lead`).
+-- A built-in module written against the public API only.
+--
+-- This file is the module: its state, its lifecycle and the hooks that draw
+-- the window after Blizzard's code has filled it. The parts beside it:
+--   Trade/Offer    the trade read (items, money) and the words about it
+--   Trade/Shell    the window: header, art away, wells, the heads, the
+--                  other player's money, the accepted edges
+--   Trade/Rows     the slots and their names and second lines, the "Will
+--                  not be traded" row, what changed
+--   Trade/Buttons  Trade and Cancel in SuuUI's look, the warning, "Waiting
+--                  for …"
+
+import SuuUI, Module from "/Core/API"
+import type WindowChrome from "/Core/API"
+import * as secret from "wowlua:secret"
+import * as frames from "wowlua:frames"
+import * as offer from "./Trade/Offer"
+import type Reader, Side, TradeItem from "./Trade/Offer"
+import Shell from "./Trade/Shell"
+import Rows from "./Trade/Rows"
+import Buttons from "./Trade/Buttons"
+
+local asNumber = secret.asNumber
+local chromeOf = SuuUI.UI.WindowChrome
+
+local DEFAULTS = {}
+
+export class TradeModule extends Module<typeof(DEFAULTS)>
+    -- where the window reads the trade from (the game's; a test hands it one)
+    reader: Reader = offer.GAME
+    chrome: WindowChrome? = nil
+    shell: Shell? = nil
+    rows: Rows? = nil
+    buttons: Buttons? = nil
+    -- who accepted (Blizzard's TradeFrame_SetAcceptState)
+    youAccepted: boolean = false
+    theyAccepted: boolean = false
+
+    constructor()
+        super({
+            id = "trade",
+            name = "Trade window",
+            description = "The trade window in SuuUI's look: both sides side by side, each item's usual price and what each side is worth.",
+            api = "0.52",
+            reloadToToggle = true,
+            defaults = DEFAULTS,
+        })
+    end
+
+    -- An item's usual price (copper for one) from the shared price store.
+    function Usual(itemID: number): number?
+        return SuuUI.Prices.Usual(itemID)
+    end
+
+    -- A side's six slots' items (the empty ones left out).
+    function Items(side: Side): TradeItem[]
+        return offer.sideItems(self.reader, side)
+    end
+
+    function Skin()
+        local f = frames.find("TradeFrame")
+        if not f or chromeOf(f) then
+            return
+        end
+        local shell = Shell.new(self, f)
+        self.shell = shell
+        self.chrome = shell.chrome
+        self.rows = Rows.new(self, f)
+        self.buttons = Buttons.new(self, f)
+    end
+
+    -- One slot drawn again (after Blizzard filled it), with its side's head.
+    function DrawSlot(side: Side, slot: number?)
+        local rows, shell = self.rows, self.shell
+        if not (rows and shell and slot) then
+            return
+        end
+        rows:Draw(side, slot)
+        shell:DrawHead(side)
+    end
+
+    -- Everything drawn again.
+    function DrawAll()
+        local rows, shell, buttons = self.rows, self.shell, self.buttons
+        if not (rows and shell and buttons) then
+            return
+        end
+        rows:DrawAll()
+        shell:DrawHeads()
+        buttons:Draw()
+    end
+
+    -- Who accepted: the edges, the heads, the buttons; what changed is
+    -- seen once you accept.
+    function SetAccepted(you: boolean, they: boolean)
+        self.youAccepted, self.theyAccepted = you, they
+        local rows = self.rows
+        if rows and you then
+            rows:ClearChanges()
+        end
+        self:DrawAll()
+    end
+
+    -- A trade that ended: nothing accepted, nothing changed.
+    function Clear()
+        self.youAccepted, self.theyAccepted = false, false
+        local rows = self.rows
+        if rows then
+            rows:Forget()
+        end
+    end
+
+    override function OnEnable()
+        self:Skin()
+        if not self.shell then
+            return
+        end
+        -- (each after Blizzard's own code has filled the window: Blizzard's
+        -- functions hooked, never replaced, and Trade's click never touched)
+        self:SecureHook("TradeFrame_UpdatePlayerItem", function(id: unknown)
+            self:DrawSlot("player", asNumber(id))
+        end)
+        self:SecureHook("TradeFrame_UpdateTargetItem", function(id: unknown)
+            self:DrawSlot("target", asNumber(id))
+        end)
+        self:SecureHook("TradeFrame_Update", function()
+            self:SetAccepted(false, false)
+        end)
+        self:SecureHook("TradeFrame_SetAcceptState", function(you: unknown, they: unknown)
+            self:SetAccepted(asNumber(you) == 1, asNumber(they) == 1)
+        end)
+        for _, name in ipairs({
+            "TradeFrame_UpdateWarnings",
+            "TradeFrameTradeButton_Enable",
+            "TradeFrameTradeButton_Disable",
+            "TradeFrameTradeButton_SetToEnabledState",
+        }) do
+            self:SecureHook(name, function()
+                local buttons = self.buttons
+                if buttons then
+                    buttons:Draw()
+                end
+            end)
+        end
+        -- the money each side gives
+        for _, e in ipairs({ "PLAYER_TRADE_MONEY", "TRADE_MONEY_CHANGED" }) do
+            self:OnGameEvent(e, function()
+                local shell = self.shell
+                if shell then
+                    shell:DrawHeads()
+                end
+            end)
+        end
+        self:OnGameEvent("TRADE_CLOSED", function()
+            self:Clear()
+        end)
+        -- a price learned while the window is open
+        for _, e in ipairs({ "SUUUI_PRICE_CHANGED", "SUUUI_PRICES_SCANNED" }) do
+            self:On(e, function()
+                local f = frames.find("TradeFrame")
+                if f and f:IsShown() then
+                    self:DrawAll()
+                end
+            end)
+        end
+        -- a theme's text styles: Trade's and Cancel's fonts copied again
+        self:On("SUUUI_THEME_CHANGED", function()
+            local buttons = self.buttons
+            if buttons then
+                buttons:Fonts()
+                buttons:Draw()
+            end
+        end)
+    end
+end
+
+-- (the tests read it)
+export local M = SuuUI.AddModule(TradeModule.new())

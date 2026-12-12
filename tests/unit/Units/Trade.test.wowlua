@@ -1,0 +1,194 @@
+-- Units/Trade: the trade window restyled in place: SuuUI's header, 462px
+-- high, leading the window row; Trade still Blizzard's AcceptTrade; the
+-- rows' prices and the heads' worth from the trade the module reads; who
+-- accepted (the game's TRADE_ACCEPT_UPDATE through Blizzard's code); the
+-- offer-changed warning on Trade; what changed in the other player's
+-- slots; turning the module off and on.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as tbl from "wowlua:table"
+import SuuUI from "/Core/API"
+import * as modules from "/Core/Modules"
+import internal M from "/Units/Trade"
+import expectLeadsRow, cycle from "../../helpers"
+import trade, useFakeTrade, openTrade, closeTrade, item, row, head from "./Trade/TradeHelpers"
+
+local field = tbl.field
+
+@afterEach
+local function cleanup()
+    closeTrade()
+end
+
+@test("the trade window in SuuUI's look: its header, 462px high, Trade still Blizzard's own button")
+local function skinned()
+    openTrade()
+    expect(TradeFrame).toBeShown()
+    local chrome = assert(SuuUI.UI.WindowChrome(TradeFrame))
+    expect(chrome == M.chrome).toBe(true)
+    expect(chrome.title:GetText()).toBe("Trade")
+    expect(chrome.under).toBe("microMenu")
+    expect(chrome.lead).toBe(true)
+    expect(TradeFrame:GetHeight()).toBeCloseTo(462)
+    -- Trade's click is Blizzard's AcceptTrade, Cancel's Blizzard's own
+    expect(TradeFrameTradeButton:GetScript("OnClick")).toBe(AcceptTrade)
+    expect(TradeFrameCancelButton:GetScript("OnClick")).toBe(TradeFrameCancelButton_OnClick)
+    -- nothing of SuuUI's written into Blizzard's button or into the trade's globals
+    for _, key in ipairs({ "Enable", "Disable", "SetEnabled", "Click", "OnClick" }) do
+        expect(issecurevariable(TradeFrameTradeButton, key)).toBe(true)
+    end
+    for _, name in ipairs({ "AcceptTrade", "TradeFrameCancelButton_OnClick", "TradeFrame_OnHide" }) do
+        expect(issecurevariable(name)).toBe(true)
+    end
+    -- Trade and Cancel at the foot, SuuUI's height, Trade on Cancel's left
+    expect(TradeFrameTradeButton:GetHeight()).toBeCloseTo(30)
+    expect(TradeFrameCancelButton:GetHeight()).toBeCloseTo(30)
+    expect(assert(TradeFrameTradeButton:GetRight())).toBeLessThan(assert(TradeFrameCancelButton:GetLeft()))
+    expect(assert(TradeFrameCancelButton:GetRight())).toBeCloseTo(assert(TradeFrame:GetRight()) - 6)
+    -- Blizzard's art away: the insets and the accepted highlights
+    for _, name in ipairs({ "TradePlayerItemsInset", "TradeRecipientItemsInset", "TradeHighlightPlayer", "TradeRecipientMoneyFrame" }) do
+        local r = assert(_G[name] :: Region?)
+        expect(r:GetAlpha()).toBe(0)
+    end
+    -- the heads: "You give" and "You get", nothing worth anything yet
+    expect(head("player").caption:GetText()).toBe("You give")
+    expect(head("target").caption:GetText()).toBe("You get")
+    expect(head("player").worthLabel:IsShown()).toBe(false)
+    -- an empty side's first row says how to put an item in
+    expect(row("player", 1).sub:GetText()).toBe("Drop an item, or right-click one in your bags")
+    -- the seventh rows' words while empty
+    expect(row("player", 7).sub:GetText()).toBe("An item to be enchanted")
+    expect(row("target", 7).sub:GetText()).toBe("Nothing to enchant")
+    -- no money from them yet
+    local shell = assert(M.shell)
+    expect(shell.noMoney:IsShown()).toBe(true)
+    expect(shell.theirMoney:IsShown()).toBe(false)
+end
+
+@test("the trade window leads the row under the micro menu: the Character window moves aside while it is open")
+local function leads()
+    local chrome = assert(M.chrome)
+    expectLeadsRow(TradeFrame, openTrade, closeTrade, chrome.rise)
+end
+
+@test("each row's usual price, \"No price yet\", \"You can't use this\", and each side's worth")
+local function prices()
+    SuuUI.Prices.Record(M, 90701, 11000)
+    SuuUI.Prices.Record(M, 90702, 140000)
+    SuuUI.Prices.Record(M, 90703, 95000)
+    trade.player[1] = item(90701, "Bolt of Cloth", 20)
+    trade.player[7] = item(90704, "Wardplate", 1, { quality = 4, enchant = "Enchant Chest - Greater Stats" })
+    trade.target[1] = item(90702, "Pattern: Winter Robe", 1, { quality = 3, usable = false })
+    trade.target[2] = item(90703, "Metal Bar", 2, { quality = 2 })
+    trade.target[3] = item(90705, "New Bar", 4)
+    trade.money = { player = 50000, target = 125000 }
+    useFakeTrade()
+    openTrade()
+    -- a stack: the price of one; one item: its price
+    expect(row("player", 1).sub:GetText()).toBe("~1g 10s each")
+    expect(row("target", 2).sub:GetText()).toBe("~9g 50s each")
+    -- an item you can't use says so first, the slot shaded ember
+    expect(row("target", 1).sub:GetText()).toBe("You can't use this")
+    expect(row("target", 1).mark:IsShown()).toBe(true)
+    -- no price in the store yet
+    expect(row("target", 3).sub:GetText()).toBe("No price yet")
+    -- the not-traded row: the enchant on it
+    expect(row("player", 7).sub:GetText()).toBe("Enchant Chest - Greater Stats")
+    -- your side: 20 × 1g 10s plus your 5g (the not-traded item not counted)
+    expect(head("player").worthLabel:GetText()).toBe("Worth about")
+    expect(head("player").worthValue:GetText()).toBe("27g")
+    -- theirs: 14g + 2 × 9g 50s + 12g 50s, an item without a price: at least
+    expect(head("target").worthLabel:GetText()).toBe("Worth at least")
+    expect(head("target").worthValue:GetText()).toBe("45g 50s")
+    -- their money in the well
+    local shell = assert(M.shell)
+    expect(shell.theirMoney:IsShown()).toBe(true)
+    expect(shell.theirMoney.copper).toBe(125000)
+    expect(shell.noMoney:IsShown()).toBe(false)
+    -- the hint is gone once your side holds an item
+    expect(row("player", 2).sub:IsShown()).toBe(false)
+end
+
+@test("who accepted: a fel edge and \"Accepted\", Cancel accept and Waiting for, through the game's TRADE_ACCEPT_UPDATE")
+local function accepted()
+    openTrade()
+    mock.fireEvent("TRADE_ACCEPT_UPDATE", 1, 0)
+    expect(M.youAccepted).toBe(true)
+    expect(M.theyAccepted).toBe(false)
+    expect(head("player").accepted:IsShown()).toBe(true)
+    expect(head("target").accepted:IsShown()).toBe(false)
+    local wells = assert(M.shell).sides
+    expect(wells.player.items.tint:IsShown()).toBe(true)
+    expect(wells.target.items.tint:IsShown()).toBe(false)
+    expect(TradeFrameCancelButton:GetText()).toBe("Cancel accept")
+    local buttons = assert(M.buttons)
+    expect(buttons.wait:IsShown()).toBe(true)
+    expect(buttons.wait:GetText()).toBe("Waiting for Brannoc")
+    -- Trade greyed while you accepted (Blizzard disables it)
+    expect(TradeFrameTradeButton:IsEnabled()).toBe(false)
+    expect(TradeFrameTradeButton:GetAlpha()).toBeLessThan(1)
+    mock.fireEvent("TRADE_ACCEPT_UPDATE", 1, 1)
+    expect(head("target").accepted:IsShown()).toBe(true)
+    expect(buttons.wait:IsShown()).toBe(false)
+    mock.fireEvent("TRADE_ACCEPT_UPDATE", 0, 0)
+    expect(head("player").accepted:IsShown()).toBe(false)
+    expect(TradeFrameCancelButton:GetText()).toBe(CANCEL)
+    expect(TradeFrameTradeButton:GetAlpha()).toBe(1)
+end
+
+@test("the offer-changed warning turns Trade quiet with an amber edge and the alert glyph")
+local function warning()
+    openTrade()
+    local buttons = assert(M.buttons)
+    expect(assert(buttons.alert):IsShown()).toBe(false)
+    -- (Blizzard's own code shows its warning icon; SuuUI draws after it)
+    local icon = assert(field(TradeFrameTradeButton, "WarningIcon") :: Texture?)
+    icon:Show()
+    TradeFrameTradeButton_Enable()
+    expect(assert(buttons.alert):IsShown()).toBe(true)
+    expect(icon:GetAlpha()).toBe(0)
+    icon:Hide()
+    TradeFrameTradeButton_Enable()
+    expect(assert(buttons.alert):IsShown()).toBe(false)
+end
+
+@test("what the other player changed in a filled slot: \"Changed: 2 → 1\" in arcane until you accept")
+local function changed()
+    trade.target[2] = item(90703, "Metal Bar", 2, { quality = 2 })
+    useFakeTrade()
+    openTrade()
+    expect(row("target", 2).sub:GetText()).never.toBe("Changed: 2 → 1")
+    trade.target[2] = item(90703, "Metal Bar", 1, { quality = 2 })
+    mock.fireEvent("TRADE_TARGET_ITEM_CHANGED", 2)
+    expect(row("target", 2).sub:GetText()).toBe("Changed: 2 → 1")
+    expect(row("target", 2).mark:IsShown()).toBe(true)
+    -- (Blizzard's whole-window update doesn't clear it)
+    TradeFrame_Update(TradeFrame)
+    expect(row("target", 2).sub:GetText()).toBe("Changed: 2 → 1")
+    -- seen once you accept
+    mock.fireEvent("TRADE_ACCEPT_UPDATE", 1, 0)
+    expect(row("target", 2).sub:GetText()).never.toBe("Changed: 2 → 1")
+    expect(row("target", 2).mark:IsShown()).toBe(false)
+end
+
+@test("the trade window module turns off and on after a reload (Blizzard's window keeps SuuUI's look until then)")
+local function toggles()
+    local c = cycle("trade")
+    expect(c.stateOff).toBe(modules.ModuleState.Enabled)
+    expect(c.stateOn).toBe(modules.ModuleState.Enabled)
+    expect(M.pendingReload == true).toBe(false)
+end
+
+@test("a price learned while the trade is open shows at once, in the row and the head")
+local function priceLearned()
+    trade.target[1] = item(90731, "Fresh Bar", 3)
+    useFakeTrade()
+    openTrade()
+    expect(row("target", 1).sub:GetText()).toBe("No price yet")
+    expect(head("target").worthLabel:IsShown()).toBe(false)
+    SuuUI.Prices.Record(M, 90731, 2500)
+    mock.advanceFrames(1)
+    expect(row("target", 1).sub:GetText()).toBe("~25s each")
+    expect(head("target").worthValue:GetText()).toBe("75s")
+end

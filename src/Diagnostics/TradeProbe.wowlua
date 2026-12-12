@@ -1,0 +1,411 @@
+-- Diagnostics/TradeProbe.wowlua
+-- "/suu probe trade": what the client allows around the trade window,
+-- which SuuUI restyles in place (Units/Trade, design "Trade window" A,
+-- 2026-12-12). Recorded in SuuUIProbe.trade (saved on /reload) on
+-- TRADE_SHOW, TRADE_UPDATE, TRADE_ACCEPT_UPDATE, TRADE_CLOSED (and
+-- TRADE_UPDATE_WARNINGS), never a name or an amount: values only by kind
+-- ("string", "number", "nil", "secret").
+--
+--   protected  IsProtected (and whether explicitly) of TradeFrame,
+--              CharacterFrame and ClassTrainerFrame
+--   forbidden  which of the frames around the money field the game forbids
+--              (TradePlayerInputMoneyFrame and its boxes, the insets, the
+--              other player's money), and how many of TradeFrame's children
+--              and regions are forbidden, by name where the game tells it.
+--              (IsForbidden only, inside a protected call: nothing else is
+--              ever called on a forbidden frame.)
+--   button     whether TradeFrameTradeButton's OnClick is still Blizzard's
+--              AcceptTrade, whether SuuUI's skin is on, and which fields of
+--              the button and of TradeFrame were last written by addon code
+--              (issecurevariable: "key (by X)"), with AcceptTrade's own
+--   values     the kind of UnitName("NPC"), GetPlayerTradeMoney(),
+--              GetTargetTradeMoney(), and per slot of both sides each value
+--              Get{Player,Target}TradeItemInfo returns and its link
+--   accepts    clicks on Trade (the mouse let go over it), and whether a
+--              TRADE_ACCEPT_UPDATE with you accepted (1) came within 5
+--              seconds after one: the accept went through
+--   blocked    every ADDON_ACTION_BLOCKED and ADDON_ACTION_FORBIDDEN while
+--              armed (the addon and the function), and whether a trade was
+--              open
+--
+--   /suu probe trade          arm, and record now
+--   /suu probe trade status   counts so far
+--   /suu probe trade off      stop listening
+--   /suu probe trade reset    forget what was recorded
+
+import * as DB from "/Core/DB"
+import * as events from "/Core/Events"
+import print from "/Core/Init"
+import chromeOf from "/UI/WindowSkin"
+import * as secret from "wowlua:secret"
+import * as tbl from "wowlua:table"
+import * as frames from "wowlua:frames"
+
+local field = tbl.field
+
+local OWNER = {}
+local MAX_SNAPSHOTS = 40
+local MAX_BLOCKED = 40
+local MAX_ACCEPTS = 30
+-- seconds after a click on Trade an accept is counted as the click's
+export const CLICK_WINDOW = 5
+
+-- The frames around your money field, asked whether they are forbidden.
+export const NEAR_MONEY: string[] = {
+    "TradePlayerInputMoneyFrame",
+    "TradePlayerInputMoneyFrameGold",
+    "TradePlayerInputMoneyFrameSilver",
+    "TradePlayerInputMoneyFrameCopper",
+    "TradePlayerInputMoneyInset",
+    "TradeRecipientMoneyInset",
+    "TradeRecipientMoneyBg",
+    "TradeRecipientMoneyFrame",
+    "TradePlayerItemsInset",
+    "TradeFrameTradeButton",
+    "TradeFrameCancelButton",
+}
+
+-- The trade's fields read on the button and the frame (and every other
+-- string key they hold).
+local GLOBALS: string[] = { "AcceptTrade", "TradeFrame", "TradeFrameTradeButton", "TradeFrame_OnHide", "TradeFrameCancelButton_OnClick" }
+
+local PLAYER_INFO = { "name", "icon", "count", "quality", "enchant", "canLoseTransmog", "isBound", "itemID" }
+local TARGET_INFO = { "name", "icon", "count", "quality", "usable", "enchant", "itemID" }
+
+export type Snapshot = {
+    at: string,
+    event: string,
+    combat: boolean,
+    shown: boolean,
+    protected: { [string]: string },
+    forbidden: { [string]: string },
+    children: { total: number, forbidden: number, names: string[] },
+    regions: { total: number, forbidden: number },
+    onClick: string,
+    skinned: boolean,
+    tainted: string[],
+    values: { [string]: string },
+    slots: { [string]: string },
+}
+export type Accept = { at: string, player: string, target: string, afterClick: boolean, combat: boolean }
+export type Blocked = { at: string, event: string, addon: string, fn: string, trading: boolean, combat: boolean }
+export type Store = {
+    snapshots: Snapshot[],
+    counts: { [string]: number },
+    clicks: number,
+    acceptsAfterClick: number,
+    accepts: Accept[],
+    blocked: Blocked[],
+}
+
+local armed = false
+local lastClickAt: number? = nil
+
+local function store(): Store
+    local s = DB.probeData("trade", function(): Store
+        return { snapshots = {}, counts = {}, clicks = 0, acceptsAfterClick = 0, accepts = {}, blocked = {} }
+    end)
+    s.snapshots = s.snapshots or {}
+    s.counts = s.counts or {}
+    s.clicks = s.clicks or 0
+    s.acceptsAfterClick = s.acceptsAfterClick or 0
+    s.accepts = s.accepts or {}
+    s.blocked = s.blocked or {}
+    return s
+end
+
+local function keep<T>(list: T[], v: T, max: number)
+    list[#list + 1] = v
+    while #list > max do
+        table.remove(list, 1)
+    end
+end
+
+-- A value by its kind only: "secret", "nil", "string", "number", …
+export function kind(v: unknown): string
+    if secret.isSecret(v) then
+        return "secret"
+    end
+    return type(v)
+end
+
+-- Every value a call returns, by kind ("name=string icon=number …"), or
+-- "error" when it fails.
+local function kinds(labels: string[], fn: unknown, ...: unknown): string
+    if type(fn) ~= "function" then
+        return "missing"
+    end
+    local results = { pcall(fn :: (...unknown) -> ...unknown, ...) }
+    if not results[1] then
+        return "error"
+    end
+    local out: string[] = {}
+    for i, label in ipairs(labels) do
+        out[#out + 1] = label .. "=" .. kind(results[i + 1])
+    end
+    return table.concat(out, " ")
+end
+
+-- Whether the game forbids a value (asked inside a protected call).
+local function forbiddenOf(v: unknown): string
+    if v == nil then
+        return "missing"
+    end
+    if type(v) ~= "table" then
+        return "not a frame"
+    end
+    local is = (v :: { [string]: unknown }).IsForbidden
+    if type(is) ~= "function" then
+        return "no IsForbidden"
+    end
+    local ok, yes = pcall(is :: (unknown) -> unknown, v)
+    if not ok then
+        return "error"
+    end
+    return yes == true and "forbidden" or "allowed"
+end
+
+-- IsProtected's answer: "protected", "explicit" (protected itself),
+-- "no", or missing.
+local function protectedOf(name: string): string
+    local f = frames.find(name)
+    if not f then
+        return "missing"
+    end
+    local ok, prot, explicit = pcall(f.IsProtected, f)
+    if not ok then
+        return "error"
+    end
+    if explicit then
+        return "explicit"
+    end
+    return prot and "protected" or "no"
+end
+
+-- A frame's children or regions, counted, the forbidden ones by name.
+local function census(get: string): { total: number, forbidden: number, names: string[] }
+    local out = { total = 0, forbidden = 0, names = {} :: string[] }
+    local f = field(_G, "TradeFrame")
+    local fn = field(f, get)
+    if type(fn) ~= "function" then
+        return out
+    end
+    local ok, all = pcall(function(): unknown[]
+        return { (fn :: (unknown) -> ...unknown)(f) }
+    end)
+    if not ok then
+        return out
+    end
+    for _, c in ipairs(all) do
+        out.total += 1
+        if forbiddenOf(c) == "forbidden" then
+            out.forbidden += 1
+            -- (its name, if the game tells it)
+            local named, name = pcall(function(): unknown
+                return ((c :: { [string]: unknown }).GetName :: (unknown) -> unknown)(c)
+            end)
+            out.names[#out.names + 1] = named and secret.asString(name) or "?"
+        end
+    end
+    return out
+end
+
+-- The values last written by addon code among the trade's globals and the
+-- fields of the button and the frame ("TradeFrame.acceptState (by X)").
+export function tainted(): string[]
+    local out: string[] = {}
+    local function check(label: string, ...: unknown)
+        local ok, safe, by = pcall(issecurevariable, ...)
+        if ok and not safe then
+            out[#out + 1] = label .. " (by " .. tostring(by) .. ")"
+        end
+    end
+    for _, name in ipairs(GLOBALS) do
+        check(name, name)
+    end
+    for _, name in ipairs({ "TradeFrame", "TradeFrameTradeButton", "TradeFrameCancelButton" }) do
+        local t = field(_G, name)
+        if type(t) == "table" and forbiddenOf(t) ~= "forbidden" then
+            pcall(function()
+                for k in pairs(t :: table) do
+                    if type(k) == "string" then
+                        check(name .. "." .. k, t, k)
+                    end
+                end
+            end)
+        end
+    end
+    table.sort(out)
+    return out
+end
+
+-- What a trade looks like to the client now.
+export function snapshot(event: string): Snapshot
+    local s: Snapshot = {
+        at = date("%H:%M:%S"),
+        event = event,
+        combat = InCombatLockdown() == true,
+        shown = secret.flag(field(_G, "TradeFrame") and TradeFrame:IsShown()),
+        protected = {},
+        forbidden = {},
+        children = census("GetChildren"),
+        regions = { total = 0, forbidden = 0 },
+        onClick = "missing",
+        skinned = false,
+        tainted = tainted(),
+        values = {},
+        slots = {},
+    }
+    for _, name in ipairs({ "TradeFrame", "CharacterFrame", "ClassTrainerFrame" }) do
+        s.protected[name] = protectedOf(name)
+    end
+    for _, name in ipairs(NEAR_MONEY) do
+        s.forbidden[name] = forbiddenOf(field(_G, name))
+    end
+    local regions = census("GetRegions")
+    s.regions = { total = regions.total, forbidden = regions.forbidden }
+    local b = frames.asButton(field(_G, "TradeFrameTradeButton"))
+    if b then
+        local click = b:GetScript("OnClick")
+        s.onClick = click == nil and "none" or click == field(_G, "AcceptTrade") and "AcceptTrade" or "another"
+    end
+    local f = frames.find("TradeFrame")
+    s.skinned = f ~= nil and chromeOf(f) ~= nil
+    s.values.npcName = kinds({ "name", "realm" }, UnitName, "NPC")
+    s.values.playerMoney = kinds({ "copper" }, field(_G, "GetPlayerTradeMoney"))
+    s.values.targetMoney = kinds({ "copper" }, field(_G, "GetTargetTradeMoney"))
+    for slot = 1, 7 do
+        s.slots["player" .. slot] = kinds(PLAYER_INFO, field(_G, "GetTradePlayerItemInfo"), slot)
+        s.slots["player" .. slot .. "Link"] = kinds({ "link" }, field(_G, "GetTradePlayerItemLink"), slot)
+        s.slots["target" .. slot] = kinds(TARGET_INFO, field(_G, "GetTradeTargetItemInfo"), slot)
+        s.slots["target" .. slot .. "Link"] = kinds({ "link" }, field(_G, "GetTradeTargetItemLink"), slot)
+    end
+    return s
+end
+
+local function record(event: string)
+    local s = store()
+    s.counts[event] = (s.counts[event] or 0) + 1
+    keep(s.snapshots, snapshot(event), MAX_SNAPSHOTS)
+end
+
+-- A click on Trade: the mouse let go over it while it shows and is on.
+-- (Nothing is hooked on the button: its click stays Blizzard's.)
+export function mouseUp()
+    local b = frames.asButton(field(_G, "TradeFrameTradeButton"))
+    if not (b and b:IsVisible() and b:IsEnabled() and b:IsMouseOver()) then
+        return
+    end
+    store().clicks += 1
+    lastClickAt = GetTime()
+end
+
+export function acceptUpdate(player: unknown, target: unknown)
+    local s = store()
+    local p, t = secret.asNumber(player), secret.asNumber(target)
+    local afterClick = p == 1 and lastClickAt ~= nil and GetTime() - (lastClickAt :: number) <= CLICK_WINDOW
+    if afterClick then
+        s.acceptsAfterClick += 1
+        lastClickAt = nil
+    end
+    keep(s.accepts, {
+        at = date("%H:%M:%S"),
+        player = p and tostring(p) or kind(player),
+        target = t and tostring(t) or kind(target),
+        afterClick = afterClick,
+        combat = InCombatLockdown() == true,
+    }, MAX_ACCEPTS)
+    record("TRADE_ACCEPT_UPDATE")
+end
+
+export function blocked(event: string, addon: unknown, fn: unknown)
+    keep(store().blocked, {
+        at = date("%H:%M:%S"),
+        event = event,
+        addon = secret.asString(addon) or kind(addon),
+        fn = secret.asString(fn) or kind(fn),
+        trading = secret.flag(field(_G, "TradeFrame") and TradeFrame:IsShown()),
+        combat = InCombatLockdown() == true,
+    }, MAX_BLOCKED)
+end
+
+local function arm()
+    if armed then
+        return
+    end
+    armed = true
+    events.onGame("TRADE_SHOW", function()
+        record("TRADE_SHOW")
+    end, OWNER)
+    events.onGame("TRADE_UPDATE", function()
+        record("TRADE_UPDATE")
+    end, OWNER)
+    events.onGame("TRADE_CLOSED", function()
+        record("TRADE_CLOSED")
+    end, OWNER)
+    events.onGame("TRADE_UPDATE_WARNINGS", function()
+        record("TRADE_UPDATE_WARNINGS")
+    end, OWNER)
+    events.onGame("TRADE_ACCEPT_UPDATE", function(_, player, target)
+        acceptUpdate(player, target)
+    end, OWNER)
+    events.onGame("GLOBAL_MOUSE_UP", function()
+        mouseUp()
+    end, OWNER)
+    events.onGame("ADDON_ACTION_BLOCKED", function(_, addon, fn)
+        blocked("ADDON_ACTION_BLOCKED", addon, fn)
+    end, OWNER)
+    events.onGame("ADDON_ACTION_FORBIDDEN", function(_, addon, fn)
+        blocked("ADDON_ACTION_FORBIDDEN", addon, fn)
+    end, OWNER)
+end
+
+export function disarm()
+    armed = false
+    lastClickAt = nil
+    events.offAll(OWNER)
+end
+
+export function isArmed(): boolean
+    return armed
+end
+
+local function status()
+    local s = store()
+    print(
+        ("Trade probe: %s; %d snapshots, %d clicks on Trade, %d accepts after a click, %d blocked."):format(
+            armed and "armed" or "off",
+            #s.snapshots,
+            s.clicks,
+            s.acceptsAfterClick,
+            #s.blocked
+        )
+    )
+    local keys = tbl.keys(s.counts)
+    table.sort(keys)
+    for _, k in ipairs(keys) do
+        print(("  %s: %d"):format(k, s.counts[k] or 0))
+    end
+end
+
+export function command(arg: string?)
+    local word = (arg or ""):match("^%s*(%S*)") or ""
+    if word == "off" then
+        disarm()
+        print("Trade probe: off. /reload to save.")
+        return
+    elseif word == "reset" then
+        DB.probe.trade = nil
+        lastClickAt = nil
+        print("Trade probe: forgotten.")
+        return
+    elseif word == "status" then
+        status()
+        return
+    end
+    arm()
+    record("command")
+    print(
+        "Trade probe: armed. Trade with another player: items and money on both sides, accept, have them change the offer, complete one trade and cancel one; then /reload to save."
+    )
+end

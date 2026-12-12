@@ -300,6 +300,21 @@ secret" spell, so in the VM no spell-listed debuff on a group member shows.
 `/suu probe bossdebuffs` records both in game (`spellInfo`, the grid's B and
 R columns); its tests check only what the engine answered, not what shows.
 
+<a id="v13"></a>
+
+### V13. `SetForbidden()` has no effect in the VM; trades are always empty
+
+In `wowlua test` (0.13.17) `TradeFrame_OnLoad` runs
+`TradePlayerInputMoneyFrame:SetForbidden()`, yet `IsForbidden()` answers false
+on it afterwards (and on its gold, silver and copper boxes), so a test can't
+show that SuuUI leaves the forbidden money field alone: the trade window
+(Units/Trade) never touches it by construction, and `/suu probe trade`
+records which frames the game forbids. The emulator's trades also hold
+nothing (`GetTrade{Player,Target}ItemInfo` answer an empty slot, the money
+0): the trade window's tests hand its module a trade of their own (its
+`reader`). Its renderer drew Trade's on-signal label light on the arcane
+fill although the label and its font read on-signal (to compare in game).
+
 ## 2. Compiler and tooling issues
 
 C1–C3 are the original entries. Entries marked *pattern* are by the spec, not

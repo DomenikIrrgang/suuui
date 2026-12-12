@@ -1,0 +1,294 @@
+-- Units/Trade/Shell.wowlua
+-- The trade window's frame (Units/Trade): Blizzard's TradeFrame in SuuUI's
+-- window look (SkinWindow: the header with the trade glyph, "Trade" and the
+-- close button, leading the window row under the micro menu), Blizzard's art
+-- out of sight, SuuUI's sunk wells where Blizzard's insets were, each side's
+-- head (its name, "Accepted", "You give" or "You get", what it is worth),
+-- the other player's money, and a fel edge on a side that accepted.
+-- Blizzard's money field (TradePlayerInputMoneyFrame) is forbidden on
+-- Forever: nothing here reads it or calls it; it keeps its own art at
+-- TOPLEFT 11,-61, inside your money well. Its neighbours are hidden only
+-- when the game says they aren't forbidden.
+
+import SuuUI from "/Core/API"
+import type WindowChrome, Text, Money, Border from "/Core/API"
+import type TradeModule from "../Trade"
+import * as secret from "wowlua:secret"
+import * as errors from "wowlua:errors"
+import * as tbl from "wowlua:table"
+import * as frames from "wowlua:frames"
+import * as offer from "./Offer"
+import type Side from "./Offer"
+
+local UI, T = SuuUI.UI, SuuUI.Tokens
+local S = T.space
+local field, flag = tbl.field, secret.flag
+
+-- The window: Blizzard's width, 16px taller (the "Will not be traded" row
+-- a whole row, the foot space-4 clear of it).
+export const WIDTH = 344
+export const HEIGHT = 462
+
+-- The seventh row's label (Blizzard's TRADEFRAME_ENCHANT_SLOT_LABEL).
+export const ENCHANT_LABEL = "Will not be traded"
+
+-- A head's width and where each side's starts (design: 10 and 181).
+export const HEAD_W = 152
+local HEAD_X: { [Side]: number } = { player = 10, target = 181 }
+
+-- The wells, in the frame's units from its top left (x, y down, w, h):
+-- Blizzard's insets' places.
+type Box = { x: number, y: number, w: number, h: number }
+type SideBoxes = { money: Box, items: Box, enchant: Box }
+export const WELLS: { player: SideBoxes, target: SideBoxes } = {
+    player = {
+        money = { x = 4, y = 58, w = 162, h = 24 },
+        items = { x = 4, y = 85, w = 162, h = 267 },
+        enchant = { x = 4, y = 356, w = 162, h = 62 },
+    },
+    target = {
+        money = { x = 175, y = 58, w = 163, h = 24 },
+        items = { x = 175, y = 85, w = 163, h = 267 },
+        enchant = { x = 175, y = 356, w = 163, h = 62 },
+    },
+}
+
+-- Blizzard's parts out of sight, by their global names: the insets, the
+-- other player's side art, the accepted highlights, the money's
+-- background. (Not the money field itself: it is forbidden.)
+export const HIDDEN: string[] = {
+    "TradePlayerItemsInset",
+    "TradeRecipientItemsInset",
+    "TradePlayerEnchantInset",
+    "TradeRecipientEnchantInset",
+    "TradePlayerInputMoneyInset",
+    "TradeRecipientMoneyInset",
+    "TradeRecipientMoneyBg",
+    "TradeRecipientMoneyFrame",
+    "TradeHighlightPlayer",
+    "TradeHighlightRecipient",
+    "TradeHighlightPlayerEnchant",
+    "TradeHighlightRecipientEnchant",
+    "TradeRecipientBG",
+    "TradeRecipientLeftBorder",
+    "TradeRecipientBotLeftCorner",
+}
+
+-- One of the game's globals, if it is there and the game doesn't forbid it
+-- (a forbidden one is never touched).
+export function allowed(name: string): unknown
+    local v = field(_G, name)
+    if type(v) ~= "table" then
+        return nil
+    end
+    if flag(errors.tryMethod(v, "IsForbidden")) then
+        return nil
+    end
+    return v
+end
+
+-- A sunk well with its edge, and the fel tint a side that accepted gets.
+export type Well = { frame: Frame, edge: Border, tint: Texture }
+
+-- A side's parts: its head and its wells.
+export type SideParts = { head: Head, money: Well, items: Well, enchant: Well }
+
+-- A side's head: Blizzard's name (restyled), "Accepted", "You give" or
+-- "You get", what it is worth.
+export type Head = {
+    name?: FontString,
+    accepted: Text,
+    check: Texture,
+    caption: Text,
+    worthLabel: Text,
+    worthValue: Text,
+}
+
+export class Shell
+    readonly m: TradeModule
+    readonly frame: Frame
+    readonly chrome: WindowChrome
+    readonly sides: { player: SideParts, target: SideParts }
+    -- the other player's money (UI.Money), and "No money"
+    readonly theirMoney: Money
+    readonly noMoney: Text
+
+    constructor(m: TradeModule, f: Frame)
+        self.m, self.frame = m, f
+        local hide: unknown[] = {}
+        for _, key in ipairs({ "NineSlice", "PortraitContainer", "TitleContainer", "Bg", "TopTileStreaks", "Inset", "RecipientOverlay" }) do
+            hide[#hide + 1] = field(f, key)
+        end
+        for _, name in ipairs({ "TradeFrameBg", "TradeFrameInset" }) do
+            hide[#hide + 1] = allowed(name)
+        end
+        for _, name in ipairs(HIDDEN) do
+            hide[#hide + 1] = allowed(name)
+        end
+        self.chrome = UI.SkinWindow(f, {
+            title = "Trade",
+            icon = "trade",
+            close = frames.asButton(allowed("TradeFrameCloseButton")),
+            -- (SuuUI's header grows above Blizzard's frame: the heads fill
+            -- its top 58px, where Blizzard's portrait and names were)
+            topInset = 0,
+            under = "microMenu",
+            -- it leads the row, as in the default UI (0.52)
+            lead = true,
+            hide = hide,
+        })
+        -- the frame's own art away (SuuUI's glass stays)
+        for _, t in ipairs(frames.textures(f)) do
+            if t ~= self.chrome.bg then
+                t:SetAlpha(0)
+            end
+        end
+        if not (f:IsProtected() and InCombatLockdown()) then
+            f:SetHeight(HEIGHT)
+        end
+        self.sides = {
+            player = self:MakeSide("player", "TradeFramePlayerNameText", "TradeFramePlayerEnchantText"),
+            target = self:MakeSide("target", "TradeFrameRecipientNameText", "TradeFrameRecipientEnchantText"),
+        }
+        local well = self.sides.target.money.frame
+        self.theirMoney = UI.Money(well)
+        self.theirMoney:SetPoint("RIGHT", well, "RIGHT", -S["space-4"], 0)
+        self.noMoney = UI.Text(well, "caption", "ink-faint")
+        self.noMoney:SetPoint("RIGHT", well, "RIGHT", -S["space-4"], 0)
+        self.noMoney:SetValue("No money")
+        self:DrawHeads()
+    end
+
+    -- A side's head and wells; "Will not be traded" at the top of its well
+    -- (SuuUI's own label: Blizzard's sits under the well, out of sight).
+    function MakeSide(side: Side, nameText: string, enchantText: string): SideParts
+        local boxes = WELLS[side]
+        local blizzard = frames.asRegion(allowed(enchantText))
+        if blizzard then
+            blizzard:SetAlpha(0)
+        end
+        local enchant = self:MakeWell(boxes.enchant)
+        local label = UI.Text(enchant.frame, "micro", "ink-muted")
+        label:SetPoint("TOPLEFT", enchant.frame, "TOPLEFT", 6, -3)
+        label:SetValue(ENCHANT_LABEL)
+        return {
+            head = self:MakeHead(side, frames.asFontString(allowed(nameText))),
+            money = self:MakeWell(boxes.money),
+            items = self:MakeWell(boxes.items),
+            enchant = enchant,
+        }
+    end
+
+    -- A sunk well at `box`, under Blizzard's rows (on the window's level:
+    -- the rows are above it).
+    function MakeWell(box: Box): Well
+        local f = self.frame
+        local w = CreateFrame("Frame", nil, f)
+        w:SetFrameLevel(f:GetFrameLevel())
+        w:SetPoint("TOPLEFT", f, "TOPLEFT", box.x, -box.y)
+        w:SetSize(box.w, box.h)
+        local fill = w:CreateTexture(nil, "BACKGROUND", nil, -6)
+        fill:SetAllPoints()
+        UI.PaintFill(fill, "surface-sunk")
+        local tint = w:CreateTexture(nil, "BACKGROUND", nil, -5)
+        tint:SetAllPoints()
+        UI.PaintFill(tint, "fel", 0.06)
+        tint:Hide()
+        return { frame = w, edge = UI.Border(w, "gilt-faint"), tint = tint }
+    end
+
+    -- A side's head at its place: three lines from 6 to 52 (Blizzard's
+    -- money row starts at 58).
+    function MakeHead(side: Side, name: FontString?): Head
+        local f = self.frame
+        local x = HEAD_X[side]
+        local holder = CreateFrame("Frame", nil, f)
+        holder:SetPoint("TOPLEFT", f, "TOPLEFT", x, -6)
+        holder:SetSize(HEAD_W, 46)
+        holder:SetFrameLevel(f:GetFrameLevel() + 5)
+        if name then
+            SuuUI.Fonts.Apply(name, "unit-name")
+            UI.Paint(name, "ink")
+            name:SetShadowOffset(0, 0)
+            name:SetWordWrap(false)
+            name:SetJustifyH("LEFT")
+            name:ClearAllPoints()
+            name:SetPoint("TOPLEFT", holder, "TOPLEFT", 0, 0)
+            name:SetSize(HEAD_W, T.type["unit-name"].lineHeight)
+        end
+        local accepted = UI.Text(holder, "caption", "fel")
+        accepted:SetValue("Accepted")
+        local check = holder:CreateTexture(nil, "ARTWORK")
+        UI.Glyph(check, "check")
+        UI.Paint(check, "fel")
+        check:SetSize(12, 12)
+        check:SetPoint("RIGHT", accepted, "LEFT", -S["space-2"], 0)
+        local caption = UI.Text(holder, "caption", "ink-muted")
+        caption:SetValue(side == "player" and "You give" or "You get")
+        local worthLabel = UI.Text(holder, "caption", "ink-muted")
+        local worthValue = UI.Text(holder, "caption", "ink")
+        -- (the lines' places follow a theme's line heights)
+        SuuUI.Layout.Follow(holder, function()
+            local nameH = T.type["unit-name"].lineHeight
+            local capH = T.type.caption.lineHeight
+            accepted:ClearAllPoints()
+            accepted:SetPoint("RIGHT", holder, "TOPRIGHT", 0, -nameH / 2)
+            caption:ClearAllPoints()
+            caption:SetPoint("TOPLEFT", holder, "TOPLEFT", 0, -(nameH + 1))
+            worthLabel:ClearAllPoints()
+            worthLabel:SetPoint("TOPLEFT", holder, "TOPLEFT", 0, -(nameH + 1 + capH + 1))
+            worthValue:ClearAllPoints()
+            worthValue:SetPoint("LEFT", worthLabel, "RIGHT", 3, 0)
+        end)
+        return {
+            name = name,
+            accepted = accepted,
+            check = check,
+            caption = caption,
+            worthLabel = worthLabel,
+            worthValue = worthValue,
+        }
+    end
+
+    -- Both heads, the other player's money and the edges.
+    function DrawHeads()
+        self:DrawHead("player")
+        self:DrawHead("target")
+    end
+
+    function DrawHead(side: Side)
+        local m, parts = self.m, self.sides[side]
+        local head = parts.head
+        local on = side == "player" and m.youAccepted or side == "target" and m.theyAccepted
+        head.accepted:SetVisible(on)
+        head.check:SetShown(on)
+        local name = head.name
+        if name then
+            -- (the name in the room "Accepted" leaves)
+            local room = HEAD_W
+            if on then
+                room -= head.accepted:GetUnboundedStringWidth() + S["space-2"] + 12 + S["space-3"]
+            end
+            name:SetWidth(math.max(1, room))
+        end
+        local money = m.reader.money(side)
+        local w = offer.worth(m:Items(side), function(id: number): number?
+            return m:Usual(id)
+        end, money)
+        local label, value = offer.worthWords(w)
+        head.worthLabel:SetValue(label or "")
+        head.worthValue:SetValue(value or "")
+        head.worthLabel:SetVisible(label ~= nil)
+        head.worthValue:SetVisible(value ~= nil)
+        if side == "target" then
+            -- their money (none: "No money"; not known: nothing)
+            self.theirMoney:SetCopper(money or 0)
+            self.theirMoney:SetShown(money ~= nil and money > 0)
+            self.noMoney:SetVisible(money == 0)
+        end
+        for _, well in ipairs({ parts.items, parts.enchant }) do
+            well.edge:SetColor(on and "fel" or "gilt-faint")
+            well.tint:SetShown(on)
+        end
+    end
+end

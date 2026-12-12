@@ -1,0 +1,199 @@
+-- Units/Trade/Buttons.wowlua
+-- Trade and Cancel at the trade window's foot (Units/Trade), in SuuUI's
+-- button look: Trade the one action (arcane, its label on-signal), Cancel
+-- quiet ("Cancel accept" once you accepted), both 30px high. When the other
+-- player changed their offer, Trade turns quiet with an amber edge and the
+-- alert glyph (Blizzard's tooltip on it says why); once you accepted it is
+-- greyed, and "Waiting for <name>" stands at the foot until they accept.
+-- Trade is Blizzard's own button and its click is Blizzard's AcceptTrade,
+-- restricted on Forever: nothing here sets, wraps or hooks the button's
+-- scripts or methods, or writes a field of it. Its look changes through
+-- the widget's own setters only (its art faded, SuuUI's fill and edge
+-- added as new textures, its fonts set to font objects of SuuUI's), and
+-- Draw runs from hooks on Blizzard's global functions that change it.
+
+import SuuUI from "/Core/API"
+import type Text, Border from "/Core/API"
+import type TradeModule from "../Trade"
+import * as secret from "wowlua:secret"
+import * as errors from "wowlua:errors"
+import * as tbl from "wowlua:table"
+import * as frames from "wowlua:frames"
+
+local UI, T = SuuUI.UI, SuuUI.Tokens
+local S = T.space
+local field, flag, asString = tbl.field, secret.flag, secret.asString
+
+-- The buttons' height (SuuUI's buttons').
+export const BUTTON_H = 30
+
+-- A button's SuuUI look: its fill and edge (new textures on it).
+export type Look = { fill: Texture, edge: Border }
+
+-- Blizzard's button art out of sight: its Left/Middle/Right pieces and its
+-- state textures (Blizzard sets their art again per state; the alpha
+-- stays), its highlight a faint ink wash.
+local function fadeArt(b: Button)
+    for _, key in ipairs({ "Left", "Middle", "Right" }) do
+        local r = frames.asRegion(field(b, key))
+        if r then
+            r:SetAlpha(0)
+        end
+    end
+    for _, t in ipairs(frames.stateTextures(b)) do
+        t:SetAlpha(0)
+    end
+    local hl = b:GetHighlightTexture()
+    if hl then
+        UI.PaintFill(hl, "ink", 0.08)
+        hl:SetBlendMode("BLEND")
+        hl:SetAllPoints()
+        hl:SetAlpha(1)
+    end
+end
+
+local function lookOf(b: Button): Look
+    local fill = b:CreateTexture(nil, "BACKGROUND", nil, -7)
+    fill:SetAllPoints()
+    return { fill = fill, edge = UI.Border(b, "gilt-line") }
+end
+
+-- A button as wide as its label, with room for the glyph.
+local function fit(b: Button, extra: number)
+    local fs = b:GetFontString()
+    local w = fs and fs:GetUnboundedStringWidth() or 40
+    b:SetWidth(math.ceil(w) + S["space-5"] * 2 + extra)
+end
+
+export class Buttons
+    readonly m: TradeModule
+    readonly frame: Frame
+    readonly trade?: Button
+    readonly cancel?: Button
+    readonly tradeLook?: Look
+    readonly cancelLook?: Look
+    -- the alert glyph left of Trade's label (the offer changed)
+    readonly alert?: Texture
+    -- "Waiting for <name>"
+    readonly wait: Text
+    -- the labels' fonts: on-signal (Trade, the action), ink (quiet)
+    readonly primaryFont: Font
+    readonly quietFont: Font
+
+    constructor(m: TradeModule, f: Frame)
+        self.m, self.frame = m, f
+        self.primaryFont = CreateFont("SuuUITradePrimaryFont")
+        self.quietFont = CreateFont("SuuUITradeQuietFont")
+        self.wait = UI.Text(f, "caption", "ink-muted")
+        self.wait:SetPoint("LEFT", f, "BOTTOMLEFT", 6 + S["space-1"], 6 + BUTTON_H / 2)
+        self.wait:Hide()
+        self:Fonts()
+        local cancel = frames.asButton(field(_G, "TradeFrameCancelButton"))
+        local trade = frames.asButton(field(_G, "TradeFrameTradeButton"))
+        if cancel then
+            fadeArt(cancel)
+            self.cancelLook = lookOf(cancel)
+            UI.PaintFill(self.cancelLook.fill, "surface-raised")
+            for _, set in ipairs({ "SetNormalFontObject", "SetHighlightFontObject", "SetDisabledFontObject" }) do
+                errors.tryMethod(cancel, set, self.quietFont)
+            end
+            cancel:SetHeight(BUTTON_H)
+            cancel:ClearAllPoints()
+            cancel:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -6, 6)
+            self.cancel = cancel
+        end
+        if trade then
+            fadeArt(trade)
+            self.tradeLook = lookOf(trade)
+            -- (Blizzard's warning icon stays, unseen: it still says whether
+            -- the offer changed; SuuUI's glyph shows it)
+            local warning = frames.asRegion(field(trade, "WarningIcon"))
+            if warning then
+                warning:SetAlpha(0)
+            end
+            local alert = trade:CreateTexture(nil, "OVERLAY")
+            UI.Glyph(alert, "alert")
+            UI.Paint(alert, "amber")
+            alert:SetSize(12, 12)
+            alert:Hide()
+            self.alert = alert
+            trade:SetHeight(BUTTON_H)
+            trade:ClearAllPoints()
+            if cancel then
+                trade:SetPoint("BOTTOMRIGHT", cancel, "BOTTOMLEFT", -S["space-3"], 0)
+            else
+                trade:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -6, 6)
+            end
+            self.trade = trade
+        end
+        self:Draw()
+    end
+
+    -- The labels' fonts from SuuUI's label style (again on a theme change).
+    function Fonts()
+        local label = SuuUI.Fonts.Get("label")
+        self.primaryFont:CopyFontObject(label)
+        self.primaryFont:SetTextColor(UI.RGBA("on-signal"))
+        self.primaryFont:SetShadowOffset(0, 0)
+        self.primaryFont:SetJustifyH("CENTER")
+        self.quietFont:CopyFontObject(label)
+        self.quietFont:SetTextColor(UI.RGBA("ink"))
+        self.quietFont:SetShadowOffset(0, 0)
+        self.quietFont:SetJustifyH("CENTER")
+    end
+
+    -- Whether the other player changed their offer (Blizzard's warning
+    -- icon on Trade shows).
+    function Warned(): boolean
+        return flag(errors.tryMethod(field(self.trade, "WarningIcon"), "IsShown"))
+    end
+
+    function Draw()
+        local m = self.m
+        local trade, look, alert = self.trade, self.tradeLook, self.alert
+        if trade and look and alert then
+            local warned = self:Warned()
+            local font = warned and self.quietFont or self.primaryFont
+            for _, set in ipairs({ "SetNormalFontObject", "SetHighlightFontObject", "SetDisabledFontObject" }) do
+                errors.tryMethod(trade, set, font)
+            end
+            UI.PaintFill(look.fill, warned and "surface-raised" or "arcane")
+            look.edge:SetColor(warned and "amber" or "arcane")
+            local glyphRoom = warned and (12 + S["space-3"]) or 0
+            fit(trade, glyphRoom)
+            -- the label and the glyph centred together
+            local fs = trade:GetFontString()
+            if fs then
+                -- (the label's font now too, and its colour: a colour set on
+                -- the label outlasts its font's)
+                fs:SetFontObject(font)
+                UI.Paint(fs, warned and "ink" or "on-signal")
+                fs:SetShadowOffset(0, 0)
+                fs:ClearAllPoints()
+                fs:SetPoint("CENTER", trade, "CENTER", glyphRoom / 2, 0)
+                alert:ClearAllPoints()
+                alert:SetPoint("RIGHT", fs, "LEFT", -S["space-3"], 0)
+            end
+            alert:SetShown(warned)
+            trade:SetAlpha(trade:IsEnabled() and 1 or T.opacity["opacity-disabled"])
+        end
+        local cancel = self.cancel
+        if cancel then
+            cancel:SetText(m.youAccepted and "Cancel accept" or CANCEL)
+            local fs = cancel:GetFontString()
+            if fs then
+                fs:SetFontObject(self.quietFont)
+                UI.Paint(fs, "ink")
+                fs:SetShadowOffset(0, 0)
+            end
+            fit(cancel, 0)
+        end
+        -- "Waiting for <name>" while you accepted and they haven't
+        local waiting = m.youAccepted and not m.theyAccepted
+        if waiting then
+            local name = asString(UnitName("NPC"))
+            self.wait:SetValue("Waiting for " .. ((name and name ~= "") and name or "the other player"))
+        end
+        self.wait:SetVisible(waiting)
+    end
+end
