@@ -10,6 +10,7 @@
 
 ### Changed
 
+- Ledger: an item's price history draws its lines from one look to the next across the days without one, so the days you didn't play no longer break it into pieces (nothing is drawn before the first look or after the last). Hovering a day without a look still says "not seen", and a single look in the range shows as a dot.
 - Auction house: the Buy page's results show the level an item requires to equip (Req. level) instead of its item level. Click the header to sort by it, again to reverse; the house sorts all its results that way, not only the ones loaded.
 
 ### Fixed

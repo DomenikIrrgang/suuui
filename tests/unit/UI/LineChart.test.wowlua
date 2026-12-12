@@ -1,5 +1,6 @@
--- UI/LineChart: the chart's lines (gaps break them, dashes for a second
--- series), its axis and gridlines, the x labels, the marks, the empty
+-- UI/LineChart: the chart's lines (gaps break them, or bridged run on to
+-- the next value; dashes for a second series, their pattern carried across
+-- a bridge; a value with no line through it a dot), its axis and gridlines, the x labels, the marks, the empty
 -- state; the crosshair, the dots and the tooltip from SetHover and from the
 -- pointer; drawn again on a size change; money for an axis; the sparkline.
 
@@ -94,6 +95,115 @@ local function lines()
     c:SetData({ labels = { "a", "b" }, series = { { values = { 5, 6 } } } })
     expect(shownLines(c)).toBe(1)
     expect(c.markOuter[1]).never.toBeShown()
+end
+
+-- the dots shown now (values with no line through them)
+local function shownPoints(c: LineChart): Texture[]
+    local list: Texture[] = {}
+    for i = 1, c.pointN do
+        if c.points[i]:IsShown() then
+            list[#list + 1] = c.points[i]
+        end
+    end
+    return list
+end
+
+-- the shown lines' x from and to, and their length in all
+local function span(c: LineChart): (number, number, number)
+    local from, to, len = math.huge, -math.huge, 0
+    for i = 1, c.lineN do
+        local l = c.lines[i]
+        if l:IsShown() then
+            local _, _, ax, ay = l:GetStartPoint()
+            local _, _, bx, by = l:GetEndPoint()
+            from, to = math.min(from, ax, bx), math.max(to, ax, bx)
+            len += math.sqrt((bx - ax) ^ 2 + (by - ay) ^ 2)
+        end
+    end
+    return from, to, len
+end
+
+@test("bridged: a line from each value to the next across the gaps, none before the first or after the last")
+local function bridged()
+    local c = make()
+    local labels = { "a", "b", "c", "d", "e", "f", "g" }
+    local values: (number | false)[] = { false, 1000, false, false, 1200, 1100, false }
+    c:SetData({ labels = labels, series = { { values = values, bridgeGaps = true } } })
+    -- 2 to 5 across the gap, 5 to 6
+    expect(shownLines(c)).toBe(2)
+    expect(#shownPoints(c)).toBe(0)
+    local from, to = span(c)
+    expect(math.abs(from - c:X(2)) < 0.01).toBe(true)
+    expect(math.abs(to - c:X(6)) < 0.01).toBe(true)
+    local _, _, ax, ay = c.lines[1]:GetStartPoint()
+    local _, _, bx, by = c.lines[1]:GetEndPoint()
+    expect(math.abs(ax - c:X(2)) < 0.01 and math.abs(-ay - c:Y(1000)) < 0.01).toBe(true)
+    expect(math.abs(bx - c:X(5)) < 0.01 and math.abs(-by - c:Y(1200)) < 0.01).toBe(true)
+    -- not bridged: only 5 to 6; 2, with no line through it, a dot
+    c:SetData({ labels = labels, series = { { values = values } } })
+    expect(shownLines(c)).toBe(1)
+    local dots = shownPoints(c)
+    expect(#dots).toBe(1)
+    expect(tokenOf(dots[1])).toBe("ink")
+    local _, _, _, x, y = dots[1]:GetPoint(1)
+    expect(math.abs(x - c:X(2)) < 0.01 and math.abs(-y - c:Y(1000)) < 0.01).toBe(true)
+end
+
+@test("bridged with one value: a dot there, no line; the dots go with new data")
+local function lone()
+    local c = make()
+    c:SetData({ labels = { "a", "b", "c", "d" }, series = { { values = { false, false, 1000, false }, bridgeGaps = true } } })
+    expect(c.empty).never.toBeShown()
+    expect(shownLines(c)).toBe(0)
+    local dots = shownPoints(c)
+    expect(#dots).toBe(1)
+    local _, _, _, x = dots[1]:GetPoint(1)
+    expect(math.abs(x - c:X(3)) < 0.01).toBe(true)
+    -- a second series' lone value: in its colour
+    c:SetData({
+        labels = { "a", "b", "c", "d" },
+        series = { { values = { 900, false, false, 1000 }, bridgeGaps = true }, { values = { false, 1100, false, false }, bridgeGaps = true } },
+    })
+    expect(shownLines(c)).toBe(1)
+    dots = shownPoints(c)
+    expect(#dots).toBe(1)
+    expect(tokenOf(dots[1])).toBe("ink-muted")
+    c:SetData({ labels = { "a", "b" }, series = { { values = { 5, 6 } } } })
+    expect(#shownPoints(c)).toBe(0)
+end
+
+@test("bridged and dashed: the dashes go on across a gap as on a line without one")
+local function bridgedDashes()
+    local c = make()
+    local labels = { "a", "b", "c", "d", "e" }
+    c:SetData({ labels = labels, series = { { values = { 1000, 1000, 1000, 1000, 1000 }, dashed = true } } })
+    local from, to, whole = span(c)
+    local count = shownLines(c)
+    c:SetData({ labels = labels, series = { { values = { 1000, false, 1000, false, 1000 }, dashed = true, bridgeGaps = true } } })
+    local bFrom, bTo, bridgedLen = span(c)
+    expect(math.abs(bFrom - from) < 0.01 and math.abs(bTo - to) < 0.01).toBe(true)
+    expect(math.abs(bridgedLen - whole) < 0.01).toBe(true)
+    expect(shownLines(c)).toBe(count)
+    -- every dash starts a whole period (5 drawn, 4 left out) from the first:
+    -- the pattern begun again at 3 (2 points apart is no whole number of
+    -- periods) would start one off it
+    for i = 1, c.lineN do
+        local _, _, x = c.lines[i]:GetStartPoint()
+        local k = (x - from) / 9
+        expect(math.abs(k - math.floor(k + 0.5)) < 0.01).toBe(true)
+    end
+end
+
+@test("the hover on a bridged gap: the crosshair, no dot (the dots are the values), 'not seen'")
+local function bridgedHover()
+    local c = make()
+    c:SetData({ labels = { "a", "b", "c" }, series = { { label = "Lowest", values = { 1000, false, 1200 }, bridgeGaps = true } } })
+    c:SetHover(2)
+    expect(c.cross).toBeShown()
+    expect(c.dots[1] == nil or not c.dots[1]:IsShown()).toBe(true)
+    expect(assert(assert(c.tip.content).lines)[1]).toEqual({ "Lowest", "not seen" })
+    c:SetHover(3)
+    expect(c.dots[1]).toBeShown()
 end
 
 @test("many points: about six x labels; drawn again on a new size")
