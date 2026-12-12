@@ -512,12 +512,12 @@ for _, side in ipairs({ { horde, "H" }, { alliance, "A" } }) do
     end
 end
 
--- Forever's own entrances QuestieDB doesn't have. Hyjal Summit: its door
--- isn't known yet (no one has stood at it); the middle of the Summit of
--- Eternity, the area it's in (WorldMapOverlay 4995 on Mount Hyjal's art),
--- marked approximate
+-- Forever's own entrances QuestieDB doesn't have. Hyjal Summit: its door,
+-- as seen in game (2026-12-13). Gathering Storm's "Find the entrance to
+-- Hyjal Summit" (96494's triggerEnd in QuestieDB's traces, 84.0, 33.5) is
+-- the Blackthorne reinforcement point before it, not the door.
 local FOREVER = {
-    { map = 2482, x = 80.5, y = 39.8, name = "Hyjal Summit", kind = "raid", approx = true },
+    { map = 2482, x = 89.2, y = 32.5, name = "Hyjal Summit", kind = "raid" },
 }
 for _, e in ipairs(FOREVER) do
     entrances[e.map] = entrances[e.map] or {}
