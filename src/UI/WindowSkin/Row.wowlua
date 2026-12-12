@@ -1,8 +1,9 @@
 -- UI/WindowSkin/Row.wowlua
 -- The window row of skinned windows (the panel-position rule): they open
 -- under an anchor (the micro menu) in the order they opened, or in the
--- middle of the screen (centerWindow), above your cast bar. A chrome
--- made with `under` joins it through `add`; a theme change lays every
+-- middle of the screen (centerWindow), above your cast bar; one dragged
+-- by its header (`movable`) stays where it was put. A chrome made with
+-- `under` joins it through `add`; a theme change lays every
 -- header, its tabs and the row out again. Offers `windowRow` (the state),
 -- `layout`, `queue`, `centerWindow` and `add`.
 
@@ -93,16 +94,40 @@ local function centerAll(list: WindowChrome[])
     end
 end
 
+-- The windows dragged elsewhere (`movable`): where they were put, their
+-- headers kept on the screen. A protected one moves out of combat only.
+local function placeMoved(list: WindowChrome[])
+    local us = UIParent:GetEffectiveScale()
+    local sw, sh = UIParent:GetWidth() * us, UIParent:GetHeight() * us
+    for _, c in ipairs(list) do
+        local at = c.moved
+        if at then
+            local f = c.frame
+            if c:Locked() then
+                c.placeAfterCombat = true
+            else
+                local es = f:GetEffectiveScale()
+                local w, h = f:GetWidth() * es, f:GetHeight() * es
+                local x = math.max(0, math.min(at.x, sw - w))
+                local y = math.min(sh - c.rise * es, math.max(at.y, h))
+                f:ClearAllPoints()
+                f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x / es, y / es)
+            end
+        end
+    end
+end
 
 export function layout()
     if Row.placing then
         return
     end
     updatePlacers()
-    local open: WindowChrome[], middle: WindowChrome[] = {}, {}
+    local open: WindowChrome[], middle: WindowChrome[], moved: WindowChrome[] = {}, {}, {}
     for _, c in ipairs(Row.list) do
-        if c.frame:IsShown() then
-            if c.centered then
+        if c.frame:IsShown() and not c.dragging then
+            if c.moved then
+                moved[#moved + 1] = c
+            elseif c.centered then
                 middle[#middle + 1] = c
             else
                 open[#open + 1] = c
@@ -111,6 +136,7 @@ export function layout()
     end
     Row.placing = true
     centerAll(middle)
+    placeMoved(moved)
     Row.placing = false
     if #open == 0 then
         return
@@ -189,10 +215,16 @@ export function add(chrome: WindowChrome)
         chrome.openedAt = Row.seq
         -- the middle holds one window: opening one there closes the other
         -- (Talents and Legacy: asked for in game); protected ones aren't
-        -- closed from here
-        if chrome.centered then
+        -- closed from here, nor one dragged out of the middle
+        if chrome.centered and not chrome.moved then
             for _, other in ipairs(Row.list) do
-                if other ~= chrome and other.centered and not other:IsProtected() and other.frame:IsShown() then
+                if
+                    other ~= chrome
+                    and other.centered
+                    and not other.moved
+                    and not other:IsProtected()
+                    and other.frame:IsShown()
+                then
                     other.frame:Hide()
                 end
             end

@@ -1,6 +1,7 @@
 -- UI/WindowSkin/Row: skinned windows in a row under an anchor, in the
 -- order they opened; the middle of the screen (centerWindow) above the
--- cast bar; combat with protected windows; the queue; and the theme change
+-- cast bar; a window dragged elsewhere (movable); combat with protected
+-- windows; the queue; and the theme change
 -- that places every header and its tabs again.
 
 import test, expect, afterEach from "wowlua:test"
@@ -343,4 +344,114 @@ local function queued()
     windowRow.placing = false
     layout()
     expect((f:GetPoint(1))).toBe("TOPLEFT")
+end
+
+-- A movable row window dragged to `x`, `y` (its top left, UIParent's
+-- bottom left): the engine's moving stood in for by a SetPoint between the
+-- drag's start and stop.
+local function dragTo(f: Frame, chrome: WindowChrome, x: number, y: number)
+    mock.script(chrome.head, "OnDragStart", "LeftButton")
+    f:ClearAllPoints()
+    f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x, y)
+    mock.script(chrome.head, "OnDragStop")
+end
+
+local function movableWindow(width: number?): (ButtonWindow, WindowChrome)
+    local f = window(width)
+    f:Hide()
+    local chrome = skinWindow(f, { under = "testRow", movable = true })
+    return f, chrome
+end
+
+@test("a window dragged out of the row stays where it was put, also when Blizzard places it or it opens again")
+local function movedStays()
+    rowAnchor()
+    local f, chrome = movableWindow(300)
+    local g = rowWindow(200)
+    f:Show()
+    g:Show()
+    dragTo(f, chrome, 400, 500)
+    local function at(): (number, number)
+        local point, rel, relPoint, x, y = f:GetPoint(1)
+        expect(point).toBe("TOPLEFT")
+        expect(rel).toBe(UIParent)
+        expect(relPoint).toBe("BOTTOMLEFT")
+        return x, y
+    end
+    local x, y = at()
+    expect(x).toBeCloseTo(400)
+    expect(y).toBeCloseTo(500)
+    -- the other row window takes the row's first place
+    local a = assert(anchors.get("testRow"))
+    local _, _, _, gx = g:GetPoint(1)
+    expect(gx).toBeCloseTo(assert(a:GetLeft()) * a:GetEffectiveScale() / g:GetEffectiveScale())
+    -- Blizzard places it again: back where it was put
+    f:ClearAllPoints()
+    f:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+    x, y = at()
+    expect(x).toBeCloseTo(400)
+    -- closed and opened again: the same place
+    f:Hide()
+    f:Show()
+    mock.advanceFrames(2)
+    x, y = at()
+    expect(x).toBeCloseTo(400)
+    expect(y).toBeCloseTo(500)
+end
+
+@test("a moved window keeps on the screen, its header too")
+local function movedClamped()
+    rowAnchor()
+    local f, chrome = movableWindow(300)
+    f:Show()
+    local sw, sh = UIParent:GetWidth(), UIParent:GetHeight()
+    dragTo(f, chrome, sw - 100, sh + 50)
+    expect(assert(f:GetRight())).toBeCloseTo(sw)
+    expect(assert(f:GetTop()) + chrome.rise).toBeCloseTo(sh)
+    dragTo(f, chrome, -80, 40)
+    expect(assert(f:GetLeft())).toBeCloseTo(0)
+    expect(assert(f:GetBottom())).toBeCloseTo(0)
+end
+
+@test("a window moved out of the middle neither closes a centred one nor is closed by it")
+local function movedMiddle()
+    rowAnchor()
+    local f1, c1 = movableWindow(300)
+    local f2 = rowWindow(200)
+    centerWindow(f1, true)
+    centerWindow(f2, true)
+    f1:Show()
+    dragTo(f1, c1, 100, 600)
+    f2:Show()
+    expect(f1).toBeShown()
+    local _, _, _, x = f1:GetPoint(1)
+    expect(x).toBeCloseTo(100)
+    -- opened again while the other shows: the other stays
+    f1:Hide()
+    f1:Show()
+    expect(f2).toBeShown()
+    -- the other, alone in the middle
+    local _, _, _, x2 = f2:GetPoint(1)
+    expect(x2).toBeCloseTo(0)
+    centerWindow(f1, false)
+    centerWindow(f2, false)
+end
+
+@test("a protected moved window in combat waits for the fight's end")
+local function movedCombat()
+    rowAnchor()
+    local f, chrome = movableWindow(300)
+    f:Show()
+    dragTo(f, chrome, 200, 500)
+    chrome.protected = true
+    mock.player:enterCombat()
+    f:ClearAllPoints()
+    f:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+    expect(chrome.placeAfterCombat).toBe(true)
+    expect((f:GetPoint(1))).toBe("CENTER")
+    mock.player:leaveCombat()
+    mock.advanceFrames(2)
+    local _, _, _, x = f:GetPoint(1)
+    expect(x).toBeCloseTo(200)
+    chrome.protected = false
 end
