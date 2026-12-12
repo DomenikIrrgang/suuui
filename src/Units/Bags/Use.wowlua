@@ -5,7 +5,10 @@
 -- from Blizzard's secure code; it passes every other click, the drag and
 -- the drop on to the slot. Also the windows and places whose own click on
 -- a bag item does something else (sell, deposit, attach), where it stays
--- away. ItemUse works on the module it is made with (its useOver, useSlot,
+-- away. Not at the trade window: Blizzard's click there is only the item's
+-- use, so the secure button does it (an item put on the other player's item
+-- through the trade, such as a shield spike, is used rather than traded).
+-- ItemUse works on the module it is made with (its useOver, useSlot,
 -- useAt and slot buttons).
 
 import type Overlay from "wowlua:secure"
@@ -20,7 +23,13 @@ local try, field = errors.try, tbl.field
 local flag = secret.flag
 
 -- Blizzard's windows that take a bag item on a right click (its slot click
--- checks these: sell, deposit, attach, trade, post)
+-- checks these: sell, deposit, attach, post). The trade window isn't one:
+-- there Blizzard's click is only C_Container.UseContainerItem, the same as
+-- the secure button's /use, and the game puts the item into the trade or,
+-- for an item used on another (a shield spike, a sharpening stone, an armor
+-- kit), casts it, to be put on the other player's item in the "Will not be
+-- traded" slot. From SuuUI's slot (its click tainted) the game always put it
+-- into the trade, reported in game.
 local ITEM_TAKERS = {
     "MerchantFrame",
     "BankFrame",
@@ -28,14 +37,12 @@ local ITEM_TAKERS = {
     "MailFrame",
     "AuctionFrame",
     "AuctionHouseFrame",
-    "TradeFrame",
     "ItemUpgradeFrame",
 }
 
 -- The game's events for those places opening and closing.
 export const PLACES = {
     MAIL_SHOW = "MAIL_CLOSED",
-    TRADE_SHOW = "TRADE_CLOSED",
     AUCTION_HOUSE_SHOW = "AUCTION_HOUSE_CLOSED",
     GUILDBANKFRAME_OPENED = "GUILDBANKFRAME_CLOSED",
 }
@@ -55,9 +62,10 @@ export class ItemUse
     -- so it never covers a window in front of the bags), gone when the mouse
     -- leaves. In combat it can't be moved or shown: the slot's own click then,
     -- as before (a secure visibility driver hides it in combat whatever
-    -- happens). At a vendor, bank, mailbox, trade or auction house Blizzard's
-    -- click does what it does there (sell, deposit, attach, ...), so it stays
-    -- away. Every other click, the drag and the hover go on to the slot.
+    -- happens). At a vendor, bank, mailbox or auction house Blizzard's click
+    -- does what it does there (sell, deposit, attach, ...), so it stays away;
+    -- at the trade window it stays (ITEM_TAKERS). Every other click, the drag
+    -- and the hover go on to the slot.
     function PlainUse(): boolean
         local m = self.m
         if m.atMerchant or m.atBank or next(m.placesOpen) ~= nil then

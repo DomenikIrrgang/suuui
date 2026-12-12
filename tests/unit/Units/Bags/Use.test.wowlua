@@ -1,7 +1,7 @@
 -- Units/Bags/Use: the secure button over the hovered slot (a right click
 -- uses the item, the rest goes on to the slot; not in combat, not at a
--- vendor or the mailbox), a spell waiting for an item, the left button
--- through to the game's slot, and drag and drop.
+-- vendor or the mailbox, but at the trade window), a spell waiting for an
+-- item, the left button through to the game's slot, and drag and drop.
 
 import test, expect, beforeEach, afterEach from "wowlua:test"
 import * as mock from "wowlua:mock"
@@ -227,6 +227,28 @@ local function secureUse()
     mock.player:leaveCombat()
     expect(b).never.toBeShown()
     mock.hover(nil)
+end
+
+@test(
+    "at the trade window the secure button stays: a right click is the game's /use (an item put on the other player's, such as a shield spike, is used, not traded)"
+)
+local function tradeUse()
+    open()
+    mock.fireEvent("TRADE_SHOW")
+    TradeFrame:Show()
+    expect(M.itemUse:PlainUse()).toBe(true)
+    local slot = assert(assert(M.buttons[0])[2])
+    mock.hover(slot)
+    local b = assert(M.useOver).button
+    expect(b).toBeShown()
+    local ran = mock.spy(function(_: string, _: string) end)
+    mock.stub(C_Macro, "RunMacroText", ran)
+    mock.click(b, "RightButton")
+    expect(ran).toHaveBeenCalledWith("/use 0 2", "RightButton")
+    mock.hover(nil)
+    TradeFrame:Hide()
+    mock.fireEvent("TRADE_CLOSED")
+    expectNoErrors()
 end
 
 @test("ItemUse: made with the module; a plain use away from the places that take an item, PLACES their events")

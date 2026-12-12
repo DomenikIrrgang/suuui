@@ -6,6 +6,10 @@
 
 - Addon buttons: one round button on the minimap's ring (upper right) gathers every addon's minimap button into a list with their names and a search. Click it to open the list (new buttons first, marked until you've seen them); click a button in it as you would on the ring. Right-click it for Settings › Minimap › Addon buttons, where each button can stay gathered, go back on the ring or be hidden, and where you can turn it off; changes apply at once. Blizzard's own minimap buttons and the addon compartment stay as they are.
 
+### Fixed
+
+- Bags: at the trade window a right click on an item used on another player's item (a shield spike, a sharpening stone, an armor kit) uses it again, to put on their item in the "Will not be traded" slot, instead of adding it to the trade.
+
 ## 0.26.0 (2026-12-10)
 
 ### New
