@@ -1,12 +1,12 @@
 -- Units/Ledger/ItemPage: an item's page: its head, the figures (Lowest
 -- now, Usual, 30 days, A vendor pays with Under vendor), the price
--- history's ranges and its crosshair's tooltip, When it's cheapest (the
--- sentence, the two charts, their tooltips, the note while a row has too
--- few looks), Watch (asks a price, "Watching" in arcane, a new price or
--- Stop watching), Search the house (only at an auctioneer, out of a
--- fight), Back; your sales on the ruleset and its transactions, the sales
--- as diamonds on the price history; an item never seen; a name that
--- arrives later.
+-- history's ranges, its lines bridging days without a look and its
+-- crosshair's tooltip, When it's cheapest (the sentence, the two charts,
+-- their tooltips, the note while a row has too few looks), Watch (asks a
+-- price, "Watching" in arcane, a new price or Stop watching), Search the
+-- house (only at an auctioneer, out of a fight), Back; your sales on the
+-- ruleset and its transactions, the sales as diamonds on the price
+-- history; an item never seen; a name that arrives later.
 
 import test, expect, afterEach from "wowlua:test"
 import * as mock from "wowlua:mock"
@@ -72,7 +72,7 @@ local function never()
     expect(p.sentence:GetText()).toContain("Scan on more days")
 end
 
-@test("the price history: 7, 30 or 60 days; gaps for days without a look; the crosshair's tooltip")
+@test("the price history: 7, 30 or 60 days; days without a look bridged, none before the first; the crosshair's tooltip")
 local function history()
     seed()
     local p = item(LOTUS)
@@ -80,6 +80,9 @@ local function history()
     local d = assert(p.chart.data)
     expect(d.series[1].label).toBe("Lowest buyout")
     expect(d.series[2].dashed).toBe(true)
+    -- both lines run on across a day without a look
+    expect(d.series[1].bridgeGaps).toBe(true)
+    expect(d.series[2].bridgeGaps).toBe(true)
     expect(d.tipLabels and d.tipLabels[30]).toBe("Today")
     mock.click(p.range.buttons[1])
     expect(p.days).toBe(7)
@@ -87,7 +90,24 @@ local function history()
     mock.click(p.range.buttons[3])
     expect(p.chart.count).toBe(60)
     -- looks only from 40 days ago: the days before are gaps
-    expect(assert(p.chart.data).series[1].values[1]).toBe(false)
+    local values = assert(p.chart.data).series[1].values
+    expect(values[1]).toBe(false)
+    -- no line before the first look
+    local firstLook = 0
+    for i, v in ipairs(values) do
+        if v ~= false then
+            firstLook = i
+            break
+        end
+    end
+    expect(firstLook > 1).toBe(true)
+    local x0 = p.chart:X(firstLook)
+    for i = 1, p.chart.lineN do
+        local l = p.chart.lines[i]
+        if l:IsShown() then
+            expect(select(3, l:GetStartPoint()) >= x0 - 0.01).toBe(true)
+        end
+    end
     p.chart:SetHover(60)
     local tip = assert(p.chart.tip.content)
     expect(tip.title).toBe("Today")

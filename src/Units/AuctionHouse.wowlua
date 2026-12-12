@@ -295,6 +295,10 @@ export class AuctionHouseModule extends Module<typeof(DEFAULTS)>
     -- the last draw showed an item key the game had no info for yet (drawn
     -- again when ITEM_KEY_ITEM_INFO_RECEIVED comes, else not)
     keysWaiting: boolean = false
+    -- a row drawn since the last Refresh showed gear whose item the game
+    -- hadn't loaded yet, its required level blank (Buy's requiredLevel:
+    -- drawn again when an item's data comes, else not)
+    itemsWaiting: boolean = false
     placing: boolean = false
     awayHooked: boolean = false
     postHooked: boolean = false
@@ -949,6 +953,7 @@ export class AuctionHouseModule extends Module<typeof(DEFAULTS)>
             money:SetCopper(GetMoney() or 0)
         end
         keysMissing()
+        self.itemsWaiting = false
         self:DrawTab()
         self.keysWaiting = keysMissing()
     end
@@ -1111,6 +1116,17 @@ export class AuctionHouseModule extends Module<typeof(DEFAULTS)>
                 results(false)
             end
         end)
+        -- an item's data (a gear result's required level): drawn again only
+        -- while a row waits for one (RequestLoadItemDataByID is answered
+        -- with ITEM_DATA_LOAD_RESULT, GetItemInfo's own ask with
+        -- GET_ITEM_INFO_RECEIVED: the Ledger's probe)
+        for _, e in ipairs({ "ITEM_DATA_LOAD_RESULT", "GET_ITEM_INFO_RECEIVED" }) do
+            self:OnGameEvent(e, function()
+                if self.itemsWaiting then
+                    results(false)
+                end
+            end)
+        end
         self:OnGameEvent("ITEM_SEARCH_RESULTS_UPDATED", function()
             results(true)
         end)

@@ -1,0 +1,445 @@
+-- Diagnostics/AhSuffixProbe.wowlua
+-- "/suu probe ahsuffix [search]" (at the auction house): why the Buy page's
+-- tooltip for a random-enchant item ("Ritual Gloves of Nature Protection")
+-- shows the plain item, without the enchant's stats (reported 2026-12-12).
+-- It only searches and reads; nothing is bought. In order, each step waiting
+-- for the game's answer (or three seconds):
+--   browse    a search (default "ritual gloves"); for each result whose key
+--             has a suffix (up to 8): the whole BrowseResultInfo, the key,
+--             GetItemKeyInfo, GetItemKeyRequiredLevel, GetItemKeySampleLink,
+--             and the tooltip each way of asking gives (a hidden tooltip of
+--             SuuUI's own from GameTooltipTemplate; also C_TooltipInfo's
+--             data where the client has the getter): SetItemKey (with and
+--             without the required level, as the game's own page asks),
+--             the key's sample link, the link SuuUI builds
+--             ("item:ID::::::SUFFIX"), its suffix negated, with the player's
+--             level, in the long form of an auction's link on Forever, with
+--             a unique ID, and SetItemByID. Per link also GetItemInfo's name
+--             and link and GetItemStats. Every call: whether it errored.
+--   auctions  the first two suffixed keys' auctions (SendSearchQuery): per
+--             auction the whole ItemSearchResultInfo (its itemLink with the
+--             escapes shown, "|" as "||") and the tooltip its link gives.
+--   api       which tooltip setters and getters the client has (SetItemKey,
+--             SetAuctionItem, C_TooltipInfo's, …).
+-- Each tooltip is asked once, then read 1.5 seconds later (the game loads
+-- the item's data in between). A short summary goes to chat; everything is
+-- saved in SuuUIProbe.ahSuffix on /reload.
+
+import after as timerAfter from "wowlua:timer"
+import * as secret from "wowlua:secret"
+import * as wf from "wowlua:frames"
+import * as tbl from "wowlua:table"
+import * as DB from "/Core/DB"
+import print from "/Core/Init"
+
+local MAX_KEYS = 8
+local MAX_AUCTION_KEYS = 2
+local MAX_AUCTIONS = 4
+-- how long the game gets to load an item's data before a tooltip is read
+local SETTLE = 1.5
+local TIP_NAME = "SuuUIAhSuffixProbeTip"
+
+type Record = { [string]: unknown }
+
+-- A value as text: secret ones named, tables spelled out (to `depth`),
+-- strings with their escapes shown ("|" as "||").
+local function show(v: unknown, depth: number?): string
+    local d = depth or 0
+    if secret.isSecret(v) then
+        return "secret"
+    end
+    if type(v) == "string" then
+        return (v:gsub("|", "||"))
+    end
+    if type(v) == "table" then
+        if d > 2 then
+            return "{…}"
+        end
+        local parts: string[] = {}
+        for k, x in pairs(v :: { [unknown]: unknown }) do
+            parts[#parts + 1] = tostring(k) .. "=" .. show(x, d + 1)
+        end
+        table.sort(parts)
+        return "{" .. table.concat(parts, ", ") .. "}"
+    end
+    return tostring(v)
+end
+
+local out: Record = {}
+
+local function line(section: string, text: string)
+    table.insert(tbl.listAt(out, section), text)
+end
+
+local function say(text: string)
+    line("summary", text)
+    print("AH suffix probe: " .. text)
+end
+
+-- Runs fn when `event` comes (once, a moment after), or after three seconds.
+local function after(event: string, fn: (why: string) -> ())
+    local done = false
+    local f = CreateFrame("Frame")
+    local function go(why: string)
+        if done then
+            return
+        end
+        done = true
+        f:UnregisterAllEvents()
+        fn(why)
+    end
+    pcall(f.RegisterEvent, f, event)
+    f:SetScript("OnEvent", function()
+        timerAfter(0.3, function()
+            go("event")
+        end)
+    end)
+    timerAfter(3, function()
+        go("timeout")
+    end)
+end
+
+-- A function that may not exist or may error: its first two answers, or
+-- what went wrong ("missing", "error: …").
+local function call(fn: unknown, ...: unknown): (boolean, unknown, unknown)
+    if type(fn) ~= "function" then
+        return false, "missing", nil
+    end
+    local ok, a, b = pcall(fn, ...)
+    if not ok then
+        return false, "error: " .. tostring(a):sub(1, 160), nil
+    end
+    return true, a, b
+end
+
+local function api(name: string): unknown
+    return tbl.field(C_AuctionHouse, name)
+end
+
+local function tooltipInfo(name: string): unknown
+    return tbl.field(rawget(_G, "C_TooltipInfo"), name)
+end
+
+-- The hidden tooltip SuuUI reads (GameTooltipTemplate, like the game's own).
+local tip: GameTooltip? = nil
+local function scanTip(): GameTooltip?
+    local t = tip
+    if t then
+        return t
+    end
+    local ok, made = pcall(CreateFrame, "GameTooltip", TIP_NAME, nil, "GameTooltipTemplate")
+    if not ok then
+        line("api", "hidden tooltip: " .. tostring(made):sub(1, 120))
+        return nil
+    end
+    t = made :: GameTooltip
+    tip = t
+    return t
+end
+
+-- The hidden tooltip's lines: "left" or "left | right".
+local function tipLines(t: GameTooltip): string[]
+    local lines: string[] = {}
+    local ok, n = pcall(t.NumLines, t)
+    for i = 1, (ok and secret.asNumber(n) or 0) do
+        local l = _G[TIP_NAME .. "TextLeft" .. i] :: FontString?
+        local r = _G[TIP_NAME .. "TextRight" .. i] :: FontString?
+        local left = l and l:GetText()
+        local right = r and r:IsShown() and r:GetText()
+        local text = show(left)
+        if right and right ~= "" then
+            text = text .. " | " .. show(right)
+        end
+        lines[#lines + 1] = text
+    end
+    return lines
+end
+
+-- C_TooltipInfo's data's lines, the same way.
+local function dataLines(data: unknown): string[]
+    local lines: string[] = {}
+    for _, l in ipairs(tbl.list(tbl.field(data, "lines"))) do
+        local text = show(tbl.field(l, "leftText"))
+        local right = tbl.field(l, "rightText")
+        if right ~= nil and right ~= "" then
+            text = text .. " | " .. show(right)
+        end
+        lines[#lines + 1] = text
+    end
+    return lines
+end
+
+-- One way of asking for a tooltip: the hidden tooltip's setter and its
+-- arguments, C_TooltipInfo's getter and its arguments, the link (for
+-- GetItemInfo and GetItemStats).
+type Way = {
+    name: string,
+    setter: string,
+    args: unknown[],
+    getter: string,
+    link?: string,
+}
+
+-- Asks the hidden tooltip (and C_TooltipInfo) one way; `record` keeps
+-- what came back.
+local function ask(way: Way, record: Record?)
+    local t = scanTip()
+    if t then
+        pcall(t.SetOwner, t, WorldFrame, "ANCHOR_NONE")
+        pcall(t.ClearLines, t)
+        local ok, err = call(tbl.field(t, way.setter), t, unpack(way.args))
+        if record then
+            record.tip = ok and "ok" or show(err)
+            record.tipLines = tipLines(t)
+        end
+        pcall(t.Hide, t)
+    elseif record then
+        record.tip = "no hidden tooltip"
+    end
+    local ok, data = call(tooltipInfo(way.getter), unpack(way.args))
+    if record then
+        record.infoCall = ok and "ok" or show(data)
+        if ok then
+            record.infoLines = dataLines(data)
+            record.infoType = show(tbl.field(data, "type"))
+            record.infoHyperlink = show(tbl.field(data, "hyperlink"))
+        end
+    end
+    local link = way.link
+    if link then
+        local okI, name, full = call(tbl.field(C_Item, "GetItemInfo"), link)
+        if record then
+            record.itemInfo = okI and ("name " .. show(name) .. ", link " .. show(full)) or show(name)
+        end
+        local _, stats = call(tbl.field(C_Item, "GetItemStats") or rawget(_G, "GetItemStats"), link)
+        if record then
+            record.itemStats = show(stats)
+        end
+    end
+end
+
+-- The stat lines among a tooltip's ("+3 Stamina", "+10 Nature Resistance",
+-- coloured or not).
+local function stats(lines: unknown): number
+    local n = 0
+    for _, l in ipairs(tbl.list(lines)) do
+        if type(l) == "string" and l:gsub("||c%x%x%x%x%x%x%x%x", ""):find("^%+%d") then
+            n += 1
+        end
+    end
+    return n
+end
+
+-- A way's record in a few words: its first line, its stat lines.
+local function brief(r: Record): string
+    local lines = tbl.list(r.tipLines)
+    local first = lines[1]
+    if r.tip == nil then
+        return "no link"
+    end
+    if r.tip ~= "ok" then
+        return show(r.tip):sub(1, 40)
+    end
+    return ("%q +%d"):format(type(first) == "string" and first or "-", stats(lines))
+end
+
+-- The ways a suffixed key's tooltip can be asked.
+local function waysFor(key: ItemKey): Way[]
+    local id, level, suffix = key.itemID, key.itemLevel or 0, key.itemSuffix or 0
+    local player = UnitLevel("player") or 0
+    local _, required = call(api("GetItemKeyRequiredLevel"), key)
+    local ways: Way[] = {
+        { name = "setItemKey", setter = "SetItemKey", args = { id, level, suffix }, getter = "GetItemKey" },
+        {
+            name = "setItemKeyRequired",
+            setter = "SetItemKey",
+            args = { id, level, suffix, secret.asNumber(required) or 0 },
+            getter = "GetItemKey",
+        },
+    }
+    local okS, sample = call(api("GetItemKeySampleLink"), key)
+    if okS and type(sample) == "string" and not secret.isSecret(sample) then
+        ways[#ways + 1] = { name = "sampleLink", setter = "SetHyperlink", args = { sample }, getter = "GetHyperlink", link = sample }
+    end
+    local links: { name: string, link: string }[] = {
+        { name = "link", link = ("item:%d::::::%d"):format(id, suffix) },
+        { name = "linkNegated", link = ("item:%d::::::%d"):format(id, -suffix) },
+        { name = "linkLevel", link = ("item:%d::::::%d::%d"):format(id, suffix, player) },
+        { name = "linkLong", link = ("item:%d::::::%d::%d:::::::::"):format(id, suffix, player) },
+        { name = "linkSeed", link = ("item:%d::::::%d:1:%d:::::::::"):format(id, suffix, player) },
+    }
+    for _, l in ipairs(links) do
+        ways[#ways + 1] = { name = l.name, setter = "SetHyperlink", args = { l.link }, getter = "GetHyperlink", link = l.link }
+    end
+    ways[#ways + 1] = { name = "byID", setter = "SetItemByID", args = { id }, getter = "GetItemByID" }
+    return ways
+end
+
+-- Which tooltip setters and getters the client has.
+local function recordApi()
+    local t = scanTip()
+    for _, name in ipairs({ "SetItemKey", "SetAuctionItem", "SetAuctionSellItem", "SetHyperlink", "SetItemByID" }) do
+        line("api", ("GameTooltip:%s %s"):format(name, type(tbl.field(GameTooltip, name))))
+    end
+    local mt = t and getmetatable(t)
+    local index = mt and tbl.field(mt, "__index")
+    if type(index) == "table" then
+        local found: string[] = {}
+        for k in pairs(index :: { [unknown]: unknown }) do
+            local s = tostring(k)
+            if s:find("Auction") or s:find("ItemKey") or s:find("Hyperlink") then
+                found[#found + 1] = s
+            end
+        end
+        table.sort(found)
+        line("api", "tooltip methods (Auction/ItemKey/Hyperlink): " .. table.concat(found, ", "))
+    end
+    local info = rawget(_G, "C_TooltipInfo")
+    if type(info) ~= "table" then
+        line("api", "C_TooltipInfo: " .. type(info))
+    else
+        local found: string[] = {}
+        for k in pairs(info :: { [unknown]: unknown }) do
+            local s = tostring(k)
+            if s:find("Auction") or s:find("Item") or s:find("Hyperlink") then
+                found[#found + 1] = s
+            end
+        end
+        table.sort(found)
+        line("api", "C_TooltipInfo (Auction/Item/Hyperlink): " .. table.concat(found, ", "))
+    end
+    for _, name in ipairs({ "GetItemKeySampleLink", "GetItemKeyRequiredLevel", "GetItemKeyInfo", "GetExtraBrowseInfo" }) do
+        line("api", ("C_AuctionHouse.%s %s"):format(name, type(api(name))))
+    end
+    out.tooltipUsed = (t and "hidden GameTooltipTemplate tooltip" or "no hidden tooltip")
+        .. (type(info) == "table" and " + C_TooltipInfo" or "")
+end
+
+local function finish()
+    DB.probe.ahSuffix = out
+    say("done. /reload to save (SuuUIProbe.ahSuffix).")
+end
+
+-- Step 2: a key's auctions and their links' tooltips; then the next key.
+local function stepAuctions(keys: ItemKey[], k: number)
+    local key = keys[k]
+    if not key or k > MAX_AUCTION_KEYS then
+        finish()
+        return
+    end
+    local sorts = { { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } }
+    local okQ, err = call(api("SendSearchQuery"), key, sorts, true)
+    if not okQ then
+        line("auctions", "SendSearchQuery " .. show(err))
+    end
+    say(("asking the auctions of %d (suffix %s)…"):format(key.itemID, show(key.itemSuffix)))
+    after("ITEM_SEARCH_RESULTS_UPDATED", function(why: string)
+        local _, count = call(api("GetNumItemSearchResults"), key)
+        local n = math.min(MAX_AUCTIONS, secret.asNumber(count) or 0)
+        local list = tbl.listAt(out, "auctions")
+        local found: { record: Record, way: Way? }[] = {}
+        for i = 1, n do
+            local okR, r = call(api("GetItemSearchResultInfo"), key, i)
+            local record: Record = { key = show(key), why = why, result = show(r) }
+            local itemLink = okR and tbl.field(r, "itemLink")
+            record.itemLink = show(itemLink)
+            local way: Way? = nil
+            if type(itemLink) == "string" and not secret.isSecret(itemLink) then
+                way = { name = "auctionLink", setter = "SetHyperlink", args = { itemLink }, getter = "GetHyperlink", link = itemLink }
+                ask(way)
+            end
+            list[#list + 1] = record
+            found[#found + 1] = { record = record, way = way }
+        end
+        if n == 0 then
+            line("auctions", ("(%s) %d: no auctions read (%s)"):format(why, key.itemID, show(count)))
+        end
+        timerAfter(SETTLE, function()
+            for i, f in ipairs(found) do
+                local way = f.way
+                if way then
+                    ask(way, f.record)
+                end
+                say(("  auction %d: %s, link tooltip %s"):format(i, show(f.record.itemLink), brief(f.record)))
+            end
+            stepAuctions(keys, k + 1)
+        end)
+    end)
+end
+
+-- Step 1: each suffixed browse result, every way of asking its tooltip.
+local function readKeys(results: BrowseResultInfo[], total: number)
+    local keys: ItemKey[] = {}
+    local list = tbl.listAt(out, "keys")
+    local pending: { record: Record, ways: Way[], name: string }[] = {}
+    for _, r in ipairs(results) do
+        local key = r.itemKey
+        local suffix = key and secret.asNumber(key.itemSuffix)
+        if key and suffix and suffix ~= 0 and #keys < MAX_KEYS then
+            keys[#keys + 1] = key
+            local _, info = call(api("GetItemKeyInfo"), key)
+            local _, required = call(api("GetItemKeyRequiredLevel"), key)
+            local _, sample = call(api("GetItemKeySampleLink"), key)
+            local _, extra = call(api("GetExtraBrowseInfo"), key)
+            local record: Record = {
+                key = show(key),
+                result = show(r),
+                keyInfo = show(info),
+                requiredLevel = show(required),
+                sampleLink = show(sample),
+                extraBrowseInfo = show(extra),
+            }
+            local ways = waysFor(key)
+            for _, way in ipairs(ways) do
+                ask(way)
+            end
+            list[#list + 1] = record
+            pending[#pending + 1] = { record = record, ways = ways, name = show(tbl.field(info, "itemName")) }
+        end
+    end
+    say(("%d results, %d with a suffix."):format(total, #keys))
+    if #keys == 0 then
+        finish()
+        return
+    end
+    say("reading the tooltips…")
+    timerAfter(SETTLE, function()
+        for _, p in ipairs(pending) do
+            local byWay: { [string]: Record } = {}
+            local briefs: string[] = {}
+            for _, way in ipairs(p.ways) do
+                local r: Record = { setter = way.setter, args = show(way.args) }
+                ask(way, r)
+                byWay[way.name] = r
+                briefs[#briefs + 1] = way.name .. " " .. brief(r)
+            end
+            p.record.ways = byWay
+            say(("%s %s: %s"):format(p.name, show(p.record.key), table.concat(briefs, "; ")))
+        end
+        stepAuctions(keys, 1)
+    end)
+end
+
+export function command(rest: string?)
+    local ah = wf.find("AuctionHouseFrame")
+    if not (ah and ah:IsShown()) then
+        print("AH suffix probe: open the auction house first.")
+        return
+    end
+    local text = (rest and strtrim(rest) ~= "") and strtrim(rest) or "ritual gloves"
+    out = { at = date("%Y-%m-%d %H:%M:%S"), search = text, playerLevel = UnitLevel("player") }
+    DB.probe.ahSuffix = out
+    recordApi()
+    say(("searching %q, then reading; about 10 seconds."):format(text))
+    local sorts = { { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } }
+    local okQ, err = call(api("SendBrowseQuery"), { searchString = text, sorts = sorts, filters = {}, itemClassFilters = {} })
+    if not okQ then
+        line("browse", "SendBrowseQuery " .. show(err))
+    end
+    after("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", function(why: string)
+        local okR, found = call(api("GetBrowseResults"))
+        local results = (okR and type(found) == "table") and (found :: BrowseResultInfo[]) or {}
+        line("browse", ("(%s) %d results"):format(why, #results))
+        readKeys(results, #results)
+    end)
+end

@@ -1,10 +1,13 @@
 -- Units/AuctionHouse/Common: what the auction house's parts share: a
 -- search's text as kept, money as text, the quality tokens, the time-left
--- bands, the house's default order, "today hh:mm / n days ago".
+-- bands, the house's default order, an item key's tooltip (a sample link of
+-- its results, else the game's item key tooltip, else the item's) and the
+-- key it shows, "today hh:mm / n days ago".
 
 import test, expect from "wowlua:test"
+import * as mock from "wowlua:mock"
 import expectNoErrors from "../../../helpers"
-import trimmed, coins, qualityToken, QUALITY, BAND, sorts, keyInfo, keyLink, keyTooltip, when from "/Units/AuctionHouse/Common"
+import trimmed, coins, qualityToken, QUALITY, BAND, sorts, keyInfo, keyTooltip, shownKey, when from "/Units/AuctionHouse/Common"
 
 local function plain(s: string): string
     return (s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))
@@ -63,21 +66,75 @@ local function whenSeen()
     expectNoErrors()
 end
 
-@test("a key with a random enchant has the item's link with its suffix; one without has none")
-local function suffixLink()
-    expect(keyLink({ itemID = 2589, itemLevel = 12, itemSuffix = 1234, battlePetSpeciesID = 0 })).toBe("item:2589::::::1234")
-    expect(keyLink({ itemID = 2589, itemLevel = 12, itemSuffix = 0, battlePetSpeciesID = 0 })).toBe(nil)
-    expect(keyLink({ itemID = 2589, itemLevel = 12, itemSuffix = -7, battlePetSpeciesID = 0 })).toBe(nil)
+const GLOVES_ID = 990221
+mock.defineItem(GLOVES_ID, { name = "Test Gloves", quality = 2, stackCount = 1, classID = 4, equipLoc = "INVTYPE_HAND" })
+local GLOVES: ItemKey = { itemID = GLOVES_ID, itemLevel = 20, itemSuffix = 14320, battlePetSpeciesID = 0 }
+-- (on Forever a random enchant is a bonus ID in the link: 12740 here, not the suffix)
+const SAMPLE = "|cff1eff00|Hitem:990221::::::::60:1486:::1:12740::::::|h[Test Gloves of the Owl]|h|r"
+
+@test("a key's tooltip in the emulated house, unstubbed: the item of its sample link, on its owner")
+local function emulated()
+    keyTooltip(UIParent, GLOVES)
+    expect(GameTooltip:IsShown()).toBe(true)
+    expect(GameTooltip:GetOwner()).toBe(UIParent)
+    local _, link = GameTooltip:GetItem()
+    expect(tostring(link)).toContain("item:" .. GLOVES_ID .. ":")
+    GameTooltip:Hide()
     expectNoErrors()
 end
 
-@test("a key's tooltip: shown for a key with a random enchant and for one without")
-local function tooltips()
-    keyTooltip(UIParent, { itemID = 2589, itemLevel = 12, itemSuffix = 1234, battlePetSpeciesID = 0 })
+@test("a key's tooltip: a sample link of its results first (a random enchant's stats are a bonus ID in it), the link as given")
+local function sampleFirst()
+    local sample = mock.stub(C_AuctionHouse, "GetItemKeySampleLink", function(_: ItemKey): string?
+        return SAMPLE
+    end)
+    local link = mock.stub(GameTooltip, "SetHyperlink", function() end)
+    local byKey = mock.stub(GameTooltip, "SetItemKey", function() end)
+    local byID = mock.stub(GameTooltip, "SetItemByID", function() end)
+    keyTooltip(UIParent, GLOVES)
+    expect(sample).toHaveBeenCalledWith(GLOVES)
+    expect(link).toHaveBeenCalledWith(GameTooltip, SAMPLE)
+    expect(byKey).never.toHaveBeenCalled()
+    expect(byID).never.toHaveBeenCalled()
     expect(GameTooltip:IsShown()).toBe(true)
-    expect(GameTooltip:GetOwner()).toBe(UIParent)
+    -- the key shown, on its owner's tooltip only
+    expect(shownKey(GameTooltip)).toBe(GLOVES)
+    GameTooltip:SetOwner(WorldFrame, "ANCHOR_NONE")
+    expect(shownKey(GameTooltip)).toBeNil()
     GameTooltip:Hide()
-    keyTooltip(UIParent, { itemID = 2589, itemLevel = 12, itemSuffix = 0, battlePetSpeciesID = 0 })
+    expectNoErrors()
+end
+
+@test("a key's tooltip without a sample link (none, or empty: the key's results not loaded): the game's item key tooltip with the level it requires")
+local function byItemKey()
+    local answer: string? = nil
+    mock.stub(C_AuctionHouse, "GetItemKeySampleLink", function(_: ItemKey): string?
+        return answer
+    end)
+    mock.stub(C_AuctionHouse, "GetItemKeyRequiredLevel", function(_: ItemKey): number?
+        return 15
+    end)
+    local link = mock.stub(GameTooltip, "SetHyperlink", function() end)
+    local byKey = mock.stub(GameTooltip, "SetItemKey", function() end)
+    keyTooltip(UIParent, GLOVES)
+    expect(byKey).toHaveBeenCalledWith(GameTooltip, GLOVES_ID, 20, 14320, 15)
+    answer = ""
+    keyTooltip(UIParent, GLOVES)
+    expect(byKey).toHaveBeenCalledTimes(2)
+    expect(link).never.toHaveBeenCalled()
+    GameTooltip:Hide()
+    expectNoErrors()
+end
+
+@test("a key's tooltip with neither a sample link nor the game's item key tooltip: the item's")
+local function byItemID()
+    mock.stub(C_AuctionHouse, "GetItemKeySampleLink", function(_: ItemKey): string?
+        return nil
+    end)
+    mock.setField(GameTooltip, "SetItemKey", nil)
+    local byID = mock.stub(GameTooltip, "SetItemByID", function() end)
+    keyTooltip(UIParent, GLOVES)
+    expect(byID).toHaveBeenCalledWith(GameTooltip, GLOVES_ID)
     expect(GameTooltip:IsShown()).toBe(true)
     GameTooltip:Hide()
     expectNoErrors()

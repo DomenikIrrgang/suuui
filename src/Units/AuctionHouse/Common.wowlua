@@ -7,6 +7,7 @@
 import SuuUI from "/Core/API"
 import * as errors from "wowlua:errors"
 import * as tbl from "wowlua:table"
+import * as secret from "wowlua:secret"
 
 local T = SuuUI.Tokens
 local try, tryValue, field = errors.try, errors.tryValue, tbl.field
@@ -83,33 +84,42 @@ export function qualityToken(quality: number?): string
     return (quality and quality ~= 1) and ("quality-" .. (QUALITY[quality] or "common")) or "ink"
 end
 
--- The item link of a key with a random enchant ("of the Eagle"): the item
--- with its suffix, which fixes its stats. nil for a key without one (and for
--- the scaled suffixes, negative, whose stats need the one item's seed).
-export function keyLink(key: ItemKey): string?
-    local suffix = key.itemSuffix
-    if not suffix or suffix <= 0 then
-        return nil
-    end
-    return ("item:%d::::::%d"):format(key.itemID, suffix)
-end
+-- The key keyTooltip showed last and its owner: the tooltips' block of
+-- prices (Prices) gives a random enchant's own numbers while it shows.
+local shown: { owner: Frame, key: ItemKey }? = nil
 
--- An item key's tooltip: the game's own item key tooltip, else the item's.
--- A key with a random enchant shows that item instead: the game's key
--- tooltip leaves the enchant's stats out ("Items in this group may vary",
--- reported 2026-11-17), though the suffix is part of the key.
+-- An item key's tooltip, as the game's own house shows it
+-- (Blizzard_AuctionHouseUtil): a link of one of the key's results
+-- (GetItemKeySampleLink), else the game's item key tooltip with the level
+-- it requires, else the item's. On Forever a random enchant ("of the
+-- Eagle") is a bonus ID in the item's link, not the key's itemSuffix (suffix
+-- 14320, bonus ID 12740: /suu probe ahsuffix, 2026-12-12): only the sample
+-- link shows the enchant's stats; SetItemKey shows the full name without
+-- them, and links built from the suffix (item:ID::::::SUFFIX, negated, with
+-- a level or a seed) show the plain item, as SetItemByID does. The sample
+-- link is nil or empty while the house hasn't the key's results loaded.
 export function keyTooltip(owner: Frame, key: ItemKey)
     GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
-    local link = keyLink(key)
+    shown = { owner = owner, key = key }
+    local link = secret.asString(tryValue(AH.GetItemKeySampleLink, key))
     local byKey = field(GameTooltip, "SetItemKey")
-    if link then
+    if link and link ~= "" then
         try(GameTooltip.SetHyperlink, GameTooltip, link)
     elseif byKey then
-        try(byKey, GameTooltip, key.itemID, key.itemLevel, key.itemSuffix)
+        try(byKey, GameTooltip, key.itemID, key.itemLevel, key.itemSuffix, tryValue(AH.GetItemKeyRequiredLevel, key))
     else
         GameTooltip:SetItemByID(key.itemID)
     end
     GameTooltip:Show()
+end
+
+-- The item key whose tooltip `tooltip` shows (keyTooltip's, while its
+-- owner still has it); nil for any other tooltip.
+export function shownKey(tooltip: GameTooltip): ItemKey?
+    if not (shown and tooltip == GameTooltip and tooltip:GetOwner() == shown.owner) then
+        return nil
+    end
+    return shown.key
 end
 
 export function when(at: number?): string

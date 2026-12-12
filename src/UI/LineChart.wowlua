@@ -2,11 +2,15 @@
 -- LineChart (0.48; design board "Ledger", the price history and the gold):
 -- values over time on one axis. The first series is the main line (2px,
 -- ink), the others thinner or dashed (ink-muted); a value of `false` is a
--- gap (a day without a look), never filled in. Marks are diamonds on the
+-- gap (a day without a look): the line breaks there, or with the series'
+-- `bridgeGaps` runs straight on to the next value (never before the first
+-- or after the last: nothing made up). A value with no line through it is
+-- a small dot in the line's colour. Marks are diamonds on the
 -- main line (your own sales). A few gridlines in gilt-faint with the axis'
 -- labels at the left, a few of the x labels under it (the first, the last,
 -- about six in all). The pointer over it shows a crosshair, a dot on each
--- line and a tooltip panel beside the crosshair.
+-- line with a value there (none on a gap, bridged or not) and a tooltip
+-- panel beside the crosshair.
 --
 --   local chart = lineChart(parent, {
 --       axis = function(v, step) return "12g" end,  -- the axis' labels, `step`
@@ -20,7 +24,8 @@
 --   })
 --   chart:SetData({ labels = { "20 Oct", … }, tipLabels = { "Yesterday", … },
 --       series = { { label = "Lowest", values = { 1520, false, … } },
---                  { label = "Most sell it for", values = …, dashed = true } },
+--                  { label = "Most sell it for", values = …, dashed = true,
+--                   bridgeGaps = true } },
 --       marks = { { i = 31, value = 1400, label = "You sold 20 at" } } })
 --   chart:SetHover(i)   the crosshair at point i (nil: none; the pointer
 --                       sets it while over the chart)
@@ -55,6 +60,8 @@ export type ChartSeries = {
     dashed?: boolean,
     color?: string,
     width?: number,
+    -- a gap bridged: a straight line from each value to the next one
+    bridgeGaps?: boolean,
 }
 export type ChartMark = { i: number, value: number, label?: string }
 export type LineChartData = {
@@ -149,6 +156,9 @@ export class LineChart extends Frame
     readonly markInner: Texture[] = {}
     readonly dots: Texture[] = {}
     readonly rings: Texture[] = {}
+    -- the values with no line through them
+    readonly points: Texture[] = {}
+    pointN: number = 0
     readonly cross: Texture
     readonly empty: Frame
     readonly emptyText: Text
@@ -237,6 +247,24 @@ export class LineChart extends Frame
         line:Show()
     end
 
+    -- a value with no line through it: a small dot in the line's colour
+    private function Point(x: number, y: number, thickness: number, token: string)
+        local n = self.pointN + 1
+        self.pointN = n
+        local t = self.points[n]
+        if not t then
+            t = self:CreateTexture(nil, "ARTWORK", nil, 1)
+            draw.skin(t, "circle-fill")
+            self.points[n] = t
+        end
+        local size = math.max(4, thickness * 2 + 1)
+        t:SetSize(size, size)
+        draw.paint(t, token)
+        t:ClearAllPoints()
+        t:SetPoint("CENTER", self, "TOPLEFT", x, -y)
+        t:Show()
+    end
+
     -- dashes from (x1, y1) to (x2, y2), the pattern carried on from `at`
     -- (px into the pattern); returns where it ends
     private function Dashes(x1: number, y1: number, x2: number, y2: number, at: number, thickness: number, token: string): number
@@ -282,6 +310,10 @@ export class LineChart extends Frame
             self.lines[i]:Hide()
         end
         self.lineN = 0
+        for i = 1, self.pointN do
+            self.points[i]:Hide()
+        end
+        self.pointN = 0
         for _, list in ipairs({ self.grids, self.markOuter, self.markInner } :: Texture[][]) do
             for _, t in ipairs(list) do
                 t:Hide()
@@ -350,24 +382,42 @@ export class LineChart extends Frame
                 end
             end
         end
-        -- the lines: the others first, the main one over them
+        -- the lines: the others first, the main one over them. From each
+        -- value to the next: the day after, or (bridged) the next value
+        -- across the gap, the dashes going on across it; a value with no
+        -- line through it a dot
         for si = #d.series, 1, -1 do
             local s = d.series[si]
             local token = s.color or (si == 1 and "ink" or "ink-muted")
             local width = s.width or (si == 1 and 2 or 1.5)
             local at = 0
-            for i = 2, n do
-                local a, b = s.values[i - 1], s.values[i]
-                if a ~= nil and a ~= false and b ~= nil and b ~= false then
-                    local ax, ay, bx, by = self:X(i - 1), self:Y(a), self:X(i), self:Y(b)
-                    if s.dashed then
-                        at = self:Dashes(ax, ay, bx, by, at, width, token)
+            -- the last value before i: its point, its value, whether a line
+            -- reaches it
+            local prev: number? = nil
+            local prevV, prevOn = 0, false
+            for i = 1, n do
+                local v = s.values[i]
+                if v ~= nil and v ~= false then
+                    local on = false
+                    if prev and (s.bridgeGaps or prev == i - 1) then
+                        local ax, ay, bx, by = self:X(prev), self:Y(prevV), self:X(i), self:Y(v)
+                        if s.dashed then
+                            at = self:Dashes(ax, ay, bx, by, at, width, token)
+                        else
+                            self:Seg(ax, ay, bx, by, width, token)
+                        end
+                        on = true
                     else
-                        self:Seg(ax, ay, bx, by, width, token)
+                        if prev and not prevOn then
+                            self:Point(self:X(prev), self:Y(prevV), width, token)
+                        end
+                        at = 0
                     end
-                else
-                    at = 0
+                    prev, prevV, prevOn = i, v, on
                 end
+            end
+            if prev and not prevOn then
+                self:Point(self:X(prev), self:Y(prevV), width, token)
             end
         end
         -- the marks: diamonds, ink edged, surface inside
@@ -410,7 +460,8 @@ export class LineChart extends Frame
         self:ShowHover()
     end
 
-    -- The crosshair, a dot on each line and the tooltip at `hover`.
+    -- The crosshair, a dot on each line with a value there (none on a gap,
+    -- even a bridged one: the dots are the looks) and the tooltip at `hover`.
     function ShowHover()
         local i, d = self.hover, self.data
         for _, t in ipairs(self.dots) do
@@ -462,7 +513,7 @@ export class LineChart extends Frame
     end
 
     -- The tooltip at point i: the caller's, or the label and each series'
-    -- value ("not seen" for a gap) and the marks there.
+    -- value ("not seen" for a gap, bridged or not) and the marks there.
     function TipData(i: number): TooltipData?
         local own = self.opts.tip
         if own then

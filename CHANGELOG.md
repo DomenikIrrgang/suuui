@@ -16,11 +16,15 @@
 
 - Windows: the Merchant, Mail, Auction house and Trainer windows open in the row of windows under the micro menu, always in its first place. The Character window and any other open window move one place to the right while one of them is open, and slide back when it closes, as in the default UI. Before, they opened at a fixed place over the Character window. Drag one away and it stays where you put it until it closes.
 - Windows: when the row of windows under the micro menu would run past the right edge of the screen, its last window closes (never the one you just opened), as in the default UI. A window that can't be closed in a fight closes when the fight ends, if there still isn't room.
+- Ledger: an item's price history draws its lines from one look to the next across the days without one, so the days you didn't play no longer break it into pieces (nothing is drawn before the first look or after the last). Hovering a day without a look still says "not seen", and a single look in the range shows as a dot.
+- Auction house: the Buy page's results show the level an item requires to equip (Req. level) instead of its item level. Click the header to sort by it, again to reverse; the house sorts all its results that way, not only the ones loaded.
 
 ### Fixed
 
 - Menus: the right-click menu on players and unit frames no longer turns grey now and then. Its shadow sometimes lay over its lines instead of under the menu.
 - Bags: at the trade window a right click on an item used on another player's item (a shield spike, a sharpening stone, an armor kit) uses it again, to put on their item in the "Will not be traded" slot, instead of adding it to the trade.
+- Auction house: items with a random enchant ("of the Eagle") show its stats in their tooltips on the Buy page, an item's auctions, your auctions and writs, as the game's own auction house does. They showed the plain item.
+- Auction house: an item's tooltip over a row of one random enchant shows that row's own lowest buyout and how many are offered ("Auction house · this variant"). It showed the numbers of every enchant of the item added together. Where only those are known (in your bags, or a row not among the results), the block now says so: "Auction house · all variants".
 
 ## 0.26.0 (2026-12-10)
 

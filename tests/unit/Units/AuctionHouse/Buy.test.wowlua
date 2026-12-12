@@ -259,7 +259,7 @@ local function gameCategories()
 end
 
 @test(
-    "a search: the results with their item, item level, what's offered and the lowest price; Yours; the price remembered"
+    "a search: the results with their item, the level gear requires, what's offered and the lowest price; Yours; the price remembered"
 )
 local function searching()
     open()
@@ -272,16 +272,17 @@ local function searching()
     expect(ore.qty:GetText()).toBe("300")
     expect(ore.price.copper).toBe(100)
     expect(ore.mine:GetText()).toBe("Yours")
-    expect(ore.ilvl:GetText()).toBe("")
+    expect(ore.level:GetText()).toBe("")
     expect(note()).toBe("")
     local seen = assert(M:LowestSeen(ORE))
     expect(seen.price).toBe(100)
     expect(seen.qty).toBe(300)
-    -- everything: gear with its item level and quality
+    -- everything: gear with its required level (none: 1, as the game's own
+    -- column shows it) and quality
     search("")
     expect(#shown(buy().results)).toBe(4)
     local blade = resultNamed("Test Blade")
-    expect(blade.ilvl:GetText()).toBe("20")
+    expect(blade.level:GetText()).toBe("1")
     expect(tokenOf(blade.name)).toBe("quality-rare")
     expect(blade.mine:GetText()).toBe("")
     -- nothing found
@@ -419,7 +420,7 @@ local function clickHeader(i: number)
 end
 
 @test(
-    "the results' headers sort: name and price by the house (again: reversed), item level and Available here; the arrow by the sorted one; kept for the session"
+    "the results' headers sort: name, required level and price by the house (again: reversed), Available here; the arrow by the sorted one; kept for the session"
 )
 local function sorting()
     open()
@@ -460,15 +461,24 @@ local function sorting()
     })
     clickHeader(4)
     expect(assert(sent[#sent].sorts)[1].reverseSort).toBe(true)
-    -- item level: the house has no such order; sorted here (gear by its
-    -- level, the rest as none), nothing sent
+    -- Req. level: the house's Level order (the required level on
+    -- Forever), then the cheapest; again: reversed
+    expect(t.headCells[2]:GetText()).toBe("Req. level")
+    clickHeader(2)
+    expect(sent[#sent].sorts).toEqual({
+        { sortOrder = O.Level, reverseSort = false },
+        { sortOrder = O.Price, reverseSort = false },
+    })
+    expect(tokenOf(t.headCells[2])).toBe("ink")
+    clickHeader(2)
+    expect(sent[#sent].sorts).toEqual({
+        { sortOrder = O.Level, reverseSort = true },
+        { sortOrder = O.Price, reverseSort = false },
+    })
+    -- (as the house gave them)
+    expect(resultNames()).toEqual({ "Test Ore", "Test Blade", "Test Ring", "Test Gem" })
+    -- Available: how many offered, nothing sent
     n = #sent
-    clickHeader(2)
-    expect(#sent).toBe(n)
-    expect(resultNames()).toEqual({ "Test Ore", "Test Ring", "Test Gem", "Test Blade" })
-    clickHeader(2)
-    expect(resultNames()).toEqual({ "Test Blade", "Test Ore", "Test Ring", "Test Gem" })
-    -- Available: how many offered
     clickHeader(3)
     expect(resultNames()).toEqual({ "Test Ring", "Test Blade", "Test Gem", "Test Ore" })
     clickHeader(3)
@@ -510,11 +520,22 @@ local function favourites()
     expect(buy().empty:GetText()).toBe("No favourites yet.")
 end
 
-@test("a result's tooltip: the game's item key tooltip, or the item's without it")
+@test("a result's tooltip: a sample link of the key's results, else the game's item key tooltip, else the item's")
 local function resultTooltip()
     open()
     search("blade")
     local row = resultNamed("Test Blade")
+    -- a sample link of the key's results first (a random enchant's stats are in it)
+    local sample: string? = "item:" .. BLADE .. "::::::::60:1486:::1:12740"
+    mock.stub(C_AuctionHouse, "GetItemKeySampleLink", function(_: ItemKey): string?
+        return sample
+    end)
+    local link = mock.stub(GameTooltip, "SetHyperlink", function() end)
+    mock.hover(row)
+    expect(link).toHaveBeenCalledWith(GameTooltip, sample)
+    mock.hover(nil)
+    -- none (the key's results not loaded): the game's item key tooltip
+    sample = nil
     local byKey: number? = nil
     local had: unknown = rawget(GameTooltip, "SetItemKey")
     rawset(GameTooltip, "SetItemKey", function(_: unknown, id: number)
@@ -941,6 +962,65 @@ local function keyInfoArrives()
     -- nothing waits: nothing drawn
     local refreshes = countRefreshes()
     mock.fireEvent("ITEM_KEY_ITEM_INFO_RECEIVED", ORE)
+    mock.advanceTime(0.1)
+    expect(refreshes()).toBe(0)
+    expectNoErrors()
+end
+
+local GREAVES = 990293
+mock.defineItem(GREAVES, {
+    name = "Test Greaves",
+    quality = 2,
+    stackCount = 1,
+    classID = 4,
+    equipLoc = "INVTYPE_LEGS",
+    itemLevel = 30,
+    minLevel = 25,
+    icon = 134583,
+})
+local LATE_HELM = 990294
+mock.defineItem(LATE_HELM, {
+    name = "Test Late Helm",
+    quality = 2,
+    stackCount = 1,
+    classID = 4,
+    equipLoc = "INVTYPE_HEAD",
+    itemLevel = 40,
+    minLevel = 35,
+    icon = 133071,
+}, { delay = 3 })
+
+@test(
+    "Req. level: what gear requires (not its item level), nothing for the rest; gear not loaded yet blank, filled in when it comes; nothing waiting draws nothing"
+)
+local function requiredLevels()
+    local h = house()
+    h.browse[#h.browse + 1] = {
+        itemKey = key(GREAVES, 30),
+        minPrice = 7000,
+        totalQuantity = 1,
+        containsOwnerItem = false,
+    }
+    h.browse[#h.browse + 1] = {
+        itemKey = key(LATE_HELM, 40),
+        minPrice = 9000,
+        totalQuantity = 1,
+        containsOwnerItem = false,
+    }
+    open(h)
+    search("")
+    expect(resultNamed("Test Greaves").level:GetText()).toBe("25")
+    expect(resultNamed("Test Ring").level:GetText()).toBe("")
+    expect(resultNamed("Test Gem").level:GetText()).toBe("")
+    -- the helm's item not loaded yet: blank, waiting for it
+    expect(resultNamed("Test Late Helm").level:GetText()).toBe("")
+    expect(M.itemsWaiting).toBe(true)
+    mock.advanceTime(3)
+    expect(resultNamed("Test Late Helm").level:GetText()).toBe("35")
+    expect(M.itemsWaiting).toBe(false)
+    -- nothing waits: an item's data draws nothing
+    local refreshes = countRefreshes()
+    mock.fireEvent("GET_ITEM_INFO_RECEIVED", ORE, true)
     mock.advanceTime(0.1)
     expect(refreshes()).toBe(0)
     expectNoErrors()
