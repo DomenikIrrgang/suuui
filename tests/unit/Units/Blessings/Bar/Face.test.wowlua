@@ -2,7 +2,8 @@
 -- border and words by its state (and nothing but timers in combat), the
 -- time centred inside the square in digits that grow with it, the swipe
 -- of the shortest blessing, the "N" flag, the range veil; the size
--- setting read; Auto buff's art and the words beside it.
+-- setting read; Auto buff's art, its Symbols (none with the talent
+-- Reagent Economy) and the words beside it.
 
 import test, expect, afterEach from "wowlua:test"
 import * as mock from "wowlua:mock"
@@ -85,7 +86,7 @@ end
 @test("beside Auto buff: Next with Greater or Normal, an exception, no Symbols, nothing to cast, Kept in combat")
 local function words()
     local t = target("Oren Ashdown", "PRIEST", "kings", false)
-    local st: NeedState = { classes = {}, next = { target = t, greater = true, spell = "Greater Blessing of Kings" }, toBless = 3, symbols = 37 }
+    local st: NeedState = { classes = {}, next = { target = t, greater = true, spell = "Greater Blessing of Kings" }, toBless = 3, symbols = 37, symbolFree = false }
     local l1, l2, c = face.nextWords(st, false, nil)
     expect(l1:find("Next: ", 1, true)).never.toBeNil()
     expect(l1:find("Oren", 1, true)).never.toBeNil()
@@ -98,6 +99,13 @@ local function words()
     l1, l2, c = face.nextWords(st, false, nil)
     expect(l2).toBe("Normal \194\183 no Symbols: normal blessings")
     expect(c).toBe("amber")
+    -- no Symbols needed (Reagent Economy), the Greater not learnt: plain
+    -- normal blessings, no amber
+    st.symbolFree = true
+    l1, l2, c = face.nextWords(st, false, nil)
+    expect(l2).toBe("Normal \194\183 3 to bless")
+    expect(c).toBe("arcane")
+    st.symbolFree = false
     st.next = { target = target("Brakka Stone", "DRUID", "might", true), greater = false, spell = "Blessing of Might" }
     l1, l2 = face.nextWords(st, false, nil)
     expect(l2).toBe("Normal \194\183 an exception, on Brakka alone")
@@ -113,6 +121,25 @@ local function words()
     expect(face.autoArt(nil)).toBe(135995)
     expect(face.autoArt({ target = t, greater = true, spell = "x" })).toBe(135993)
     expect(face.firstName("Oren Ashdown")).toBe("Oren")
+end
+
+@test("Auto buff's Symbols: your count (0 too), none while not known or with Reagent Economy")
+local function autoSymbols()
+    local st: NeedState = { classes = {}, next = nil, toBless = 0, symbols = 0, symbolFree = false }
+    expect(face.autoSymbols(st)).toBe(0)
+    st.symbols = 12
+    expect(face.autoSymbols(st)).toBe(12)
+    st.symbolFree = true
+    expect(face.autoSymbols(st)).toBeNil()
+    st.symbols = 0
+    expect(face.autoSymbols(st)).toBeNil()
+    expect(face.autoSymbols(nil)).toBeNil()
+    -- none: the corner empty
+    local host = CreateFrame("Frame", nil, UIParent)
+    host:SetSize(32, 32)
+    local a = face.AutoFace.new(host, 32)
+    a:Draw(135995, "SF", face.autoSymbols(st), true, "Next", "Greater", "arcane")
+    expect(mock.textOf(a.symbols)).toBe("")
 end
 
 @test("the faces: words and colours on their regions")

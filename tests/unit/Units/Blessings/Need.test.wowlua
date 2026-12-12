@@ -3,7 +3,8 @@
 -- range, the clock, what you know): counts, tones, the shortest time and
 -- "counts as missing", with the shortest one's whole duration and end
 -- (the bar's swipe); the class button's spells and units (the Greater
--- on whoever needs it within range, normal without a Symbol); exceptions
+-- on whoever needs it within range, normal without a Symbol unless the
+-- talent Reagent Economy makes it unneeded); exceptions
 -- as normal blessings; out of range skipped; secret values not known.
 
 import test, expect, afterEach from "wowlua:test"
@@ -21,7 +22,7 @@ end
 
 type Aura = { spellId: unknown, expirationTime: unknown, duration?: unknown }
 
-local function rig(auras: { [string]: Aura[] }, far: { [string]: boolean }, knowsGreater: boolean): Reader
+local function rig(auras: { [string]: Aura[] }, far: { [string]: boolean }, knowsGreater: boolean, free: boolean?): Reader
     return {
         auras = function(unit: string): Aura[]?
             return auras[unit] or {}
@@ -34,6 +35,9 @@ local function rig(auras: { [string]: Aura[] }, far: { [string]: boolean }, know
         end,
         knows = function(_key: string, greater: boolean): boolean
             return not greater or knowsGreater
+        end,
+        symbolFree = function(): boolean
+            return free == true
         end,
     }
 end
@@ -110,6 +114,38 @@ local function noSymbols()
     expect(assert(st.next).spell).toBe("Blessing of Kings")
     st = need.compute(s, "Aldric", PLAYERS, 5, 9, rig({}, {}, false))
     expect(st.classes[1].greater).toBe(false)
+    expect(st.symbolFree).toBe(false)
+end
+
+@test("Reagent Economy: the Greater with no Symbol, from the class button and Auto buff; not without the Greater learnt")
+local function reagentEconomy()
+    local s = kingsStore()
+    local st = need.compute(s, "Aldric", PLAYERS, 5, 0, rig({}, {}, true, true))
+    expect(st.symbolFree).toBe(true)
+    expect(st.symbols).toBe(0)
+    local priests = st.classes[1]
+    expect(priests.greater).toBe(true)
+    expect(priests.leftSpell).toBe("Greater Blessing of Kings")
+    expect(priests.rightSpell).toBe("Blessing of Kings")
+    local nx = assert(st.next)
+    expect(nx.greater).toBe(true)
+    expect(nx.spell).toBe("Greater Blessing of Kings")
+    -- with Symbols too: the Greater
+    st = need.compute(s, "Aldric", PLAYERS, 5, 20, rig({}, {}, true, true))
+    expect(assert(st.next).spell).toBe("Greater Blessing of Kings")
+    -- the Greater not learnt: normal, talent or not
+    st = need.compute(s, "Aldric", PLAYERS, 5, 0, rig({}, {}, false, true))
+    expect(st.classes[1].greater).toBe(false)
+    expect(st.classes[1].leftSpell).toBe("Blessing of Kings")
+    expect(assert(st.next).spell).toBe("Blessing of Kings")
+    -- an exception stays a normal blessing on that player
+    s:SetException("Aldric", "Oren", 3, "might")
+    local auras: { [string]: Aura[] } = { party1 = { { spellId = 25898, expirationTime = 1000 + 3000 } } }
+    st = need.compute(s, "Aldric", PLAYERS, 5, 0, rig(auras, {}, true, true))
+    nx = assert(st.next)
+    expect(nx.target.player.name).toBe("Oren")
+    expect(nx.greater).toBe(false)
+    expect(nx.spell).toBe("Blessing of Might")
 end
 
 @test("an exception: a normal blessing on that player alone, first in its class")

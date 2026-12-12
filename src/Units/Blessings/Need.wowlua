@@ -14,8 +14,10 @@
 -- minutes. A player's exception is a normal blessing on them alone; the
 -- rest of a class gets the class's Greater, cast on one of them (it
 -- reaches everyone of the class within about 80 yards of that player).
--- Without a Symbol of Kings, or the Greater not learnt, the class button
--- and Auto buff cast normal blessings one player at a time.
+-- The Greater needs a Symbol of Kings, or the Legacy talent Reagent
+-- Economy (it makes Symbols unneeded); without both, or the Greater not
+-- learnt, the class button and Auto buff cast normal blessings one player
+-- at a time.
 
 import * as secret from "wowlua:secret"
 import * as data from "./Data"
@@ -74,6 +76,8 @@ export type NeedState = {
     -- how many count as missing, within your range (or not known)
     toBless: number,
     symbols: number,
+    -- your Greaters need no Symbol (the talent Reagent Economy)
+    symbolFree: boolean,
 }
 
 -- One of your auras as the reader gives it: spell ID, expiration and
@@ -81,16 +85,18 @@ export type NeedState = {
 export type ReadAura = { spellId: unknown, expirationTime: unknown, duration?: unknown }
 
 -- What reaches the game, for tests: a unit's helpful auras of yours, its
--- range for a spell, now, whether you know a spell.
+-- range for a spell, now, whether you know a spell, whether your Greaters
+-- need no Symbol.
 export type Reader = {
     auras: (unit: string) -> ReadAura[]?,
     inRange: (spell: string, unit: string) -> unknown,
     now: () -> number,
     knows: (key: BlessingKey, greater: boolean) -> boolean,
+    symbolFree: () -> boolean,
 }
 
 -- The game's own.
-export function gameReader(knows: (key: BlessingKey, greater: boolean) -> boolean): Reader
+export function gameReader(knows: (key: BlessingKey, greater: boolean) -> boolean, symbolFree: () -> boolean): Reader
     return {
         auras = function(unit: string): ReadAura[]?
             local out: ReadAura[] = {}
@@ -116,6 +122,7 @@ export function gameReader(knows: (key: BlessingKey, greater: boolean) -> boolea
         end,
         now = GetTime,
         knows = knows,
+        symbolFree = symbolFree,
     }
 end
 
@@ -158,7 +165,10 @@ end
 -- Everything above, now. `me`: your name; `players`: the group;
 -- `missingUnder`: minutes; `symbols`: your Symbols of Kings.
 export function compute(store: Store, me: string, players: Player[], missingUnder: number, symbols: number, reader: Reader): NeedState
-    local state: NeedState = { classes = {}, next = nil, toBless = 0, symbols = symbols }
+    local free = reader.symbolFree()
+    local state: NeedState = { classes = {}, next = nil, toBless = 0, symbols = symbols, symbolFree = free }
+    -- a Greater can be cast: a Symbol in the bags, or none needed
+    local paid = symbols > 0 or free
     local mine = store:Get(me)
     if not mine then
         return state
@@ -249,7 +259,7 @@ export function compute(store: Store, me: string, players: Player[], missingUnde
             local chosen = pick or pickNear or first
             if key and chosen then
                 local b = data.BLESSINGS[key]
-                c.greater = symbols > 0 and reader.knows(key, true)
+                c.greater = paid and reader.knows(key, true)
                 c.leftSpell = c.greater and b.greater or b.spell
                 c.leftUnit = chosen.player.unit
                 c.rightSpell = b.spell
@@ -270,7 +280,8 @@ export function compute(store: Store, me: string, players: Player[], missingUnde
             end
             state.classes[#state.classes + 1] = c
             -- Auto buff: an exception as a normal blessing on that player,
-            -- else the class's Greater (normal without a Symbol)
+            -- else the class's Greater (normal without a Symbol, unless
+            -- none is needed)
             if not state.next then
                 for _, t in ipairs(c.targets) do
                     if t.needs and t.near ~= false then
@@ -278,7 +289,7 @@ export function compute(store: Store, me: string, players: Player[], missingUnde
                         if t.exception then
                             state.next = { target = t, greater = false, spell = b.spell }
                         else
-                            local greater = symbols > 0 and reader.knows(t.key, true)
+                            local greater = paid and reader.knows(t.key, true)
                             state.next = { target = t, greater = greater, spell = greater and b.greater or b.spell }
                         end
                         break
