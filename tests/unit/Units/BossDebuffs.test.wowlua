@@ -47,7 +47,7 @@ local function cleanup()
     mock.player:target(nil)
     settings.set("bossdebuffs", "enabled", true)
     settings.set("ui", "reducedMotion", false)
-    M:ResetAll({ "raid", "party", "player", "target", "focus", "ring", "ringFor" })
+    M:ResetAll({ "raid", "party", "player", "target", "focus", "tot", "ring", "ringFor" })
     settle()
     expectNoErrors()
 end
@@ -100,7 +100,8 @@ local function kinds()
     expect(frameKind(info({ module = "unitframes", role = "player" }))).toBe("player")
     expect(frameKind(info({ module = "unitframes", role = "target" }))).toBe("target")
     expect(frameKind(info({ module = "unitframes", role = "focus" }))).toBe("focus")
-    expect(frameKind(info({ module = "unitframes", role = "tot" }))).toBeNil()
+    expect(frameKind(info({ module = "unitframes", role = "tot" }))).toBe("tot")
+    expect(frameKind(info({ module = "unitframes", role = "pet" }))).toBeNil()
     expect(frameKind(info({ module = "raid", role = "raidPet" }))).toBeNil()
     expect(frameKind(info({ module = "party", role = "party", preview = true }))).toBeNil()
     expect(frameKind(info({}))).toBeNil()
@@ -133,8 +134,11 @@ local function party()
         expect(assert(c.groups.all).except).toEqual({ isBossOrRoleAura = false })
         expect(assert(c.groups.defensives).except).toBeNil()
     end
-    -- player, target and focus: off by default
-    for _, role in ipairs({ "player", "target", "focus", "tot" }) do
+    -- your own frame on by default; target and focus off
+    for _, f in ipairs(framesOf("unitframes", "player")) do
+        expect(ringOn(f)).toBe(true)
+    end
+    for _, role in ipairs({ "target", "focus", "tot" }) do
         for _, f in ipairs(framesOf("unitframes", role)) do
             expect(ringOn(f)).toBe(false)
         end
@@ -202,6 +206,40 @@ local function unitFrames()
     settle()
     expect(ringOn(target)).toBe(false)
     expect(ringOn(player)).toBe(true)
+end
+
+@test("target of target by its setting: a ring on targettarget, re-scanned on the timer while shown")
+local function targetOfTarget()
+    local tot = assert(framesOf("unitframes", "tot")[1])
+    expect(ringOn(tot)).toBe(false)
+    M:Set("tot", true)
+    settle()
+    expect(ringOn(tot)).toBe(true)
+    local auras = assert(assert(M.rings[tot]).auras)
+    expect(auras.unit).toBe("targettarget")
+    -- (the game sends no aura events for it: the module re-scans it)
+    local scans = 0
+    rawset(auras :: table, "Refresh", function()
+        scans += 1
+    end)
+    local shown = tot:IsVisible()
+    rawset(tot :: table, "IsVisible", function(): boolean
+        return true
+    end)
+    M:RefreshToT()
+    expect(scans).toBe(1)
+    rawset(tot :: table, "IsVisible", function(): boolean
+        return false
+    end)
+    M:RefreshToT()
+    expect(scans).toBe(1)
+    rawset(tot :: table, "IsVisible", nil)
+    rawset(auras :: table, "Refresh", nil)
+    expect(tot:IsVisible()).toBe(shown)
+    M:Set("tot", false)
+    settle()
+    expect(ringOn(tot)).toBe(false)
+    expectNoErrors()
 end
 
 @test("Ring and Ring for live; Ring for \"boss\": the ring by isBossAura, the run's icon still by boss and role")

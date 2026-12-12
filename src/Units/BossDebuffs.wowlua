@@ -21,7 +21,8 @@
 --   Settings  the settings section and its preview
 --
 -- It reaches the frames through SuuUI's extension points: every unit frame
--- its modules tag (raid, party, player, target, focus) gets a ring
+-- its modules tag (raid, party, player, target, focus, target of target)
+-- gets a ring
 -- (UnitFrame:AttachAuras keeps it on the frame's unit), and every debuff
 -- run the raid and party frames tag (`debuffRun`) gets the boss group
 -- (UnitAuras:AddGroup). Changes apply out of combat (a change in a fight
@@ -40,20 +41,24 @@ local DEFAULTS = {
     -- the frames that show it
     raid = true,
     party = true,
-    player = false,
+    player = true, -- your own frame: you see it's on you
     target = false,
     focus = false,
+    tot = false,
     ring = 2, -- px: 2 or 3
     ringFor = "both", -- "both" (boss and role auras) or "boss" (boss auras only)
 }
 
-export type FrameKind = "raid" | "party" | "player" | "target" | "focus"
+-- seconds between re-scans of the target of target's ring
+export const TOT_POLL = 0.5
+
+export type FrameKind = "raid" | "party" | "player" | "target" | "focus" | "tot"
 
 -- The frames by the module that made them and the role it tagged them with.
 local FRAME_KINDS: { [string]: { [string]: FrameKind } } = {
     raid = { raid = "raid" },
     party = { party = "party" },
-    unitframes = { player = "player", target = "target", focus = "focus" },
+    unitframes = { player = "player", target = "target", focus = "focus", tot = "tot" },
 }
 
 -- Which setting a unit frame goes by (nil: none; a preview is never one).
@@ -169,6 +174,17 @@ export class BossDebuffsModule extends Module<typeof(DEFAULTS)>
         end
     end
 
+    -- The target of target's ring, re-scanned (shown frames only).
+    function RefreshToT()
+        for f, kind in pairs(self.frames) do
+            local ring = self.rings[f]
+            local auras = ring and ring.auras
+            if kind == "tot" and auras and f:IsVisible() then
+                auras:Refresh()
+            end
+        end
+    end
+
     -- A frame's ring away (the module off, or the frame let go).
     function Drop(f: UnitFrame)
         local ring = self.rings[f]
@@ -207,7 +223,7 @@ export class BossDebuffsModule extends Module<typeof(DEFAULTS)>
         end, function(c: UnitAuras)
             self:DropRun(c)
         end)
-        self:WatchAll({ "raid", "party", "player", "target", "focus", "ring", "ringFor" }, function()
+        self:WatchAll({ "raid", "party", "player", "target", "focus", "tot", "ring", "ringFor" }, function()
             self:Queue()
             settingsPart.redraw()
         end)
@@ -215,6 +231,13 @@ export class BossDebuffsModule extends Module<typeof(DEFAULTS)>
             if namespace == "ui" and key == "reducedMotion" then
                 self:Queue()
             end
+        end)
+        -- Target of target: the game sends no aura events for it, so its
+        -- ring is re-scanned on a short timer (its frame re-scans when the
+        -- target or the target's target changes). In instance fights the
+        -- game may hide who it is; then it shows nothing.
+        self:Every(TOT_POLL, function()
+            self:RefreshToT()
         end)
         self.starting = false
         -- (the frames there now, at once; those made later, on their next frame)
