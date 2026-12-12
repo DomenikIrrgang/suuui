@@ -315,6 +315,18 @@ nothing (`GetTrade{Player,Target}ItemInfo` answer an empty slot, the money
 `reader`). Its renderer drew Trade's on-signal label light on the arcane
 fill although the label and its font read on-signal (to compare in game).
 
+### V14. Random enchants: the VM's item links drop their bonus IDs and name (to compare in game)
+
+On Forever a random enchant ("of the Eagle") is a bonus ID in the item's
+link (`/suu probe ahsuffix`, 2026-12-12). In `wowlua test` (0.13.17)
+`C_AuctionHouse.GetItemKeySampleLink` answers a link for any key, results
+or not, without bonus IDs; `GameTooltip:SetHyperlink` with a link that has
+them, `GetItem()` then answers the plain item's name and a link rebuilt
+without them. The auction house's tooltips (`keyTooltip`) and the price
+block's "all variants" (`isVariant`, by the name `GetItem` answers) are
+tested with stubbed answers; that a random enchant's `GetItem` name is its
+full one ("… of the Eagle") is still to be seen in game.
+
 ## 2. Compiler and tooling issues
 
 C1–C3 are the original entries. Entries marked *pattern* are by the spec, not

@@ -12,7 +12,7 @@ import SuuUI from "/Core/API"
 import * as secret from "wowlua:secret"
 import * as errors from "wowlua:errors"
 import * as tbl from "wowlua:table"
-import coins from "./Common"
+import coins, shownKey from "./Common"
 import type AuctionHouseModule from "../AuctionHouse"
 
 local T = SuuUI.Tokens
@@ -20,6 +20,8 @@ local LEDGER = SuuUI.Services.LEDGER
 local Prices = SuuUI.Prices
 local try, tryValue, tryMethod, field, list = errors.try, errors.tryValue, errors.tryMethod, tbl.field, tbl.list
 local asNumber = secret.asNumber
+
+local AH = C_AuctionHouse
 
 -- An offer: its price per unit, how many, whether it's yours; and what
 -- Market() makes of a list of them.
@@ -147,10 +149,42 @@ local function stackCount(tooltip: GameTooltip): number?
     return item and asNumber(item.stackCount) or nil
 end
 
+-- The house's browse result of an item key (nil: not among them).
+local function browseResult(key: ItemKey): BrowseResultInfo?
+    for _, r in ipairs(tryValue(AH.GetBrowseResults) or {}) do
+        local k = r.itemKey
+        if
+            k.itemID == key.itemID
+            and k.itemLevel == key.itemLevel
+            and (k.itemSuffix or 0) == (key.itemSuffix or 0)
+            and (k.battlePetSpeciesID or 0) == (key.battlePetSpeciesID or 0)
+        then
+            return r
+        end
+    end
+    return nil
+end
+
+-- Whether a tooltip shows one of an item's random enchants ("of the
+-- Eagle"): an auction house key with a suffix, or an item whose name isn't
+-- the item's own. What the house showed last is kept per item, every
+-- enchant of it together.
+local function isVariant(tooltip: GameTooltip, itemID: number, key: ItemKey?): boolean
+    if key and (key.itemSuffix or 0) ~= 0 then
+        return true
+    end
+    local name = secret.asString((tryMethod(tooltip, "GetItem")))
+    local own = secret.asString((C_Item.GetItemInfo(itemID)))
+    return name ~= nil and own ~= nil and name ~= "" and name ~= own
+end
+
 -- Item tooltips anywhere: a small block of what the house showed last
 -- (Settings › Auction house › Item tooltips): the lowest buyout, what most
 -- sell it for, its usual price (the Ledger's, Settings › Ledger), how many
--- are offered, and on a stack in your bags its price.
+-- are offered, and on a stack in your bags its price. Kept per item, the
+-- block of a random enchant says it covers them all ("all variants"); over
+-- an auction house row of one whose browse result is there, the block is
+-- that row's own: its lowest buyout and how many are offered.
 export function addTooltipPrices(self: AuctionHouseModule, tooltip: GameTooltip, data: unknown)
     if not self:Get("tipShow") then
         return
@@ -159,18 +193,33 @@ export function addTooltipPrices(self: AuctionHouseModule, tooltip: GameTooltip,
     if not itemID then
         return
     end
+    local head, label, value = T.color["gilt-text"], T.color["ink-muted"], T.color["ink"]
+    local function row(l: string, v: string)
+        tooltip:AddDoubleLine(l, v, label[1], label[2], label[3], value[1], value[2], value[3])
+    end
+    local key = shownKey(tooltip)
+    if key and key.itemID ~= itemID then
+        key = nil
+    end
+    local own = key and (key.itemSuffix or 0) ~= 0 and browseResult(key)
+    if own and own.minPrice and own.minPrice > 0 then
+        tooltip:AddLine(" ")
+        tooltip:AddLine("Auction house · this variant", head[1], head[2], head[3])
+        row("Lowest buyout", coins(own.minPrice))
+        if self:Get("tipOffered") and own.totalQuantity then
+            row("Offered", tostring(own.totalQuantity))
+        end
+        return
+    end
     local e = self:LowestSeen(itemID)
     if not e then
         return
     end
     local stack = asNumber((select(8, C_Item.GetItemInfo(itemID))))
     local each = (stack and stack > 1) and " each" or ""
-    local head, label, value = T.color["gilt-text"], T.color["ink-muted"], T.color["ink"]
-    local function row(l: string, v: string)
-        tooltip:AddDoubleLine(l, v, label[1], label[2], label[3], value[1], value[2], value[3])
-    end
+    local all = isVariant(tooltip, itemID, key) and "all variants · " or ""
     tooltip:AddLine(" ")
-    tooltip:AddLine("Auction house · " .. Prices.When(e.at), head[1], head[2], head[3])
+    tooltip:AddLine("Auction house · " .. all .. Prices.When(e.at), head[1], head[2], head[3])
     row("Lowest buyout", coins(e.price) .. each)
     local most, qty, n = e.most, e.qty, e.n
     if self:Get("tipMost") and most then

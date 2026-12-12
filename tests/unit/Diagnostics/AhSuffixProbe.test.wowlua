@@ -1,0 +1,104 @@
+-- Diagnostics/AhSuffixProbe: "/suu probe ahsuffix [search]" browses, asks
+-- every suffixed result's tooltip each way and reads its auctions' links.
+-- (The engine's house has no random enchants: a key with a suffix is played
+-- by the test's house, and what the engine's tooltip makes of the links is
+-- whatever it makes; the probe records it, errors included, and goes on.)
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as DB from "/Core/DB"
+import * as tbl from "wowlua:table"
+import * as ahSuffixProbe from "/Diagnostics/AhSuffixProbe"
+import TOPICS from "/Diagnostics/Probe"
+import expectNoErrors from "../../helpers"
+import setUp, tearDown, open, house, key, BLADE from "../Units/AuctionHouse/AuctionHouseHelpers"
+
+@afterEach
+local function cleanup()
+    tearDown()
+end
+
+local function saved(): { [string]: unknown }
+    return (DB.probe.ahSuffix or {}) :: { [string]: unknown }
+end
+
+local function has(section: string, text: string): boolean
+    for _, l in ipairs(tbl.list(saved()[section])) do
+        if type(l) == "string" and l:find(text, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+-- The house with a blade "of the Owl" (suffix 7) among the results, and two
+-- of its auctions.
+local function suffixed(): ItemKey
+    local k = key(BLADE, 20)
+    k.itemSuffix = 7
+    return k
+end
+
+@test("the topic is listed; a closed house: told, nothing searched")
+local function closed()
+    setUp()
+    expect(tContains(TOPICS, "ahsuffix")).toBe(true)
+    DB.probe.ahSuffix = nil
+    ahSuffixProbe.command("")
+    expect(DB.probe.ahSuffix).toBe(nil)
+    expectNoErrors()
+end
+
+@test("a suffixed result: its key, info and every way's tooltip recorded; its auctions read; done")
+local function records()
+    setUp()
+    local h = house()
+    h.browse[#h.browse + 1] = { itemKey = suffixed(), minPrice = 70000, totalQuantity = 2, containsOwnerItem = false }
+    h.items[BLADE] = {
+        { auctionID = 31, itemKey = suffixed(), quantity = 1, buyoutAmount = 70000, timeLeft = 2, owners = {} },
+        { auctionID = 32, itemKey = suffixed(), quantity = 1, buyoutAmount = 80000, timeLeft = 3, owners = {} },
+    }
+    open(h)
+    ahSuffixProbe.command("blade")
+    expect(saved().search).toBe("blade")
+    mock.advanceTime(12)
+    expect(has("summary", "with a suffix")).toBe(true)
+    expect(has("summary", "done")).toBe(true)
+    expect(has("api", "GameTooltip:SetItemKey")).toBe(true)
+    expect(type(saved().tooltipUsed)).toBe("string")
+    local keys = tbl.list(saved().keys)
+    expect(#keys).toBe(1)
+    local k = keys[1]
+    expect(tostring(tbl.field(k, "key"))).toContain("itemSuffix=7")
+    local ways = tbl.field(k, "ways")
+    for _, name in ipairs({ "setItemKey", "setItemKeyRequired", "link", "linkNegated", "linkLevel", "linkLong", "linkSeed", "byID" }) do
+        local w = tbl.field(ways, name)
+        expect(type(w)).toBe("table")
+        expect(type(tbl.field(w, "tip"))).toBe("string")
+        expect(type(tbl.field(w, "tipLines"))).toBe("table")
+    end
+    expect(tbl.field(tbl.field(ways, "link"), "args")).toBe(("{1=item:%d::::::7}"):format(BLADE))
+    expect(tbl.field(tbl.field(ways, "linkNegated"), "args")).toBe(("{1=item:%d::::::-7}"):format(BLADE))
+    -- the plain item's tooltip names it
+    local byID = tbl.list(tbl.field(tbl.field(ways, "byID"), "tipLines"))
+    expect(byID[1]).toBe("Test Blade")
+    -- the key's auctions, as the house answers the item search (the
+    -- engine's carry no link: none asked)
+    local auctions = tbl.list(saved().auctions)
+    expect(#auctions).toBe(2)
+    expect(tostring(tbl.field(auctions[1], "result"))).toContain("auctionID=31")
+    expect(has("summary", "auction 2: nil, link tooltip no link")).toBe(true)
+    expectNoErrors()
+end
+
+@test("no suffixed result: told, done")
+local function none()
+    setUp()
+    open()
+    ahSuffixProbe.command("ring")
+    mock.advanceTime(5)
+    expect(has("summary", "0 with a suffix")).toBe(true)
+    expect(has("summary", "done")).toBe(true)
+    expect(#tbl.list(saved().keys)).toBe(0)
+    expectNoErrors()
+end

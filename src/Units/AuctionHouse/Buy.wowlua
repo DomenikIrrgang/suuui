@@ -34,11 +34,13 @@ local AH = C_AuctionHouse
 
 local CAT_W = 170
 
--- The results' columns the house sorts itself (Enum.AuctionHouseSortOrder).
--- Its Level order goes with the game's required level column on Forever,
--- not the item level: item level and Available are sorted here.
+-- The results' columns the house sorts itself (Enum.AuctionHouseSortOrder):
+-- over every page, not only those loaded. Its Level order goes with the
+-- game's required level column on Forever (seen in game; not the item
+-- level). Available is sorted here.
 local SERVER_SORT: { [string]: AuctionHouseSortOrder } = {
     name = Enum.AuctionHouseSortOrder.Name,
+    level = Enum.AuctionHouseSortOrder.Level,
     price = Enum.AuctionHouseSortOrder.Price,
 }
 -- One item's look in the browse results (its rows together).
@@ -166,8 +168,8 @@ export class FavButton extends Button
     end
 end
 
--- A result: the item (slot, name, Yours, its deal marks), item level, how
--- many, the lowest price.
+-- A result: the item (slot, name, Yours, its deal marks), the level gear
+-- requires, how many, the lowest price.
 export class ResultRow extends TableRow
     readonly slot: ItemSlot
     readonly name: Text
@@ -175,7 +177,7 @@ export class ResultRow extends TableRow
     -- (0.48) "26% under", "Under vendor": the Ledger's marks
     readonly under: DealMark
     readonly vendor: DealMark
-    readonly ilvl: Text
+    readonly level: Text
     readonly qty: Text
     readonly price: Money
     key: ItemKey? = nil
@@ -191,8 +193,8 @@ export class ResultRow extends TableRow
         self.under:Hide()
         self.vendor = UI.DealMark(self, "Under vendor")
         self.vendor:Hide()
-        self.ilvl = UI.Text(self, "numeric", "ink-muted")
-        self.ilvl:SetJustifyH("RIGHT")
+        self.level = UI.Text(self, "numeric", "ink-muted")
+        self.level:SetJustifyH("RIGHT")
         self.qty = UI.Text(self, "numeric", "ink")
         self.qty:SetJustifyH("RIGHT")
         self.price = UI.Money(self)
@@ -402,7 +404,7 @@ export class BuyPage extends Frame
         self.main = main
         self.results = AuctionTable.new(main, {
             { label = "Name", sort = "name" },
-            { label = "Item level", w = 70, right = true, sort = "ilvl" },
+            { label = "Req. level", w = 70, right = true, sort = "level" },
             { label = "Available", w = 70, right = true, sort = "qty" },
             { label = "Lowest price", w = 120, right = true, sort = "price" },
         }, function(p: Frame): ResultRow
@@ -563,8 +565,9 @@ export function levelRange(self: AuctionHouseModule): (number, number)
     return UI.FilterRange((self.filterValue or {}).level)
 end
 
--- The house's order for the results: the chosen column's, then price or
--- name; item level and Available have none (sorted here, DrawResults).
+-- The house's order for the results: the chosen column's (name, required
+-- level, price), then price (for price: name); Available has none
+-- (sorted here, SortedResults).
 export function browseSorts(self: AuctionHouseModule): AuctionHouseSortType[]
     local first = SERVER_SORT[self.sortKey]
     if not first then
@@ -797,24 +800,16 @@ export function drawCategories(self: AuctionHouseModule)
     c:SetHeight(math.max(1, y))
 end
 
--- The results in the chosen order: the house's own for name and price
--- (as it gave them); by item level (gear's, the rest as none) or by how
--- many are offered here, the house's order kept among equals.
+-- The results in the chosen order: the house's own for name, required
+-- level and price (as it gave them); by how many are offered here, the
+-- house's order kept among equals.
 export function sortedResults(self: AuctionHouseModule, results: BrowseResultInfo[]): BrowseResultInfo[]
-    local key = self.sortKey
-    if SERVER_SORT[key] then
+    if SERVER_SORT[self.sortKey] then
         return results
     end
     local entries: SortEntry[] = {}
     for i, r in ipairs(results) do
-        local v = 0
-        if key == "ilvl" then
-            local info = keyInfo(r.itemKey)
-            v = info and info.isEquipment and r.itemKey.itemLevel or 0
-        else
-            v = r.totalQuantity or 0
-        end
-        entries[i] = { r = r, v = v, i = i }
+        entries[i] = { r = r, v = r.totalQuantity or 0, i = i }
     end
     local reverse = self.sortReverse
     table.sort(entries, function(a: SortEntry, b: SortEntry): boolean
@@ -893,6 +888,22 @@ export function keyArrived(self: AuctionHouseModule, itemID: unknown)
     end
 end
 
+-- The level a result's gear requires, as the game's own column shows it
+-- (at least 1; C_Item.GetItemInfo's, as the house's Level order sorts);
+-- "" for what isn't gear, and while the game hasn't loaded the item
+-- (asked for: itemsWaiting, drawn again when it comes).
+export function requiredLevel(self: AuctionHouseModule, key: ItemKey, info: ItemKeyInfo?): string
+    if not (info and info.isEquipment) then
+        return ""
+    end
+    local data = itemData.get(key.itemID)
+    if not data then
+        self.itemsWaiting = true
+        return ""
+    end
+    return tostring(math.max(1, secret.asNumber(data.minLevel) or 0))
+end
+
 -- The results in the chosen order, their count and the rows in sight drawn
 -- (DrawResultRows: only those; scrolling draws the others as they come).
 export function drawResults(self: AuctionHouseModule)
@@ -963,8 +974,7 @@ export function drawResultRows(self: AuctionHouseModule, force: boolean?)
         row.name:SetValue(info and info.itemName or "…")
         row.name:SetColor(qualityToken(quality))
         row.mine:SetValue(r.containsOwnerItem and "Yours" or "")
-        local level = r.itemKey.itemLevel
-        row.ilvl:SetValue(info and info.isEquipment and level and tostring(level) or "")
+        row.level:SetValue(requiredLevel(self, r.itemKey, info))
         row.qty:SetValue(tostring(r.totalQuantity or ""))
         row.price:SetCopper(r.minPrice or 0)
         -- (0.48) the Ledger's marks: far under its usual price, under what
@@ -1008,7 +1018,7 @@ export function drawResultRows(self: AuctionHouseModule, force: boolean?)
         if underVendor then
             row.vendor:SetPoint("LEFT", prev, "RIGHT", gap, 0)
         end
-        t:PlaceCellsAt(row, places, row.ilvl, row.qty, row.price)
+        t:PlaceCellsAt(row, places, row.level, row.qty, row.price)
         row.key = r.itemKey
         row:Show()
     end
