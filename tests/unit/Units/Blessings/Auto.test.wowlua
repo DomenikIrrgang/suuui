@@ -1,5 +1,6 @@
 -- Units/Blessings/Auto: auto-assign by the design's rule for 1, 2, 3, 4-6
--- and 7 paladins, the paladins' order (most Symbols first), the class's
+-- and 7 paladins, the paladins' order (most Symbols first; Reagent
+-- Economy as endless Symbols), the class's
 -- Greater by majority role with ties to Wisdom, and one aura each.
 
 import test, expect, afterEach from "wowlua:test"
@@ -129,4 +130,31 @@ local function orderAndRules()
     expect(auto.ruleOf(6)).toBe(4)
     expect(assert(auto.RULES[2]).label).toBe("2 paladins")
     expect(next(auto.assign({}, RAID))).toBeNil()
+end
+
+@test("Reagent Economy: ranks as endless Symbols, before any count; two of them by name; not told still last")
+local function reagentEconomy()
+    local pals: AutoPaladin[] = {
+        { name = "Seraphe", symbols = 99 },
+        { name = "Halden", symbols = 0, symbolFree = true },
+        { name = "Aldric" },
+    }
+    local names: string[] = {}
+    for i, p in ipairs(auto.order(pals)) do
+        names[i] = p.name
+    end
+    expect(names).toEqual({ "Halden", "Seraphe", "Aldric" })
+    -- two with the talent (Symbols told or not): by name
+    pals[3].symbolFree = true
+    names = {}
+    for i, p in ipairs(auto.order(pals)) do
+        names[i] = p.name
+    end
+    expect(names).toEqual({ "Aldric", "Halden", "Seraphe" })
+    -- two paladins: the one with the talent gives Kings, though without a
+    -- Symbol in the bags
+    local out = auto.assign({ { name = "Seraphe", symbols = 37 }, { name = "Halden", symbols = 0, symbolFree = true } }, RAID)
+    expect(all(assert(out.Halden).classes, "kings")).toBe(true)
+    expect(all(assert(out.Seraphe).classes, "kings")).toBe(false)
+    expect(auto.SYMBOLS_NOT_NEEDED).toBe(math.huge)
 end

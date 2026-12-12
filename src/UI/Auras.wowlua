@@ -35,11 +35,26 @@
 --             size = "icon-md",            -- this group's icon size (default: the container's)
 --             dispelTypes = { "Curse" },   -- 0.9: only debuffs of these types (instead of include)
 --             initialize = fn(button) },   -- 0.9: build the button yourself (default: the AuraIcon)
+--             flags = { isBossOrRoleAura = true },  -- 0.52: the engine's own aura flags
+--                                          -- (isBossAura, isBossOrRoleAura, isRoleAura): only
+--                                          -- auras that have (true) or lack (false) them; the
+--                                          -- engine reads them, in combat too, on anyone
+--             claim = true,                -- 0.52: what its flags let through is left out of
+--                                          -- the container's other harmful groups (none twice)
+--             lead = "debuffs",            -- 0.52: right before that group, at its size: its
+--                                          -- place and size follow that group's, live
+--             edge = 2,                    -- 0.52: the edge's width in px (the dispel
+--                                          -- border's too; 1 by default)
+--             decorate = fn(button, size), -- 0.52: after the AuraIcon is built: marks of your own
 --       },
 --   })
 --   c:SetUnit(unit), c:SetGroupMax(key, n), c:SetGroupSpells(key, ids, exclude),
 --   c:SetGroupFilter(key, filter)      -- 0.17: a group's filter, live
 --   c:SetGroupPlace(key, index, gap)   -- 0.16: a group's order and the space before it
+--   c:AddGroup(group)                  -- 0.52: a group after creation (or one removed, back)
+--   c:RemoveGroup(key)                 -- 0.52: its count 0 and its claim lifted (the engine
+--                                      -- keeps a group's buttons: AddGroup brings it back)
+--   c:SetGroupFlags(key, flags)        -- 0.52: a group's engine flags, live
 --   c:SetFlow(anchor, growth), c:SetLineWidth(px)   -- 0.9: both after creation too
 --   c:Release()                  -- 0.9: parked for reuse (no unit, hidden,
 --                                -- deaf) until the next SetUnit
@@ -99,7 +114,18 @@ export type AuraGroup = {
     size?: number | string,
     dispelTypes?: string[],
     initialize?: (button: AuraButton) -> (),
+    flags?: AuraFlags,
+    claim?: boolean,
+    lead?: string,
+    edge?: number,
+    decorate?: (button: AuraButton, size: number) -> (),
 }
+
+-- 0.52: the engine's own aura flags a group can ask for (its candidate
+-- filters): an aura passes when its flag is what's given. isBossOrRoleAura
+-- is what the game's raid frames show as boss debuffs (a boss aura, or a
+-- tank's, healer's or damage dealer's role aura).
+export type AuraFlags = { isBossAura?: boolean, isBossOrRoleAura?: boolean, isRoleAura?: boolean }
 
 export type AuraOptions = {
     size?: number | string,
@@ -121,6 +147,9 @@ export type AuraCandidates = {
     includeSpellIDs?: { [number]: boolean },
     excludeSpellIDs?: { [number]: boolean },
     includeDispelTypes?: { [string]: boolean },
+    isBossAura?: boolean,
+    isBossOrRoleAura?: boolean,
+    isRoleAura?: boolean,
 }
 
 -- A group's layout as the engine takes it.
@@ -383,13 +412,15 @@ local function makeInitializer(
         -- the group's size now (SetGroupSize may have changed it)
         size = sizes[group.key] or size
         pcall(button.SetSize, button, size, size)
+        -- the edge's width (0.52: 2 for a group that stands out)
+        local e = group.edge or 1
 
         -- Regions first, styled, and only then registered with the button:
         -- each registration makes the engine draw at once, and an unstyled
         -- FontString has no font yet.
         local icon = button:CreateTexture(nil, "ARTWORK")
-        icon:SetPoint("TOPLEFT", 1, -1)
-        icon:SetPoint("BOTTOMRIGHT", -1, 1)
+        icon:SetPoint("TOPLEFT", e, -e)
+        icon:SetPoint("BOTTOMRIGHT", -e, e)
         icon:SetTexCoord(CROP, 1 - CROP, CROP, 1 - CROP)
         local well = button:CreateTexture(nil, "BACKGROUND")
         well:SetAllPoints()
@@ -399,7 +430,9 @@ local function makeInitializer(
         over:SetAllPoints()
         over:EnableMouse(false)
         over:SetFrameLevel(button:GetFrameLevel() + 2)
-        local borders = { draw.border(over, group.border or (group.harmfulEdge and "ember" or "gilt-hairline")) }
+        local borders = {
+            draw.border(over, group.border or (group.harmfulEdge and "ember" or "gilt-hairline"), { width = e }),
+        }
         if group.glow then
             draw.shadow(button, group.glow)
         end
@@ -413,7 +446,7 @@ local function makeInitializer(
             holder:SetAllPoints()
             holder:EnableMouse(false)
             holder:SetFrameLevel(button:GetFrameLevel() + 3)
-            local b = draw.border(holder, "ink")
+            local b = draw.border(holder, "ink", { width = e })
             borders[#borders + 1] = b
             for _, t in ipairs(b.parts) do
                 t:SetColorTexture(1, 1, 1, 1)
@@ -429,8 +462,8 @@ local function makeInitializer(
         -- the digits turn amber near the end.
         local barH = size >= 30 and 3 or 2
         local drain = CreateFrame("StatusBar", nil, button)
-        drain:SetPoint("BOTTOMLEFT", 1, 1)
-        drain:SetPoint("BOTTOMRIGHT", -1, 1)
+        drain:SetPoint("BOTTOMLEFT", e, e)
+        drain:SetPoint("BOTTOMRIGHT", -e, e)
         drain:SetHeight(barH)
         draw.skinBar(drain, "aura-drain")
         draw.paint(drain, group.drain or "ink")
@@ -448,8 +481,8 @@ local function makeInitializer(
         -- only a 1px shadow, so a soft dark fade sits behind the bottom of
         -- the icon instead, and large icons get the bigger numeric digits.
         local scrim = text:CreateTexture(nil, "BACKGROUND")
-        scrim:SetPoint("BOTTOMLEFT", 1, 1)
-        scrim:SetPoint("BOTTOMRIGHT", -1, 1)
+        scrim:SetPoint("BOTTOMLEFT", e, e)
+        scrim:SetPoint("BOTTOMRIGHT", -e, e)
         scrim:SetHeight(math.floor(size * 0.6))
         scrim:SetColorTexture(1, 1, 1, 1)
         shadeScrim(scrim)
@@ -518,6 +551,15 @@ local function makeInitializer(
                 if not pcall(addDispel, button, t, opts) then
                     break
                 end
+            end
+        end
+        -- 0.52: the group's own marks, last (an error in them must not abort
+        -- the engine's batch)
+        local decorate = group.decorate
+        if decorate then
+            local ok, err = pcall(decorate, button, size)
+            if not ok then
+                fault.report("Auras", "a group's decoration failed: " .. tostring(err))
             end
         end
     end
@@ -594,8 +636,65 @@ local function dispelCandidates(types: string[]): AuraCandidates
 end
 
 -- A group as the container keeps it: its count, filter and spells (they wait
--- here until a lazy group goes into the engine), and whether it has.
-export type GroupState = { group: AuraGroup, max: number, filter: string, candidates?: AuraCandidates, added?: boolean }
+-- here until a lazy group goes into the engine), and whether it has; 0.52:
+-- its engine flags, and the flags another group's claim leaves it.
+export type GroupState = {
+    group: AuraGroup,
+    max: number,
+    filter: string,
+    candidates?: AuraCandidates,
+    added?: boolean,
+    flags?: AuraFlags,
+    except?: AuraFlags,
+}
+
+local FLAG_NAMES: (keyof AuraFlags)[] = { "isBossAura", "isBossOrRoleAura", "isRoleAura" }
+
+-- What the engine gets as a group's candidate filters: its spells or dispel
+-- types, then what another group claimed, then its own flags (nil: none).
+local function engineCandidates(g: GroupState): AuraCandidates?
+    local base, flags, except = g.candidates, g.flags, g.except
+    if not flags and not except then
+        return base
+    end
+    local out: AuraCandidates = {}
+    if base then
+        out.includeSpellIDs = base.includeSpellIDs
+        out.excludeSpellIDs = base.excludeSpellIDs
+        out.includeDispelTypes = base.includeDispelTypes
+    end
+    for _, set in ipairs({ except or {}, flags or {} } :: AuraFlags[]) do
+        for _, name in ipairs(FLAG_NAMES) do
+            local v = set[name]
+            if v ~= nil then
+                out[name] = v
+            end
+        end
+    end
+    return out
+end
+
+-- Whether two sets of flags ask for the same (nil: none), without a table.
+local function sameFlags(a: AuraFlags?, b: AuraFlags?): boolean
+    for _, name in ipairs(FLAG_NAMES) do
+        if (a and a[name]) ~= (b and b[name]) then
+            return false
+        end
+    end
+    return true
+end
+
+-- The flags no other harmful group may show while `flags` are claimed: each
+-- asked-for flag turned down (nil: none asked for).
+local function claimed(into: AuraFlags?, flags: AuraFlags): AuraFlags?
+    for _, name in ipairs(FLAG_NAMES) do
+        if flags[name] == true then
+            into = into or {}
+            into[name] = false
+        end
+    end
+    return into
+end
 
 -- The made-up icons of ShowPreview.
 class AuraPreview extends Frame
@@ -651,18 +750,159 @@ export class UnitAuras
             -- its place by its position when it has none: a group added later
             -- (addGroup) keeps the place it has in the list
             self.places[group.key] = { index = group.index or i, gap = group.gap }
-            local types = group.dispelTypes
-            self.groups[group.key] = {
-                group = group,
-                max = group.max or 16,
-                filter = filterString(group.filter),
-                candidates = types and dispelCandidates(types) or candidates(group.include, group.exclude),
-            }
+            self.groups[group.key] = self:stateOf(group)
+        end
+        -- (what a group claims is left out of the others before they go in)
+        self:applyClaims()
+        for _, group in ipairs(opts.groups) do
             self:addGroup(group.key)
         end
         self:SetUnit(unit)
         self:listen(unit)
         extend.add(extend.Kind.AuraContainer, self, { unit = unit })
+    end
+
+    -- A group as the container keeps it, from its definition.
+    private function stateOf(group: AuraGroup): GroupState
+        local types = group.dispelTypes
+        return {
+            group = group,
+            max = group.max or 16,
+            filter = filterString(group.filter),
+            candidates = types and dispelCandidates(types) or candidates(group.include, group.exclude),
+            flags = group.flags,
+        }
+    end
+
+    -- A group's candidate filters into the engine again (once it's there).
+    private function pushCandidates(key: string, g: GroupState): boolean
+        if not g.added then
+            return true
+        end
+        return (pcall(self.container.SetAuraGroupCandidateFilters, self.container, key, engineCandidates(g) or {}))
+    end
+
+    -- 0.52: what claiming groups (with a count) let through, left out of
+    -- every other harmful group; a change goes into the engine.
+    private function applyClaims()
+        local taken: AuraFlags? = nil
+        for _, g in pairs(self.groups) do
+            local flags = g.flags
+            if g.group.claim and flags and g.max > 0 then
+                taken = claimed(taken, flags)
+            end
+        end
+        for key, g in pairs(self.groups) do
+            local except = (taken and not g.group.claim and g.filter:find("^HARMFUL")) and taken or nil
+            if not sameFlags(except, g.except) then
+                g.except = except
+                self:pushCandidates(key, g)
+            end
+        end
+    end
+
+    -- 0.52: where a group with a lead goes: right before the group it leads,
+    -- at its size (the lead's own place when that one is unknown).
+    private function follow(key: string)
+        local g = self.groups[key]
+        local lead = g and g.group.lead
+        if not lead then
+            return
+        end
+        local px = self.sizes[lead]
+        if px then
+            self:SetGroupSize(key, px)
+        end
+        local place = self.places[lead]
+        if place then
+            self:SetGroupPlace(key, (place.index or 0) - 0.5, place.gap)
+        end
+    end
+
+    -- The groups that lead `key`, following it again.
+    private function followers(key: string)
+        for k, g in pairs(self.groups) do
+            if g.group.lead == key and k ~= key then
+                self:follow(k)
+            end
+        end
+    end
+
+    -- 0.52: a group after creation (its count, filter, spells, flags), or a
+    -- group of this key back (RemoveGroup) with this definition. A `lead`
+    -- takes the led group's place and size, and its digits, stacks and
+    -- expiring when the group sets none. The same rules as the groups given
+    -- at creation (`lazy`: it waits for a count).
+    function AddGroup(group: AuraGroup)
+        local key = group.key
+        local lead = group.lead and self.groups[group.lead]
+        if lead then
+            local led = lead.group
+            if group.digits == nil then
+                group.digits = led.digits
+            end
+            if group.stacks == nil then
+                group.stacks = led.stacks
+            end
+            if group.expiring == nil then
+                group.expiring = led.expiring
+            end
+        end
+        local old = self.groups[key]
+        if old then
+            -- (the engine keeps the group: its filter, spells, flags and count again)
+            local g = self:stateOf(group)
+            g.added = old.added
+            g.except = old.except
+            self.groups[key] = g
+            if g.added then
+                pcall(self.container.SetAuraGroupFilterString, self.container, key, g.filter)
+                self:pushCandidates(key, g)
+                pcall(self.container.SetAuraGroupMaxFrameCount, self.container, key, g.max)
+            end
+        else
+            local px = (group.lead and self.sizes[group.lead]) or
+                (group.size and draw.size(group.size)) or
+                draw.size(self.opts.size or "icon-md")
+            self.sizes[key] = px
+            local n = 0
+            for _ in pairs(self.groups) do
+                n += 1
+            end
+            self.places[key] = { index = group.index or (n + 1), gap = group.gap }
+            self.groups[key] = self:stateOf(group)
+        end
+        self:follow(key)
+        self:applyClaims()
+        self:addGroup(key)
+        self:Refresh()
+    end
+
+    -- 0.52: a group out of sight: its count 0 and its claim lifted (the
+    -- engine can't drop a group; AddGroup brings it back).
+    function RemoveGroup(key: string)
+        local g = self.groups[key]
+        if not g or g.max == 0 then
+            return
+        end
+        g.max = 0
+        if g.added then
+            pcall(self.container.SetAuraGroupMaxFrameCount, self.container, key, 0)
+        end
+        self:applyClaims()
+        self:Refresh()
+    end
+
+    -- 0.52: a group's engine flags (nil: none), live; a claiming group's
+    -- claim follows.
+    function SetGroupFlags(key: string, flags: AuraFlags?)
+        local g = self.groups[key]
+        if not g or sameFlags(flags, g.flags) then
+            return
+        end
+        g.flags = flags
+        self:pushCandidates(key, g)
+        self:applyClaims()
     end
 
     -- The unit goes last, after the groups (it decides which events the
@@ -739,6 +979,7 @@ export class UnitAuras
             return
         end
         self.sizes[key] = px
+        self:followers(key)
         local g = self.groups[key]
         if not (g and g.added) then
             return
@@ -762,6 +1003,7 @@ export class UnitAuras
             return
         end
         self.places[key] = { index = index, gap = gap }
+        self:followers(key)
         local g = self.groups[key]
         if not (g and g.added) then
             return
@@ -792,6 +1034,9 @@ export class UnitAuras
         else
             self:addGroup(key)
         end
+        if g.group.claim then
+            self:applyClaims()
+        end
     end
 
     -- 0.17: a group's filter, live ({ "HARMFUL", "RAID_PLAYER_DISPELLABLE" }):
@@ -809,6 +1054,8 @@ export class UnitAuras
         if g.added then
             pcall(self.container.SetAuraGroupFilterString, self.container, key, g.filter)
         end
+        -- (a harmful group now, or no longer: what's claimed follows)
+        self:applyClaims()
     end
 
     -- Only these spell IDs in group `key` (nil: no spell list), and never those
@@ -824,10 +1071,7 @@ export class UnitAuras
             return true
         end
         g.candidates = list
-        if not g.added then
-            return true
-        end
-        return (pcall(self.container.SetAuraGroupCandidateFilters, self.container, key, list))
+        return self:pushCandidates(key, g)
     end
 
     -- 0.17: made-up icons in the container's place, laid out as the engine lays
@@ -933,7 +1177,7 @@ export class UnitAuras
         end
         local added = pcall(self.container.AddAuraGroup, self.container, key, g.filter, {
             maxFrameCount = g.max,
-            candidateFilters = g.candidates,
+            candidateFilters = engineCandidates(g),
             initializeFrame = init,
             layout = self:layoutOf(key, gsize),
         })

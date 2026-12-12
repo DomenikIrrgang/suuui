@@ -1,7 +1,8 @@
 -- Units/Blessings/Window: the window, option C (by player). Its meta, the
 -- banners by state (a member's locks, gone once the other addon's joined
 -- text says Free assignment is on; a fight, quiet, a paladin not heard
--- from), the paladins' strip, no rule line (Auto-assign's tooltip gives
+-- from), the paladins' strip (Symbols, or "No Symbols needed" with
+-- Reagent Economy: yours, a SuuUI paladin's hello), no rule line (Auto-assign's tooltip gives
 -- the rule), the head (paladins' bare names; Expand all and Collapse all
 -- in their own row above it), class rows collapsed at first, Expand all
 -- and Collapse all at work,
@@ -18,6 +19,7 @@ import * as window from "/Units/Blessings/Window"
 import type BlessingWindow from "/Units/Blessings/Window"
 import type TooltipData from "/UI/Tooltip"
 import * as settings from "/Core/Settings"
+import * as draw from "/UI/Draw"
 import expectNoErrors, captureMenus, choose from "../../../helpers"
 
 local function me(): string
@@ -56,6 +58,13 @@ local function banners(w: BlessingWindow): string[]
         end
     end
     return out
+end
+
+-- Whether a text's colour is the token's.
+local function inColor(t: FontString, token: string): boolean
+    local r, g, b = t:GetTextColor()
+    local tr, tg, tb = draw.rgba(token)
+    return math.abs(r - tr) < 0.01 and math.abs(g - tg) < 0.01 and math.abs(b - tb) < 0.01
 end
 
 local function shownRows(w: BlessingWindow): number
@@ -321,4 +330,36 @@ local function auraMenu()
     expect(menu["Sanctity Aura"]).toBeNil()
     choose(menu, "No aura")
     expect(assert(M.store:Get(me())).aura).toBe(0)
+end
+
+@test("the Symbol chip: No Symbols needed with Reagent Economy, yours and a SuuUI paladin's by their hello; the other addon's count stays")
+local function symbolChip()
+    becomePaladin()
+    partyPaladin()
+    local w = opened()
+    -- yours: 0 Symbols in amber, without the talent
+    expect(textOf(w.chips[1].sub):find("0 Symbols", 1, true)).never.toBeNil()
+    expect(inColor(w.chips[1].sub, "amber")).toBe(true)
+    mock.player:learn(1225503)
+    mock.advanceFrames(2)
+    expect(assert(M.store:Get(me())).symbolFree).toBe(true)
+    expect(textOf(w.chips[1].sub):find("No Symbols needed", 1, true)).never.toBeNil()
+    expect(inColor(w.chips[1].sub, "ink-muted")).toBe(true)
+    mock.player:unlearn(1225503)
+    mock.advanceFrames(2)
+    expect(textOf(w.chips[1].sub):find("0 Symbols", 1, true)).never.toBeNil()
+    -- Seraphe on the other addon: her count, 0 in amber
+    mock.receiveAddonMessage("PLPWR", "SYMCOUNT 0", "PARTY", "Seraphe Dawnward")
+    mock.advanceFrames(1)
+    expect(textOf(w.chips[2].sub):find("0 Symbols", 1, true)).never.toBeNil()
+    -- on SuuUI, her hello says she has the talent
+    mock.receiveAddonMessage("SuuUI", "BLESS\t1\t1", "PARTY", "Seraphe Dawnward")
+    mock.advanceFrames(1)
+    expect(textOf(w.chips[2].sub):find("SuuUI", 1, true)).never.toBeNil()
+    expect(textOf(w.chips[2].sub):find("No Symbols needed", 1, true)).never.toBeNil()
+    expect(inColor(w.chips[2].sub, "ink-muted")).toBe(true)
+    -- unlearnt: her next hello says so
+    mock.receiveAddonMessage("SuuUI", "BLESS\t1\t0", "PARTY", "Seraphe Dawnward")
+    mock.advanceFrames(1)
+    expect(textOf(w.chips[2].sub):find("0 Symbols", 1, true)).never.toBeNil()
 end

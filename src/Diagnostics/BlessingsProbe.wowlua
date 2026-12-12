@@ -27,6 +27,19 @@
 --             C_Spell.GetSpellInfo(name) gives, and which of its trainer
 --             ranks (Data/Trainer's IDs, plus Salvation, Light and
 --             Sanctuary's classic IDs) IsPlayerSpell knows.
+--   reagent   (asked 2026-12-12: the Legacy talent "Reagent Economy" makes
+--             Greater Blessings cost no Symbol) on command, kept per
+--             "with Symbols" / "no Symbols" (run it once with Symbols in
+--             the bags, once without): your class, GetItemCount(21177);
+--             per Reagent Economy ID (tools/data/forever_own.tsv, one per
+--             class?): IsPlayerSpell, IsSpellKnown, C_Spell.GetSpellInfo's
+--             name and the first 200 characters of its description;
+--             C_Spell.GetSpellInfo("Reagent Economy")'s spellID; per
+--             Greater Blessing of Wisdom, Might, Kings (and Blessing of
+--             Kings to compare): both returns of C_Spell.IsSpellUsable and
+--             IsUsableSpell, and C_Spell.GetSpellPowerCost (type, name,
+--             cost of each entry); your helpful auras with a Reagent
+--             Economy ID, by ID and name.
 --   auras     what a blessing bar could read of your blessings on the
 --             group: for you and each party or raid member, the helpful
 --             auras by index (all, and |PLAYER), whether each read worked
@@ -123,6 +136,15 @@ export type Message = {
     shape: string,
 }
 export type Answers = { [string]: string }
+export type Reagent = {
+    at: string,
+    class: string,
+    symbols: string,
+    byName: string,
+    ids: { [string]: Answers },
+    usable: { [string]: Answers },
+    auras: string[],
+}
 export type UnitSample = { kind: string, answers: Answers }
 export type Sample = { at: string, trigger: string, combat: boolean, group: string, units: { [string]: UnitSample } }
 export type Tally = { [string]: number }
@@ -134,6 +156,7 @@ export type Store = {
     heard: number,
     symbols?: { [string]: unknown },
     spells?: { [string]: { byName: string, known: number[] } },
+    reagent?: { [string]: Reagent },
     group?: { [string]: string },
     recent: Sample[],
     summary: { [string]: Summary },
@@ -196,6 +219,18 @@ local function fn(path: string): unknown
         v = tbl.field(v, part)
     end
     return v
+end
+
+local function ask(path: string, ...: unknown): string
+    local f = fn(path)
+    if type(f) ~= "function" then
+        return "missing"
+    end
+    local ok, v = pcall(f, ...)
+    if not ok then
+        return errText(v)
+    end
+    return describe(v)
 end
 
 -- A name's shape: each run of capitals "A", of small letters "a", any
@@ -365,6 +400,166 @@ export function readSpells(): { [string]: { byName: string, known: number[] } }
     return out
 end
 
+--------------------------------------------------------------------------------
+-- Reagent Economy: Greater Blessings without a Symbol
+--------------------------------------------------------------------------------
+
+-- Forever's spells named "Reagent Economy" (one per class, which is the
+-- paladin's unknown)
+export const REAGENT_IDS: number[] = { 1225503, 1262636, 1262638, 1262643, 1262647, 1262650, 1262654, 1262662 }
+local REAGENT_SPELLS = { "Greater Blessing of Wisdom", "Greater Blessing of Might", "Greater Blessing of Kings", "Blessing of Kings" }
+
+-- Both of a function's returns, each described.
+local function askBoth(path: string, ...: unknown): string
+    local f = fn(path)
+    if type(f) ~= "function" then
+        return "missing"
+    end
+    local ok, a, b = pcall(f, ...)
+    if not ok then
+        return errText(a)
+    end
+    return describe(a) .. ", " .. describe(b)
+end
+
+-- A spell info's field, by ID or name.
+local function spellInfoField(spell: unknown, key: string): string
+    local f = fn("C_Spell.GetSpellInfo")
+    if type(f) ~= "function" then
+        return "missing"
+    end
+    local ok, t = pcall(f, spell)
+    if not ok then
+        return errText(t)
+    end
+    if isSecret(t) then
+        return "secret table"
+    end
+    if type(t) ~= "table" then
+        return describe(t)
+    end
+    return describe(tbl.field(t, key))
+end
+
+local function descriptionOf(id: number): string
+    local f = fn("C_Spell.GetSpellDescription")
+    if type(f) ~= "function" then
+        return "missing"
+    end
+    local ok, d = pcall(f, id)
+    if not ok then
+        return errText(d)
+    end
+    if not isSecret(d) and type(d) == "string" then
+        return "readable: " .. (d :: string):sub(1, 200)
+    end
+    return describe(d)
+end
+
+local function costOf(name: string): string
+    local f = fn("C_Spell.GetSpellPowerCost")
+    if type(f) ~= "function" then
+        return "missing"
+    end
+    local ok, t = pcall(f, name)
+    if not ok then
+        return errText(t)
+    end
+    if isSecret(t) then
+        return "secret"
+    end
+    if type(t) ~= "table" then
+        return describe(t)
+    end
+    local list: string[] = {}
+    for _, c in ipairs(tbl.list(t)) do
+        if isSecret(c) or type(c) ~= "table" then
+            list[#list + 1] = describe(c)
+        else
+            list[#list + 1] = ("type %s, name %s, cost %s"):format(
+                describe(tbl.field(c, "type")),
+                describe(tbl.field(c, "name")),
+                describe(tbl.field(c, "cost"))
+            )
+        end
+    end
+    return #list > 0 and table.concat(list, " | ") or "empty"
+end
+
+-- Your helpful auras whose spellId is a Reagent Economy ID ("ID: name").
+local function reagentAuras(): string[]
+    local out: string[] = {}
+    local get = fn("C_UnitAuras.GetAuraDataByIndex")
+    if type(get) ~= "function" then
+        return { "missing" }
+    end
+    local ids: { [number]: boolean } = {}
+    for _, id in ipairs(REAGENT_IDS) do
+        ids[id] = true
+    end
+    for i = 1, 40 do
+        local ok, data = pcall(get, "player", i, "HELPFUL")
+        if not ok then
+            out[#out + 1] = errText(data)
+            break
+        end
+        if isSecret(data) then
+            out[#out + 1] = "secret table"
+            break
+        end
+        if type(data) ~= "table" then
+            break
+        end
+        local id = tbl.field(data, "spellId")
+        if isSecret(id) then
+            out[#out + 1] = "spellId secret"
+        elseif type(id) == "number" and ids[id :: number] then
+            out[#out + 1] = tostring(id) .. ": " .. describe(tbl.field(data, "name"))
+        end
+    end
+    return out
+end
+
+-- What the client says about Reagent Economy now, and the key it is kept
+-- under: "with Symbols", "no Symbols", or how the count read otherwise.
+export function readReagent(): (string, Reagent)
+    local key = "Symbols unknown"
+    local symbols = "missing"
+    local count = fn("C_Item.GetItemCount")
+    if type(count) == "function" then
+        local ok, n = pcall(count, SYMBOL_ID)
+        symbols = ok and describe(n) or errText(n)
+        if ok and not isSecret(n) and type(n) == "number" then
+            key = (n :: number) > 0 and "with Symbols" or "no Symbols"
+        end
+    end
+    local r: Reagent = {
+        at = date("%Y-%m-%d %H:%M:%S"),
+        class = ask("UnitClassBase", "player"),
+        symbols = symbols,
+        byName = spellInfoField("Reagent Economy", "spellID"),
+        ids = {},
+        usable = {},
+        auras = reagentAuras(),
+    }
+    for _, id in ipairs(REAGENT_IDS) do
+        r.ids[tostring(id)] = {
+            isPlayerSpell = ask("IsPlayerSpell", id),
+            isSpellKnown = ask("IsSpellKnown", id),
+            name = spellInfoField(id, "name"),
+            description = descriptionOf(id),
+        }
+    end
+    for _, name in ipairs(REAGENT_SPELLS) do
+        r.usable[name] = {
+            isSpellUsable = askBoth("C_Spell.IsSpellUsable", name),
+            isUsableSpell = askBoth("IsUsableSpell", name),
+            cost = costOf(name),
+        }
+    end
+    return key, r
+end
+
 local function readGroup(): { [string]: string }
     local instanceGroup = false
     if LE_PARTY_CATEGORY_INSTANCE then
@@ -451,18 +646,6 @@ local function readAuras(a: Answers, u: string, filter: string, key: string)
         secretSrc and ", sourceUnit secret" or ""
     )
     a[key .. "Blessings"] = tostring(blessings)
-end
-
-local function ask(path: string, ...: unknown): string
-    local f = fn(path)
-    if type(f) ~= "function" then
-        return "missing"
-    end
-    local ok, v = pcall(f, ...)
-    if not ok then
-        return errText(v)
-    end
-    return describe(v)
 end
 
 --------------------------------------------------------------------------------
@@ -742,11 +925,19 @@ export function command(arg: string?)
     end
     s.symbols = readSymbols()
     s.spells = readSpells()
+    local reagentKey, reagent = readReagent()
+    s.reagent = s.reagent or {}
+    s.reagent[reagentKey] = reagent
     s.group = readGroup()
     arm()
     sample("on command", true)
     print(
         "Blessings probe: armed. Stay in your group a while (paladins with a blessing addon send on joining and on changes), then a fight with a paladin's blessings on the group; /reload to save."
+    )
+    print(
+        ("Blessings probe: Reagent Economy recorded %s; run it once with Symbols in your bags and once without."):format(
+            reagentKey
+        )
     )
 end
 

@@ -1,0 +1,266 @@
+-- Units/BossDebuffs.wowlua
+-- Boss debuffs (asked 2026-12-12; design "Boss debuffs", option B · Ringed
+-- frame): the group frames showed only debuffs with a dispel type and crowd
+-- control, so a typeless boss debuff (a tank's stacking debuff, a raid
+-- mechanic) didn't show at all. While one is up, the frame wears an ember
+-- ring just inside its edge and an ember corner mark, and the debuff's icon
+-- goes first in the frame's debuff run with a 2px edge and the mark.
+--
+-- What counts is the game's: in combat addon code can't read auras, and the
+-- engine refuses spell lists for debuffs on friendly units (all raid spells
+-- are "contextually secret", probed 2026-12-12), so everything here is the
+-- engine's aura containers filtered by its own flags: isBossOrRoleAura (what
+-- the game's raid frames show as boss debuffs) or, for the ring with "Boss
+-- only", isBossAura.
+--
+-- The entry file: the module, its settings and lifecycle; the parts in
+-- Units/BossDebuffs/:
+--   Mark      the ember corner triangle
+--   Ring      the ring on a frame: its one-aura container and look
+--   Run       the boss group first in a frame's debuff run
+--   Settings  the settings section and its preview
+--
+-- It reaches the frames through SuuUI's extension points: every unit frame
+-- its modules tag (raid, party, player, target, focus, target of target)
+-- gets a ring
+-- (UnitFrame:AttachAuras keeps it on the frame's unit), and every debuff
+-- run the raid and party frames tag (`debuffRun`) gets the boss group
+-- (UnitAuras:AddGroup). Changes apply out of combat (a change in a fight
+-- when it ends); turned off, every ring is parked and every boss group
+-- emptied, and the frames look as they did.
+
+import SuuUI, Module from "/Core/API"
+import type UnitFrame, UnitAuras, InstanceInfo from "/Core/API"
+import FrameRing, flagsFor from "./BossDebuffs/Ring"
+import type RingOptions from "./BossDebuffs/Ring"
+import * as run from "./BossDebuffs/Run"
+import * as settingsPart from "./BossDebuffs/Settings"
+import * as tbl from "wowlua:table"
+
+local DEFAULTS = {
+    -- the frames that show it
+    raid = true,
+    party = true,
+    player = true, -- your own frame: you see it's on you
+    target = false,
+    focus = false,
+    tot = false,
+    ring = 2, -- px: 2 or 3
+    ringFor = "both", -- "both" (boss and role auras) or "boss" (boss auras only)
+}
+
+-- seconds between re-scans of the target of target's ring
+export const TOT_POLL = 0.5
+
+export type FrameKind = "raid" | "party" | "player" | "target" | "focus" | "tot"
+
+-- The frames by the module that made them and the role it tagged them with.
+local FRAME_KINDS: { [string]: { [string]: FrameKind } } = {
+    raid = { raid = "raid" },
+    party = { party = "party" },
+    unitframes = { player = "player", target = "target", focus = "focus", tot = "tot" },
+}
+
+-- Which setting a unit frame goes by (nil: none; a preview is never one).
+export function frameKind(info: InstanceInfo): FrameKind?
+    if info.preview then
+        return nil
+    end
+    local byRole = FRAME_KINDS[tostring(info.module)]
+    return byRole and byRole[tostring(info.role)] or nil
+end
+
+-- Which setting a debuff run goes by, and its first debuff group (nil: not
+-- a run).
+export function runKind(info: InstanceInfo): (FrameKind?, string?)
+    local lead = info.debuffRun
+    if type(lead) ~= "string" then
+        return nil, nil
+    end
+    if info.module == "raid" then
+        return "raid", lead
+    elseif info.module == "party" then
+        return "party", lead
+    end
+    return nil, nil
+end
+
+type Run = { kind: FrameKind, lead: string, added: boolean }
+
+local M: BossDebuffsModule
+
+export class BossDebuffsModule extends Module<typeof(DEFAULTS)>
+    -- the frames it may ring, by their setting
+    frames: { [UnitFrame]: FrameKind } = tbl.weakKeys()
+    -- their rings (kept: engine containers can't be freed)
+    rings: { [UnitFrame]: FrameRing } = tbl.weakKeys()
+    -- the debuff runs it may lead
+    runs: { [UnitAuras]: Run } = tbl.weakKeys()
+    -- an Apply asked for on the next frame
+    queued: boolean = false
+    -- in OnEnable (which applies once, at its end)
+    starting: boolean = false
+
+    constructor()
+        super({
+            id = settingsPart.ID,
+            name = "Boss debuffs",
+            description = "A ring and a corner mark on group frames while a boss debuff is up, its icon first in the frame's debuffs.",
+            api = "0.52",
+            defaults = DEFAULTS,
+        })
+    end
+
+    -- (the settings' Source)
+    function RingWidth(): number
+        local w = self:Get("ring")
+        return w == 3 and 3 or 2
+    end
+
+    function RingOptions(): RingOptions
+        return {
+            width = self:RingWidth(),
+            flags = flagsFor(self:Get("ringFor")),
+            motion = not SuuUI.Motion.Reduced(),
+        }
+    end
+
+    function Shows(kind: FrameKind): boolean
+        return self:Get(kind) == true
+    end
+
+    -- Everything as the settings say, on the next frame (once for a burst:
+    -- a raid's forty buttons and runs come in one frame), out of combat
+    -- (aura containers are made and changed out of combat).
+    function Queue()
+        if self.queued or self.starting then
+            return
+        end
+        self.queued = true
+        self:After(0, function()
+            self.queued = false
+            self:RunOutOfCombat("apply", function()
+                self:Apply()
+            end)
+        end)
+    end
+
+    function Apply()
+        if not self:IsEnabled() then
+            return
+        end
+        local opts = self:RingOptions()
+        for f, kind in pairs(self.frames) do
+            local ring = self.rings[f]
+            if self:Shows(kind) then
+                if ring then
+                    ring:Apply(opts)
+                else
+                    self.rings[f] = FrameRing.new(f, opts)
+                end
+            elseif ring then
+                ring:Release()
+            end
+        end
+        for c, r in pairs(self.runs) do
+            local on = self:Shows(r.kind)
+            if on and not r.added then
+                run.add(c, r.lead)
+                r.added = true
+            elseif not on and r.added then
+                run.remove(c)
+                r.added = false
+            end
+        end
+    end
+
+    -- The target of target's ring, re-scanned (shown frames only).
+    function RefreshToT()
+        for f, kind in pairs(self.frames) do
+            local ring = self.rings[f]
+            local auras = ring and ring.auras
+            if kind == "tot" and auras and f:IsVisible() then
+                auras:Refresh()
+            end
+        end
+    end
+
+    -- A frame's ring away (the module off, or the frame let go).
+    function Drop(f: UnitFrame)
+        local ring = self.rings[f]
+        if ring then
+            ring:Release()
+        end
+        self.frames[f] = nil
+    end
+
+    -- A run's boss group away.
+    function DropRun(c: UnitAuras)
+        local r = self.runs[c]
+        if r and r.added then
+            run.remove(c)
+        end
+        self.runs[c] = nil
+    end
+
+    override function OnEnable()
+        self.starting = true
+        self:Each("unitframe", function(f: UnitFrame, info: InstanceInfo)
+            local kind = frameKind(info)
+            if kind then
+                self.frames[f] = kind
+                self:Queue()
+            end
+        end, function(f: UnitFrame)
+            self:Drop(f)
+        end)
+        self:Each("auracontainer", function(c: UnitAuras, info: InstanceInfo)
+            local kind, lead = runKind(info)
+            if kind and lead and not self.runs[c] then
+                self.runs[c] = { kind = kind, lead = lead, added = false }
+                self:Queue()
+            end
+        end, function(c: UnitAuras)
+            self:DropRun(c)
+        end)
+        self:WatchAll({ "raid", "party", "player", "target", "focus", "tot", "ring", "ringFor" }, function()
+            self:Queue()
+            settingsPart.redraw()
+        end)
+        self:On("SUUUI_SETTING_CHANGED", function(_, namespace, key)
+            if namespace == "ui" and key == "reducedMotion" then
+                self:Queue()
+            end
+        end)
+        -- Target of target: the game sends no aura events for it, so its
+        -- ring is re-scanned on a short timer (its frame re-scans when the
+        -- target or the target's target changes). In instance fights the
+        -- game may hide who it is; then it shows nothing.
+        self:Every(TOT_POLL, function()
+            self:RefreshToT()
+        end)
+        self.starting = false
+        -- (the frames there now, at once; those made later, on their next frame)
+        self:RunOutOfCombat("apply", function()
+            self:Apply()
+        end)
+    end
+
+    override function OnDisable()
+        -- (its timer is cancelled with the module)
+        self.queued = false
+        -- (Each's undo has parked the rings and emptied the runs' groups)
+        for f in pairs(self.frames) do
+            self:Drop(f)
+        end
+        for c in pairs(self.runs) do
+            self:DropRun(c)
+        end
+        settingsPart.redraw()
+    end
+end
+
+M = SuuUI.AddModule(BossDebuffsModule.new())
+
+-- (always there: the switch that turned it off turns it on again in place)
+SuuUI.RegisterSettings(settingsPart.section(M))

@@ -1,0 +1,111 @@
+-- Units/BossDebuffs/Run: the boss group first in a frame's debuff run: right
+-- before the run's first debuff group, at its size, filtered by the
+-- engine's boss and role flags, claiming them from the run's other groups;
+-- a 2px ember edge (the dispel type's colour on it), the corner mark; out
+-- again, nothing claimed; a preview's icon.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import SuuUI from "/Core/API"
+import type UnitAuras, AuraButton from "/Core/API"
+import * as run from "/Units/BossDebuffs/Run"
+import expectNoErrors, newParent from "../../../helpers"
+
+local UI = SuuUI.UI
+local made: UnitAuras[] = {}
+
+@afterEach
+local function cleanup()
+    for _, c in ipairs(made) do
+        c:Release()
+    end
+    made = {}
+    expectNoErrors()
+end
+
+-- A run as the raid frames make theirs: debuffs, crowd control, defensives.
+local function raidRun(): UnitAuras
+    local c = assert(UI.AuraContainer(newParent(100, 20), "player", {
+        size = 13,
+        anchor = "TOPRIGHT",
+        growth = { "LEFT", "DOWN" },
+        lazy = true,
+        groups = {
+            { key = "debuffs", filter = { "HARMFUL" }, max = 2, dispel = true, harmfulEdge = true, digits = false },
+            { key = "cc", filter = { "HARMFUL", "CROWD_CONTROL" }, max = 2, digits = false },
+            { key = "defensives", filter = { "HELPFUL" }, max = 1, gap = 4, digits = false },
+        },
+    }))
+    made[#made + 1] = c
+    return c
+end
+
+@test("group: before the lead, by the engine's boss and role flags, claiming them; 2px ember edge")
+local function groupDef()
+    local g = run.group("debuffs")
+    expect(g.key).toBe(run.KEY)
+    expect(g.filter).toEqual({ "HARMFUL" })
+    expect(g.lead).toBe("debuffs")
+    expect(g.flags).toEqual({ isBossOrRoleAura = true })
+    expect(g.claim).toBe(true)
+    expect(g.max).toBe(run.MAX)
+    expect(g.edge).toBe(2)
+    expect(g.border).toBe("ember")
+    expect(g.dispel).toBe(true)
+    expect(g.include).toBeNil() -- never a spell list
+end
+
+@test("add: first in the run at its size; the run's other debuff groups leave boss debuffs to it")
+local function addToRun()
+    local c = raidRun()
+    run.add(c, "debuffs")
+    local g = assert(c.groups[run.KEY])
+    expect(g.added).toBe(true)
+    expect(c.places[run.KEY]).toEqual({ index = 0.5 })
+    expect(c.sizes[run.KEY]).toBe(13)
+    expect(g.group.digits).toBe(false)
+    expect(assert(c.groups.debuffs).except).toEqual({ isBossOrRoleAura = false })
+    expect(assert(c.groups.cc).except).toEqual({ isBossOrRoleAura = false })
+    expect(assert(c.groups.defensives).except).toBeNil()
+    -- the run resized (21 players and up): the boss group too
+    c:SetGroupSize("debuffs", 14)
+    expect(c.sizes[run.KEY]).toBe(14)
+end
+
+@test("remove: no boss icons, nothing claimed; add brings the same group back")
+local function removeFromRun()
+    local c = raidRun()
+    run.add(c, "debuffs")
+    run.remove(c)
+    expect(assert(c.groups[run.KEY]).max).toBe(0)
+    expect(assert(c.groups.debuffs).except).toBeNil()
+    run.add(c, "debuffs")
+    expect(assert(c.groups[run.KEY]).max).toBe(run.MAX)
+    expect(assert(c.groups.debuffs).except).toEqual({ isBossOrRoleAura = false })
+end
+
+@test("the engine's button: 2px edge, the dispel border 2px too, the corner mark over it")
+local function styled()
+    local b = CreateFrame("Button", nil, newParent(40, 40)) :: AuraButton
+    for _, m in ipairs({ "SetIcon", "SetApplicationCount", "SetDurationText", "SetCancelAuraButtons" }) do
+        rawset(b, m, mock.spy())
+    end
+    local decorate = assert(run.group("debuffs").decorate)
+    local before = { b:GetChildren() }
+    decorate(b, 13)
+    local after = { b:GetChildren() }
+    expect(#after).toBe(#before + 1)
+    local mark = after[#after] :: Frame
+    expect({ mark:GetSize() }).toEqual({ 6, 6 })
+    expect(mark:GetFrameLevel()).toBe(b:GetFrameLevel() + 4)
+    expect(mark).toBeAnchoredTo(b, "TOPLEFT", "TOPLEFT")
+end
+
+@test("previewIcon: the 2px edge in the given colour, and the mark")
+local function previewIcon()
+    local icon = run.previewIcon(newParent(40, 40), 14, "dispel-curse")
+    expect({ icon:GetSize() }).toEqual({ 14, 14 })
+    expect(icon.borderToken).toBe("dispel-curse")
+    local plain = run.previewIcon(newParent(40, 40), 20)
+    expect(plain.borderToken).toBe("ember")
+end

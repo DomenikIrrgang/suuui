@@ -6,7 +6,9 @@
 -- the group and whispered), malformed messages ignored, names with a
 -- realm, PPLEADER in your state while you lead, what waits in the outbox
 -- sent after the lockdown, nothing sent alone, the note gathered for one
--- change to several paladins (auto-assign).
+-- change to several paladins (auto-assign); SuuUI's hello with Reagent
+-- Economy ("BLESS\t1\t1"), without it, and an older SuuUI's ("BLESS\t1"),
+-- sent again when the talent is learnt or unlearnt.
 
 import test, expect, afterEach, beforeEach from "wowlua:test"
 import * as mock from "wowlua:mock"
@@ -14,6 +16,7 @@ import SuuUI from "/Core/API"
 import internal M from "/Units/Blessings"
 import Store from "/Units/Blessings/Store"
 import * as roster from "/Units/Blessings/Roster"
+import * as sync from "/Units/Blessings/Sync"
 import * as settings from "/Core/Settings"
 import expectNoErrors from "../../../helpers"
 
@@ -243,4 +246,112 @@ local function sending()
     local n = #mock.sentAddonMessages()
     M.sync:SendSymbols(5)
     expect(#mock.sentAddonMessages()).toBe(n)
+end
+
+-- SuuUI's hellos sent so far (their payloads).
+local function hellos(): string[]
+    local out: string[] = {}
+    for _, m in ipairs(mock.sentAddonMessages()) do
+        if m.prefix == "SuuUI" and m.message:find("^BLESS") then
+            out[#out + 1] = m.message
+        end
+    end
+    return out
+end
+
+@test("SuuUI's hello: with Reagent Economy, without, and an older SuuUI's without the field; a paladin on the other addon never")
+local function helloFlag()
+    raidOfPaladins()
+    local seraphe = assert(M.store:Get("Seraphe Dawnward"))
+    local halden = assert(M.store:Get("Halden Dawnward"))
+    expect(seraphe.symbolFree).toBe(false)
+    -- with the talent
+    mock.receiveAddonMessage("SuuUI", "BLESS\t1\t1", "PARTY", "Seraphe Dawnward")
+    expect(seraphe.source).toBe("suuui")
+    expect(seraphe.symbolFree).toBe(true)
+    -- kept when her state comes after it
+    msg("SYMCOUNT 0", "Seraphe Dawnward")
+    expect(seraphe.symbolFree).toBe(true)
+    expect(seraphe.symbols).toBe(0)
+    -- unlearnt: her next hello
+    mock.receiveAddonMessage("SuuUI", "BLESS\t1\t0", "WHISPER", "Seraphe Dawnward")
+    expect(seraphe.symbolFree).toBe(false)
+    -- an older SuuUI's hello: SuuUI, the talent not told (no)
+    mock.receiveAddonMessage("SuuUI", "BLESS\t1", "PARTY", "Halden Dawnward")
+    expect(halden.source).toBe("suuui")
+    expect(halden.symbolFree).toBe(false)
+    -- the payload read alone
+    expect(sync.helloSymbolFree("1\t1")).toBe(true)
+    expect(sync.helloSymbolFree("1\t0")).toBe(false)
+    expect(sync.helloSymbolFree("1")).toBe(false)
+    expect(sync.helloSymbolFree("")).toBe(false)
+    -- what older SuuUIs take (up to 8 bytes after the verb): the new
+    -- payload fits
+    expect(#sync.helloPayload(true) <= sync.HELLO_MAX).toBe(true)
+    expect(sync.helloPayload(true)).toBe("1\t1")
+    expect(sync.helloPayload(false)).toBe("1\t0")
+end
+
+@test("a hello before the paladin is in the store: their flag taken when they're heard from; the other addon's paladins never get it")
+local function helloEarly()
+    mock.setPlayer({ class = "PALADIN" })
+    local u = mock.spawnUnit({ name = "Seraphe", lastName = "Dawnward", class = "PALADIN", player = true, reaction = "friendly" })
+    mock.group:add(u)
+    -- (the roster not read yet: no Seraphe in the store)
+    M.store = Store.new()
+    mock.receiveAddonMessage("SuuUI", "BLESS\t1\t1", "PARTY", "Seraphe Dawnward")
+    expect(M.store:Get("Seraphe Dawnward")).toBeNil()
+    M:ReadRoster()
+    local seraphe = assert(M.store:Get("Seraphe Dawnward"))
+    msg("SYMCOUNT 4", "Seraphe Dawnward")
+    expect(seraphe.source).toBe("suuui")
+    expect(seraphe.symbolFree).toBe(true)
+    -- a paladin no hello came from: the other addon, never the talent
+    M.sync.hello["Seraphe Dawnward"], M.sync.helloFree["Seraphe Dawnward"] = nil, nil
+    msg("SYMCOUNT 4", "Seraphe Dawnward")
+    expect(seraphe.source).toBe("other")
+    expect(seraphe.symbolFree).toBe(false)
+end
+
+@test("your hello says whether you have Reagent Economy; sent again when it is learnt or unlearnt; SYMCOUNT keeps your real count")
+local function helloSent()
+    raidOfPaladins()
+    M.sync:SendState()
+    local h = hellos()
+    expect(h[#h]).toBe("BLESS\t1\t0")
+    local sent = mock.sentAddonMessages()
+    local function lastSymcount(): string?
+        local last: string? = nil
+        for _, m in ipairs(mock.sentAddonMessages()) do
+            if m.prefix == "PLPWR" and m.message:find("SYMCOUNT", 1, true) then
+                last = m.message
+            end
+        end
+        return last
+    end
+    expect(#sent > 0).toBe(true)
+    -- learnt: a hello with it at once, your flag in the store
+    local n = #hellos()
+    mock.player:learn(1225503)
+    mock.advanceFrames(2)
+    h = hellos()
+    expect(#h).toBe(n + 1)
+    expect(h[#h]).toBe("BLESS\t1\t1")
+    expect(assert(M.store:Get(me())).symbolFree).toBe(true)
+    -- every answer carries it; the protocol's Symbol count stays the bags'
+    M.sync:SendState()
+    h = hellos()
+    expect(h[#h]).toBe("BLESS\t1\t1")
+    expect(lastSymcount()).toBe("SYMCOUNT 0")
+    -- nothing changed: no other hello
+    n = #hellos()
+    mock.fireEvent("SPELLS_CHANGED")
+    mock.advanceFrames(2)
+    expect(#hellos()).toBe(n)
+    -- unlearnt: a hello without it
+    mock.player:unlearn(1225503)
+    mock.advanceFrames(2)
+    h = hellos()
+    expect(h[#h]).toBe("BLESS\t1\t0")
+    expect(assert(M.store:Get(me())).symbolFree).toBe(false)
 end

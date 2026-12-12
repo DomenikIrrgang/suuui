@@ -54,6 +54,9 @@
 --                            -- roster change can change (role, raid group)
 --   f:SetDispelBadges(mode)  -- "all", "removable" or "off": debuff-type border
 --                            -- and badge, in combat too (out of combat to set)
+--   f:AttachAuras(c), f:DetachAuras(c) -- 0.52: an aura container of yours that
+--                            -- follows the frame's unit as its own do (re-pointed
+--                            -- and re-scanned with them)
 --   f:Resize(width, height)  -- out of combat
 --   f:Activate()   -- starts listening to the unit's events and draws it
 --   f:Deactivate()
@@ -1506,6 +1509,8 @@ export class UnitFrame extends Button
     -- the debuff-type slots per set ("all", "removable")
     dispelSets: { [string]: UnitAuras[] } = {}
     wardSlot: UnitAuras? = nil
+    -- 0.52: containers others attached (AttachAuras)
+    attachedAuras: UnitAuras[] = {}
     -- a preview's ward look (the group frames' previews)
     wardDeco: WardDecoration? = nil
     -- every state badge over this frame (its own, Warded's, the debuff
@@ -2669,6 +2674,41 @@ export class UnitFrame extends Button
                 ward:SetUnit(unit)
             elseif rescan then
                 ward:Refresh()
+            end
+        end
+        for _, c in ipairs(self.attachedAuras) do
+            if c.unit ~= unit then
+                c:SetUnit(unit)
+            elseif rescan then
+                c:Refresh()
+            end
+        end
+    end
+
+    -- 0.52: an aura container of a module's own (a boss debuff ring) that
+    -- follows this frame's unit as the frame's own containers do: set to it
+    -- now, re-pointed when the frame shows another token and re-scanned when
+    -- someone else is on it. Once per container.
+    function AttachAuras(c: UnitAuras)
+        for _, have in ipairs(self.attachedAuras) do
+            if have == c then
+                return
+            end
+        end
+        self.attachedAuras[#self.attachedAuras + 1] = c
+        local unit = self.unit or "none"
+        if c.unit ~= unit then
+            c:SetUnit(unit)
+        end
+    end
+
+    -- 0.52: no longer following the frame (the container keeps its unit:
+    -- Release it when it's done).
+    function DetachAuras(c: UnitAuras)
+        for i, have in ipairs(self.attachedAuras) do
+            if have == c then
+                table.remove(self.attachedAuras, i)
+                return
             end
         end
     end

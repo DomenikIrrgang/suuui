@@ -3,7 +3,8 @@
 -- (the micro menu) in the order they opened, a leading one (the trade, the
 -- merchant, the mailbox, the auction house, the trainer: `lead`, 0.52)
 -- always first; or in the middle of the screen (centerWindow), above your
--- cast bar. A row wider than the screen closes its last window. A chrome
+-- cast bar; a skinned one dragged by its header (`movable`) stays where it
+-- was put. A row wider than the screen closes its last window. A chrome
 -- made with `under` joins it through `add`; one of SuuUI's own windows (a
 -- WindowFrame made with `under`, 0.52) through `joinRow`; a theme change
 -- lays every header, its tabs and the row out again. Offers `windowRow`
@@ -53,8 +54,13 @@ export interface RowWindow
     -- (0.52) a protected one past the screen's edge in a fight: it closes
     -- when the fight ends, should the row still be too wide
     closeAfterCombat?: boolean
+    -- a skinned one dragged by its header (`movable`): where it was put,
+    -- its top left in screen units; the row leaves it there
+    moved?: { x: number, y: number }
+    -- held by the mouse now (`movable`)
+    dragging?: boolean
     -- (0.52) one of SuuUI's own dragged out of the row, until it closes
-    moved?: boolean
+    draggedOut?: boolean
     function IsProtected(): boolean
     function Locked(): boolean
 end
@@ -188,15 +194,40 @@ local function fit(open: RowWindow[], x: number, gap: number)
     end
 end
 
+-- The windows dragged elsewhere (`movable`): where they were put, their
+-- headers kept on the screen. A protected one moves out of combat only.
+local function placeMoved(list: RowWindow[])
+    local us = UIParent:GetEffectiveScale()
+    local sw, sh = UIParent:GetWidth() * us, UIParent:GetHeight() * us
+    for _, c in ipairs(list) do
+        local at = c.moved
+        if at then
+            local f = c.frame
+            if c:Locked() then
+                c.placeAfterCombat = true
+            else
+                local es = f:GetEffectiveScale()
+                local w, h = f:GetWidth() * es, f:GetHeight() * es
+                local x = math.max(0, math.min(at.x, sw - w))
+                local y = math.min(sh - c.rise * es, math.max(at.y, h))
+                f:ClearAllPoints()
+                f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x / es, y / es)
+            end
+        end
+    end
+end
+
 export function layout()
     if Row.placing then
         return
     end
-    local open: RowWindow[], middle: RowWindow[] = {}, {}
+    local open: RowWindow[], middle: RowWindow[], moved: RowWindow[] = {}, {}, {}
     for _, c in ipairs(Row.list) do
         c.closeAfterCombat = nil
-        if c.frame:IsShown() and not c.moved then
-            if c.centered then
+        if c.frame:IsShown() and not c.draggedOut and not c.dragging then
+            if c.moved then
+                moved[#moved + 1] = c
+            elseif c.centered then
                 middle[#middle + 1] = c
             else
                 open[#open + 1] = c
@@ -217,6 +248,7 @@ export function layout()
     updatePlacers(lead)
     Row.placing = true
     centerAll(middle)
+    placeMoved(moved)
     Row.placing = false
     if #open == 0 then
         return
@@ -296,10 +328,16 @@ local function track(c: RowWindow)
         c.openedAt = Row.seq
         -- the middle holds one window: opening one there closes the other
         -- (Talents and Legacy: asked for in game); protected ones aren't
-        -- closed from here
-        if c.centered then
+        -- closed from here, nor one dragged out of the middle
+        if c.centered and not c.moved then
             for _, other in ipairs(Row.list) do
-                if other ~= c and other.centered and not other:IsProtected() and other.frame:IsShown() then
+                if
+                    other ~= c
+                    and other.centered
+                    and not other.moved
+                    and not other:IsProtected()
+                    and other.frame:IsShown()
+                then
                     other.frame:Hide()
                 end
             end
@@ -349,8 +387,11 @@ export class OwnRowWindow
     rise: number = 0
     placeAfterCombat?: boolean
     closeAfterCombat?: boolean
+    -- (a skinned window's: `movable`; never set on SuuUI's own)
+    moved?: { x: number, y: number }
+    dragging?: boolean
     -- dragged out of the row, until it closes
-    moved?: boolean
+    draggedOut?: boolean
 
     constructor(frame: Frame, under: string, lead: boolean?)
         self.frame = frame
@@ -384,10 +425,10 @@ export function joinRow(frame: Frame, under: string, lead: boolean?): OwnRowWind
     owned[frame] = c
     -- (before the row's own show: opened again, it is back in the row)
     hookScript(frame, "OnShow", function()
-        c.moved = nil
+        c.draggedOut = nil
     end)
     hookScript(frame, "OnDragStop", function()
-        c.moved = true
+        c.draggedOut = true
         queue()
     end)
     track(c)

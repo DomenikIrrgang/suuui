@@ -27,9 +27,15 @@
 -- bar keeps casting what was set before the pull), and nothing is sent
 -- (Comm refuses addon messages then anyway): what waits is sent after.
 --
--- SuuUI says hello on its own prefix too ("BLESS\t1", with every answer),
--- so the window can tell a paladin on SuuUI from one on another blessing
--- addon (only the protocol) and one no addon answered from.
+-- SuuUI says hello on its own prefix too ("BLESS\t1\t<free>", with every
+-- answer, and again when your talent Reagent Economy is learnt or
+-- unlearnt), so the window can tell a paladin on SuuUI from one on
+-- another blessing addon (only the protocol) and one no addon answered
+-- from, and whose Greaters need no Symbol: <free> is "1" with the talent,
+-- "0" without. Older SuuUIs sent "BLESS\t1" and read any payload of up to
+-- 8 bytes as a hello, so they take the new one too; a hello without the
+-- field counts as without the talent. The protocol's SYMCOUNT keeps your
+-- real count of Symbols either way.
 --
 -- Quiet: another blessing addon on this character speaks the protocol
 -- (its prefix was registered before SuuUI looked, a second after the
@@ -48,6 +54,10 @@ import type BlessingsModule from "../Blessings"
 
 -- the verb of SuuUI's hello on its own prefix
 export const HELLO = "BLESS"
+-- its payload's first field (all a hello said before Reagent Economy)
+local HELLO_VERSION = "1"
+-- what older SuuUIs take of a hello's payload, at most (never send more)
+export const HELLO_MAX = 8
 -- answers to REQ at most once per this many seconds
 local REPLY_EVERY = 2
 -- REQ at most once per this many seconds
@@ -89,10 +99,24 @@ export type ChangeNote = {
     beforeAura: number,
 }
 
+-- A hello's payload: the version, then whether your Greaters need no
+-- Symbol (Reagent Economy).
+export function helloPayload(symbolFree: boolean): string
+    return HELLO_VERSION .. "\t" .. (symbolFree and "1" or "0")
+end
+
+-- Whether a hello's payload says the sender's Greaters need no Symbol
+-- (an older SuuUI's "1" says nothing: no).
+export function helloSymbolFree(payload: string): boolean
+    return payload:match("^[^\t]*\t([^\t]*)") == "1"
+end
+
 export class Sync
     m: BlessingsModule
     -- senders who said hello on SuuUI's prefix
     hello: { [string]: boolean } = {}
+    -- whether their hello said their Greaters need no Symbol
+    helloFree: { [string]: boolean } = {}
     -- received in combat, applied after
     incoming: Waiting[] = {}
     -- to send once nothing stops it
@@ -133,15 +157,19 @@ export class Sync
         if not m.quiet then
             registeredHere = true
         end
-        m:OnAddonMessage(HELLO, { channels = { "PARTY", "RAID", "INSTANCE_CHAT", "WHISPER" }, maxLength = 8 }, function(_, sender: string)
+        m:OnAddonMessage(HELLO, { channels = { "PARTY", "RAID", "INSTANCE_CHAT", "WHISPER" }, maxLength = HELLO_MAX }, function(payload: string, sender: string)
             local name = self:NameOf(sender)
-            if not self.hello[name] then
-                self.hello[name] = true
-                local p = m.store:Get(name)
-                if p and not p.you then
-                    p.source = "suuui"
-                    m:Changed("state")
-                end
+            local free = helloSymbolFree(payload)
+            if self.hello[name] and self.helloFree[name] == free then
+                return
+            end
+            self.hello[name] = true
+            self.helloFree[name] = free
+            local p = m.store:Get(name)
+            if p and not p.you then
+                p.source = "suuui"
+                p.symbolFree = free
+                m:Changed("state")
             end
         end)
         -- (your saved assignments put back first: told with the rest)
@@ -220,6 +248,7 @@ export class Sync
         p.heardAt = m:Now()
         if not p.you then
             p.source = self.hello[name] and "suuui" or "other"
+            p.symbolFree = self.hello[name] == true and self.helloFree[name] == true
         end
     end
 
@@ -437,12 +466,13 @@ export class Sync
     end
 
     -- (paladins only: the window tells where a paladin's assignments come
-    -- from)
+    -- from, and whether their Greaters need no Symbol). Not before Start
+    -- (quiet not known yet).
     function SendHello(channel: string?, target: string?)
-        if not self:Speaks() or not self.m.roster.paladin then
+        if not self.started or not self:Speaks() or not self.m.roster.paladin then
             return
         end
-        self.m:SendAddonMessage(HELLO, "1", channel or SuuUI.Comm.GroupChannel(), target)
+        self.m:SendAddonMessage(HELLO, helloPayload(roster.symbolFree()), channel or SuuUI.Comm.GroupChannel(), target)
     end
 
     -- Everyone's state asked for, and yours told (at most every 5 seconds):

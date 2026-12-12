@@ -10,7 +10,7 @@ import * as events from "/Core/Events"
 import * as fault from "/Core/Fault"
 import tokens as T from "/Core/Tokens"
 import internal filterString, loadEngine, newContainer, makeInitializer, setDurationText, durationOptions, expiringColor, durationFormatter, candidates, call, DISPEL_STYLE from "/UI/Auras"
-import errorsSoFar, newParent from "../../helpers"
+import errorsSoFar, expectNoErrors, newParent from "../../helpers"
 
 local parent: Frame
 local made: UnitAuras[] = {}
@@ -603,4 +603,190 @@ local function inCombat()
     c:Refresh()
     mock.player:leaveCombat()
     expect(#errorsSoFar()).toBe(before)
+end
+
+--------------------------------------------------------------------------------
+-- 0.52: engine flags, claims, leads, added and removed groups, the edge's
+-- width and a group's own marks
+--------------------------------------------------------------------------------
+
+-- A harmful group, changed by `change`.
+local function harmful(key: string, change: ((g: AuraGroup) -> ())?): AuraGroup
+    local g: AuraGroup = { key = key, filter = { "HARMFUL" }, max = 2 }
+    if change then
+        change(g)
+    end
+    return g
+end
+
+@test("flags: the engine's own aura flags as candidate filters, with the spells; live")
+local function groupFlags()
+    local c = container("player", {
+        groups = {
+            harmful("boss", function(g: AuraGroup)
+                g.flags = { isBossOrRoleAura = true }
+            end),
+            harmful("listed", function(g: AuraGroup)
+                g.include = { 5 }
+                g.flags = { isBossAura = false }
+            end),
+        },
+    })
+    local push = mock.stub(c.container, "SetAuraGroupCandidateFilters")
+    c:SetGroupFlags("boss", { isBossAura = true })
+    expect(push).toHaveBeenCalledWith(c.container, "boss", { isBossAura = true })
+    c:SetGroupFlags("boss", { isBossAura = true }) -- the same: nothing
+    expect(push).toHaveBeenCalledTimes(1)
+    -- the spells and the flags together; the spells changed keep the flags
+    c:SetGroupSpells("listed", { 6 })
+    expect(push).toHaveBeenCalledWith(c.container, "listed", {
+        includeSpellIDs = { [6] = true },
+        isBossAura = false,
+    })
+    c:SetGroupFlags("listed", nil)
+    expect(push).toHaveBeenCalledWith(c.container, "listed", { includeSpellIDs = { [6] = true } })
+    c:SetGroupFlags("nope", { isRoleAura = true })
+    expectNoErrors()
+end
+
+@test("claim: what a claiming group's flags let through is left out of the other harmful groups")
+local function claims()
+    local c = container("player", {
+        groups = {
+            harmful("debuffs"),
+            harmful("boss", function(g: AuraGroup)
+                g.flags = { isBossOrRoleAura = true }
+                g.claim = true
+            end),
+            buffs(),
+        },
+    })
+    expect(assert(c.groups.debuffs).except).toEqual({ isBossOrRoleAura = false })
+    expect(assert(c.groups.boss).except).toBeNil()
+    expect(assert(c.groups.buffs).except).toBeNil()
+    -- the claim gone with its count, back with it
+    local push = mock.stub(c.container, "SetAuraGroupCandidateFilters")
+    c:SetGroupMax("boss", 0)
+    expect(assert(c.groups.debuffs).except).toBeNil()
+    expect(push).toHaveBeenCalledWith(c.container, "debuffs", {})
+    c:SetGroupMax("boss", 1)
+    expect(push).toHaveBeenCalledWith(c.container, "debuffs", { isBossOrRoleAura = false })
+    -- a group that turns helpful leaves the claim; harmful again, it's back
+    c:SetGroupFilter("debuffs", { "HELPFUL" })
+    expect(assert(c.groups.debuffs).except).toBeNil()
+    c:SetGroupFilter("debuffs", { "HARMFUL", "DISPELLABLE" })
+    expect(assert(c.groups.debuffs).except).toEqual({ isBossOrRoleAura = false })
+    -- the claim's flags changed: the others follow
+    c:SetGroupFlags("boss", { isBossAura = true })
+    expect(assert(c.groups.debuffs).except).toEqual({ isBossAura = false })
+    expectNoErrors()
+end
+
+@test("AddGroup: a group after creation; a lead goes right before its group, at its size, live")
+local function addLead()
+    local c = container("player", {
+        size = 14,
+        groups = {
+            { key = "defensives", filter = { "HELPFUL" }, max = 1 },
+            harmful("dispel", function(g: AuraGroup)
+                g.gap = 6
+                g.digits = false
+            end),
+        },
+    })
+    c:SetGroupPlace("dispel", 2, 6)
+    c:AddGroup(harmful("boss", function(g: AuraGroup)
+        g.lead = "dispel"
+        g.flags = { isBossOrRoleAura = true }
+        g.claim = true
+    end))
+    local g = assert(c.groups.boss)
+    expect(g.added).toBe(true)
+    expect(c.places.boss).toEqual({ index = 1.5, gap = 6 })
+    expect(c.sizes.boss).toBe(14)
+    -- the led group's look where the lead sets none
+    expect(g.group.digits).toBe(false)
+    expect(assert(c.groups.dispel).except).toEqual({ isBossOrRoleAura = false })
+    -- the led group moved and resized: the lead follows
+    c:SetGroupPlace("dispel", 1, nil)
+    expect(c.places.boss).toEqual({ index = 0.5 })
+    c:SetGroupSize("dispel", 20)
+    expect(c.sizes.boss).toBe(20)
+    -- a group without a lead goes last
+    c:AddGroup(harmful("extra"))
+    expect(c.places.extra).toEqual({ index = 4 })
+    expectNoErrors()
+end
+
+@test("RemoveGroup: its count 0 and its claim lifted; AddGroup brings it back")
+local function removeAndBack()
+    local c = container("player", { groups = { harmful("debuffs") } })
+    local lead = function(g: AuraGroup)
+        g.lead = "debuffs"
+        g.flags = { isBossOrRoleAura = true }
+        g.claim = true
+    end
+    c:AddGroup(harmful("boss", lead))
+    local count = mock.stub(c.container, "SetAuraGroupMaxFrameCount")
+    local add = mock.spy()
+    hooksecurefunc(c.container, "AddAuraGroup", add)
+    c:RemoveGroup("boss")
+    expect(count).toHaveBeenCalledWith(c.container, "boss", 0)
+    expect(assert(c.groups.boss).max).toBe(0)
+    expect(assert(c.groups.debuffs).except).toBeNil()
+    c:RemoveGroup("boss") -- once
+    expect(count).toHaveBeenCalledTimes(1)
+    c:RemoveGroup("nope")
+    -- back: the engine's group again (never a second one), its count and claim
+    c:AddGroup(harmful("boss", lead))
+    expect(add).never.toHaveBeenCalled()
+    expect(count).toHaveBeenCalledWith(c.container, "boss", 2)
+    expect(assert(c.groups.debuffs).except).toEqual({ isBossOrRoleAura = false })
+    expectNoErrors()
+end
+
+@test("AddGroup on a lazy container: a group with no count waits")
+local function addLazy()
+    local c = container("player", { lazy = true, groups = { harmful("debuffs") } })
+    c:AddGroup(harmful("later", function(g: AuraGroup)
+        g.max = 0
+    end))
+    expect(assert(c.groups.later).added).toBeFalsy()
+    c:SetGroupMax("later", 1)
+    expect(assert(c.groups.later).added).toBe(true)
+    expectNoErrors()
+end
+
+@test("the initializer: the edge's width, the dispel border's too, and the group's own marks")
+local function edgeAndMarks()
+    local buttons: StyledButton[] = {}
+    local b = fakeButton()
+    local seen: number[] = {}
+    makeInitializer(
+        harmful("boss", function(g: AuraGroup)
+            g.edge = 2
+            g.dispel = true
+            g.decorate = function(button: AuraButton, size: number)
+                expect(button).toBe(b)
+                seen[#seen + 1] = size
+            end
+        end),
+        18,
+        {},
+        buttons
+    )(b)
+    expect(seen).toEqual({ 18 })
+    for _, border in ipairs(buttons[1].edges) do
+        expect(border.width).toBe(2)
+    end
+    -- a decoration that fails is reported; the button is still made
+    local report = mock.stub(fault, "report")
+    local other = fakeButton()
+    makeInitializer(harmful("bad", function(g: AuraGroup)
+        g.decorate = function()
+            error("broken")
+        end
+    end), 18, {}, {})(other)
+    expect(report).toHaveBeenCalled()
+    expect(other.SetIcon).toHaveBeenCalled()
 end

@@ -3,7 +3,8 @@
 -- each player you give something, whether your blessing of that kind is on
 -- them and how long it has left, and whether they are within your casting
 -- range; per class, how many have it of how many, the shortest time left,
--- and whom the class button casts on; and what Auto buff casts next.
+-- and whom the class button casts on; and what Auto buff casts next (its
+-- left click and key) and on whom its right click casts.
 --
 -- Out of combat only: in combat the game hides auras from addons ("Auras
 -- cannot be accessed when secret while tainted", IMPLEMENTATION_PLAN), so
@@ -14,8 +15,22 @@
 -- minutes. A player's exception is a normal blessing on them alone; the
 -- rest of a class gets the class's Greater, cast on one of them (it
 -- reaches everyone of the class within about 80 yards of that player).
--- Without a Symbol of Kings, or the Greater not learnt, the class button
--- and Auto buff cast normal blessings one player at a time.
+-- The class button's left click casts the Greater on the first of the
+-- class (not an exception) who needs it within range; its right click the
+-- normal blessing on whoever of them within range needs it most: without
+-- it first, then the least time left (a known time before an unknown one,
+-- a tie in the group's order), so it refreshes the shortest even while
+-- everyone still has it. A class with only exceptions: both clicks on the
+-- neediest of them, each their own blessing. Nobody within range: the
+-- first of the class.
+-- Auto buff's right click: the normal blessing on whoever in the whole
+-- group needs one of yours most, by the same ranking (ties in the group's
+-- order: the classes in the protocol's order, then their players), an
+-- exception their own blessing; nobody within range: nothing.
+-- The Greater needs a Symbol of Kings, or the Legacy talent Reagent
+-- Economy (it makes Symbols unneeded); without both, or the Greater not
+-- learnt, the class button and Auto buff cast normal blessings one player
+-- at a time.
 
 import * as secret from "wowlua:secret"
 import * as data from "./Data"
@@ -70,10 +85,16 @@ export type Next = { target: Target, greater: boolean, spell: string }
 
 export type NeedState = {
     classes: ClassNeed[],
+    -- Auto buff's left click (and key): the next blessing someone lacks
     next: Next?,
+    -- Auto buff's right click: the normal blessing on whoever of the whole
+    -- group within range needs one of yours most (nil: nobody within range)
+    single: Next?,
     -- how many count as missing, within your range (or not known)
     toBless: number,
     symbols: number,
+    -- your Greaters need no Symbol (the talent Reagent Economy)
+    symbolFree: boolean,
 }
 
 -- One of your auras as the reader gives it: spell ID, expiration and
@@ -81,16 +102,18 @@ export type NeedState = {
 export type ReadAura = { spellId: unknown, expirationTime: unknown, duration?: unknown }
 
 -- What reaches the game, for tests: a unit's helpful auras of yours, its
--- range for a spell, now, whether you know a spell.
+-- range for a spell, now, whether you know a spell, whether your Greaters
+-- need no Symbol.
 export type Reader = {
     auras: (unit: string) -> ReadAura[]?,
     inRange: (spell: string, unit: string) -> unknown,
     now: () -> number,
     knows: (key: BlessingKey, greater: boolean) -> boolean,
+    symbolFree: () -> boolean,
 }
 
 -- The game's own.
-export function gameReader(knows: (key: BlessingKey, greater: boolean) -> boolean): Reader
+export function gameReader(knows: (key: BlessingKey, greater: boolean) -> boolean, symbolFree: () -> boolean): Reader
     return {
         auras = function(unit: string): ReadAura[]?
             local out: ReadAura[] = {}
@@ -116,6 +139,7 @@ export function gameReader(knows: (key: BlessingKey, greater: boolean) -> boolea
         end,
         now = GetTime,
         knows = knows,
+        symbolFree = symbolFree,
     }
 end
 
@@ -155,10 +179,52 @@ local function near(reader: Reader, spell: string, unit: string): boolean?
     return nil
 end
 
+-- How much a target needs your blessing, for the right clicks (lower:
+-- more): 0 without it, 1 with a known time left, 2 not known.
+local function urgency(t: Target): number
+    if t.has == false then
+        return 0
+    end
+    if t.has == true and t.left ~= nil then
+        return 1
+    end
+    return 2
+end
+
+-- Whether `a` needs your blessing more than `b` (a tie: not, so the
+-- group's order decides).
+local function needier(a: Target, b: Target): boolean
+    local ua, ub = urgency(a), urgency(b)
+    if ua ~= ub then
+        return ua < ub
+    end
+    return ua == 1 and (a.left :: number) < (b.left :: number)
+end
+
+-- The right click's player of a class's targets that are (or aren't, by
+-- `exceptions`) exceptions: whoever within range (or not known) needs it
+-- most; nobody within range: the first.
+export function neediest(targets: Target[], exceptions: boolean): Target?
+    local best: Target? = nil
+    local first: Target? = nil
+    for _, t in ipairs(targets) do
+        if t.exception == exceptions then
+            first = first or t
+            if t.near ~= false and (not best or needier(t, best :: Target)) then
+                best = t
+            end
+        end
+    end
+    return best or first
+end
+
 -- Everything above, now. `me`: your name; `players`: the group;
 -- `missingUnder`: minutes; `symbols`: your Symbols of Kings.
 export function compute(store: Store, me: string, players: Player[], missingUnder: number, symbols: number, reader: Reader): NeedState
-    local state: NeedState = { classes = {}, next = nil, toBless = 0, symbols = symbols }
+    local free = reader.symbolFree()
+    local state: NeedState = { classes = {}, next = nil, single = nil, toBless = 0, symbols = symbols, symbolFree = free }
+    -- a Greater can be cast: a Symbol in the bags, or none needed
+    local paid = symbols > 0 or free
     local mine = store:Get(me)
     if not mine then
         return state
@@ -249,20 +315,16 @@ export function compute(store: Store, me: string, players: Player[], missingUnde
             local chosen = pick or pickNear or first
             if key and chosen then
                 local b = data.BLESSINGS[key]
-                c.greater = symbols > 0 and reader.knows(key, true)
+                c.greater = paid and reader.knows(key, true)
                 c.leftSpell = c.greater and b.greater or b.spell
                 c.leftUnit = chosen.player.unit
+                -- the normal blessing on whoever needs it most
                 c.rightSpell = b.spell
-                c.rightUnit = chosen.player.unit
+                c.rightUnit = (neediest(c.targets, false) or chosen).player.unit
             elseif c.targets[1] then
-                -- only exceptions: their blessing on the first who needs it
-                local t = c.targets[1]
-                for _, x in ipairs(c.targets) do
-                    if x.needs and x.near ~= false then
-                        t = x
-                        break
-                    end
-                end
+                -- only exceptions: their own blessing on whoever needs it
+                -- most, both clicks
+                local t = neediest(c.targets, true) or c.targets[1]
                 c.leftSpell = data.BLESSINGS[t.key].spell
                 c.leftUnit = t.player.unit
                 c.rightSpell = c.leftSpell
@@ -270,7 +332,8 @@ export function compute(store: Store, me: string, players: Player[], missingUnde
             end
             state.classes[#state.classes + 1] = c
             -- Auto buff: an exception as a normal blessing on that player,
-            -- else the class's Greater (normal without a Symbol)
+            -- else the class's Greater (normal without a Symbol, unless
+            -- none is needed)
             if not state.next then
                 for _, t in ipairs(c.targets) do
                     if t.needs and t.near ~= false then
@@ -278,7 +341,7 @@ export function compute(store: Store, me: string, players: Player[], missingUnde
                         if t.exception then
                             state.next = { target = t, greater = false, spell = b.spell }
                         else
-                            local greater = symbols > 0 and reader.knows(t.key, true)
+                            local greater = paid and reader.knows(t.key, true)
                             state.next = { target = t, greater = greater, spell = greater and b.greater or b.spell }
                         end
                         break
@@ -286,6 +349,20 @@ export function compute(store: Store, me: string, players: Player[], missingUnde
                 end
             end
         end
+    end
+    -- Auto buff's right click: the neediest of everyone you give something,
+    -- each their own blessing's normal spell (a class's Greater for one,
+    -- an exception's for the other)
+    local best: Target? = nil
+    for _, c in ipairs(state.classes) do
+        for _, t in ipairs(c.targets) do
+            if t.near ~= false and (not best or needier(t, best :: Target)) then
+                best = t
+            end
+        end
+    end
+    if best then
+        state.single = { target = best, greater = false, spell = data.BLESSINGS[best.key].spell }
     end
     return state
 end
