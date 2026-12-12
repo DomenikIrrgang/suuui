@@ -1,0 +1,163 @@
+-- Units/BossDebuffs/Ring: the ring on a frame: the engine flags by "Ring
+-- for"; the look (2px ember ring inside the frame's 1px edge, a dark line
+-- inside it, the corner mark, the arrival, under the frame's text), its
+-- width and motion live; a frame's one-aura container, attached to the frame
+-- so it follows its unit, parked and brought back.
+-- (The emulator's auras carry no boss flag, Docs/wowlua-port-notes.md V12:
+-- that the ring shows for a boss debuff only the game can show.)
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import SuuUI from "/Core/API"
+import type UnitFrame, AuraButton from "/Core/API"
+import * as ring from "/Units/BossDebuffs/Ring"
+import RingLook, FrameRing from "/Units/BossDebuffs/Ring"
+import expectNoErrors, newParent from "../../../helpers"
+
+local UI = SuuUI.UI
+local rings: FrameRing[] = {}
+
+@afterEach
+local function cleanup()
+    for _, r in ipairs(rings) do
+        r:Release()
+    end
+    rings = {}
+    mock.player:target(nil)
+    expectNoErrors()
+end
+
+local function frame(unit: string?): UnitFrame
+    local f = UI.UnitFrame(newParent(200, 60), unit or "player", { size = "sm", width = 108, height = 19, secure = false })
+    f:SetPoint("CENTER")
+    return f
+end
+
+local function frameRing(f: UnitFrame, width: number?, ringFor: string?): FrameRing
+    local r = FrameRing.new(f, { width = width or 2, flags = ring.flagsFor(ringFor or "both"), motion = true })
+    rings[#rings + 1] = r
+    return r
+end
+
+@test("flagsFor: boss and role auras by default, boss auras only with \"boss\"")
+local function flags()
+    expect(ring.flagsFor("both")).toEqual({ isBossOrRoleAura = true })
+    expect(ring.flagsFor("boss")).toEqual({ isBossAura = true })
+    expect(ring.flagsFor("anything")).toEqual({ isBossOrRoleAura = true })
+end
+
+@test("the look: over the frame, inside its 1px edge; the dark line inside; the mark; under the text")
+local function look()
+    local f = frame()
+    local l = RingLook.new(f, f, 2)
+    expect(l.deco).toBeAnchoredTo(f, "TOPLEFT", "TOPLEFT")
+    expect(l.deco:GetFrameLevel()).toBe(f:GetFrameLevel() + ring.LEVEL)
+    expect(l.deco:GetFrameLevel() < f.over:GetFrameLevel()).toBe(true)
+    expect(l.deco:GetFrameLevel() < f.power:GetFrameLevel()).toBe(true)
+    expect(l.deco:GetFrameLevel() > f.health:GetFrameLevel()).toBe(true)
+    expect({ l.ring.width, l.ring.inset }).toEqual({ 2, 1 })
+    expect({ l.line.width, l.line.inset }).toEqual({ 1, 3 })
+    expect({ l.flashRing.width, l.flashLine.inset }).toEqual({ 2 + ring.FLASH_EXTRA, 3 + ring.FLASH_EXTRA })
+    -- the arrival is seen only while it plays
+    expect(l.flash:GetAlpha()).toBe(0)
+    expect(l.mark).toBeAnchoredTo(l.deco, "TOPLEFT", "TOPLEFT")
+    expect(l.mark:GetWidth()).toBe(8)
+    -- 3px, live; the motion off
+    l:SetWidth(3)
+    expect({ l.ring.width, l.line.inset, l.flashRing.width, l.flashLine.inset }).toEqual({ 3, 4, 6, 7 })
+    l:SetWidth(3)
+    l:SetMotion(false)
+    expect(l.flash:IsShown()).toBe(false)
+    l:SetMotion(true)
+    expect(l.flash:IsShown()).toBe(true)
+end
+
+@test("Animate: the arrival on the engine's button, shown first, else assigned; 240 ms, once")
+local function animate()
+    local f = frame()
+    local shown = mock.spy()
+    local b = CreateFrame("Button", nil, f) :: AuraButton
+    rawset(b, "AddAuraShownAnimation", function(_: unknown, ag: AnimationGroup)
+        shown(ag)
+    end)
+    local l = RingLook.new(b, f, 2)
+    expect(l:Animate(b)).toBe(true)
+    local ag = assert(l.animation)
+    expect(shown).toHaveBeenCalledWith(ag)
+    expect(ag:GetLooping()).toBe("NONE")
+    local fade = assert(({ ag:GetAnimations() })[1]) :: Alpha
+    expect(fade:GetDuration()).toBeCloseTo(ring.FLASH_SECONDS, 3)
+    expect(fade:GetToAlpha()).toBe(0)
+    -- a client with only the assigned animation; one with neither
+    local assigned = mock.spy()
+    local b2 = CreateFrame("Button", nil, f) :: AuraButton
+    rawset(b2, "AddAuraAssignedAnimation", function(_: unknown, a: AnimationGroup)
+        assigned(a)
+    end)
+    local l2 = RingLook.new(b2, f, 2)
+    expect(l2:Animate(b2)).toBe(true)
+    expect(assigned).toHaveBeenCalled()
+    local b3 = CreateFrame("Button", nil, f) :: AuraButton
+    rawset(b3, "AddAuraShownAnimation", function()
+        error("refused")
+    end)
+    local l3 = RingLook.new(b3, f, 2)
+    expect(l3:Animate(b3)).toBe(false)
+    expect(l3.animation).toBeNil()
+end
+
+@test("FrameRing: a one-aura container by the flags, on the frame's unit, attached, its buttons wearing the look")
+local function frameRingMade()
+    local f = frame()
+    local r = frameRing(f)
+    local c = assert(r.auras)
+    local g = assert(c.groups[ring.KEY])
+    expect(g.max).toBe(1)
+    expect(g.filter).toBe("HARMFUL")
+    expect(g.flags).toEqual({ isBossOrRoleAura = true })
+    expect(g.group.include).toBeNil()
+    expect(c.unit).toBe("player")
+    expect(f.attachedAuras[1]).toBe(c)
+    expect(c.container:GetFrameLevel()).toBe(f:GetFrameLevel() + ring.LEVEL)
+    -- the engine made its buttons: each wears the look, 1px, mouse off
+    expect(#r.looks > 0).toBe(true)
+    -- an ordinary debuff: no ring
+    mock.player:applyAura({ spellId = 11426, name = "Ordinary", duration = 30, harmful = true })
+    mock.advanceFrames(2)
+    for _, l in ipairs(r.looks) do
+        expect(l.deco:IsVisible()).toBe(false)
+    end
+end
+
+@test("FrameRing follows its frame's unit")
+local function follows()
+    local f = frame()
+    local r = frameRing(f)
+    mock.player:target(mock.player)
+    f:SetUnit("target")
+    expect(assert(r.auras).unit).toBe("target")
+end
+
+@test("FrameRing:Apply: the flags, the width and the motion, live; Release parks it, Apply brings it back")
+local function applyAndRelease()
+    local f = frame()
+    local r = frameRing(f)
+    local c = assert(r.auras)
+    r:Apply({ width = 3, flags = ring.flagsFor("boss"), motion = false })
+    expect(assert(c.groups[ring.KEY]).flags).toEqual({ isBossAura = true })
+    for _, l in ipairs(r.looks) do
+        expect(l.ring.width).toBe(3)
+        expect(l.flash:IsShown()).toBe(false)
+    end
+    r:Release()
+    expect(r.released).toBe(true)
+    expect(#f.attachedAuras).toBe(0)
+    expect(c.released).toBe(true)
+    expect(c.container:IsShown()).toBe(false)
+    r:Release() -- once
+    r:Apply({ width = 2, flags = ring.flagsFor("both"), motion = true })
+    expect(r.released).toBe(false)
+    expect(f.attachedAuras[1]).toBe(c)
+    expect(c.unit).toBe("player")
+    expect(c.container:IsShown()).toBe(true)
+end
