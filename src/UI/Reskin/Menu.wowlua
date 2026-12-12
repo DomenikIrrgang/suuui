@@ -33,6 +33,8 @@ local S = T.space
 type MenuState = {
     undo: (() -> ())[],
     panel: Frame,
+    -- the panel's drop shadow (black at 40%), drawn on the panel itself
+    shadow: Texture[],
     hover: Texture,
     marks: Texture[],
     nMarks: number,
@@ -208,13 +210,19 @@ export function reskinMenu(given: unknown)
     if not st then
         local panel = CreateFrame("Frame", nil, menu)
         panel:SetAllPoints()
-        panel:SetFrameLevel(menu:GetFrameLevel())
         panel:EnableMouse(false)
         local ground = draw.fill(panel, "surface-glass")
         ground:SetAllPoints()
         draw.pattern(ground, "surface-pattern")
         draw.border(panel, "gilt-line", { texture = "border" })
-        draw.shadow(panel, "shadow-panel")
+        -- the shadow's slices on the panel itself, under its ground (both
+        -- BACKGROUND, the slices at -8): a frame of its own a level under the
+        -- panel came out over the rows once the game reused the menu at
+        -- another level, every line grey (found in game 2026-12-12)
+        local shadow = draw.shadow(panel, "shadow-panel").parts
+        for _, t in ipairs(shadow) do
+            t:SetParent(panel)
+        end
         draw.ornament(panel, 7, "corner", "gilt"):SetPoint("CENTER", panel, "TOPLEFT", 0, 0)
         local hover = panel:CreateTexture(nil, "ARTWORK")
         draw.paintFill(hover, "arcane-soft")
@@ -222,6 +230,7 @@ export function reskinMenu(given: unknown)
         local made: MenuState = {
             undo = {},
             panel = panel,
+            shadow = shadow,
             hover = hover,
             marks = {},
             nMarks = 0,
@@ -277,6 +286,9 @@ export function reskinMenu(given: unknown)
     end
     st.active = true
     st.rows, st.ticks = {}, {}
+    -- the panel at the menu's level, under its rows, on every pass: the
+    -- game's menu frames are pooled and open at their owner's level (+500)
+    st.panel:SetFrameLevel(menu:GetFrameLevel())
     st.panel:Show()
     for _, t in ipairs(textures(menu)) do
         hideRegion(st, t)

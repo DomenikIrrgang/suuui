@@ -19,6 +19,7 @@
 
 ### Fixed
 
+- Menus: the right-click menu on players and unit frames no longer turns grey now and then. Its shadow sometimes lay over its lines instead of under the menu.
 - Bags: at the trade window a right click on an item used on another player's item (a shield spike, a sharpening stone, an armor kit) uses it again, to put on their item in the "Will not be traded" slot, instead of adding it to the trade.
 
 ## 0.26.0 (2026-12-10)
