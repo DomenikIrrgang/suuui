@@ -1,0 +1,248 @@
+-- Units/Trade/Offer.wowlua
+-- What a trade's two sides hold (Units/Trade) and the words the trade
+-- window says about it (design "Trade window" A, decided 2026-12-12):
+--   reading   each slot's item (its ID, name, icon, count, quality, whether
+--             you can use it, its enchant) and each side's money, from the
+--             game's trade functions; a value the client keeps secret reads
+--             as not known (no price for it, nothing compared)
+--   prices    a row's second line: the item's usual price from the shared
+--             price store ("~1g 10s each" for a stack, "~14g" for one), or
+--             "No price yet"
+--   worth     a side's head: "Worth about 57g 50s" (each item's usual price
+--             times its count, plus the money; the "Will not be traded" slot
+--             is not counted), "Worth at least …" while an item has no price
+--             or can't be read, nothing for a side with nothing priced
+--   changes   what changed in a slot the other player had filled
+--             ("Changed: 2 → 1", or "Changed" for another item)
+-- Pure but for `GAME`, the reader of the game's trade; the module holds the
+-- reader it uses, so a test can hand it a trade (the emulator's trades are
+-- empty).
+
+import * as secret from "wowlua:secret"
+import * as errors from "wowlua:errors"
+
+local asNumber, asString = secret.asNumber, secret.asString
+local try = errors.try
+
+-- The tradeable slots a side, and the slot that is not traded (an item put
+-- there to be enchanted by the other player).
+export const SLOTS = 6
+export const ENCHANT_SLOT = 7
+
+-- You ("player") or the other player ("target"), as the game's functions
+-- name them.
+export type Side = "player" | "target"
+
+-- One slot's item. `itemID` nil: the client didn't tell it (secret).
+export type TradeItem = {
+    itemID?: number,
+    name?: string,
+    icon?: string | number,
+    count: number,
+    quality?: number,
+    -- false: the other player's item you can't use (Blizzard shades it red)
+    usable: boolean,
+    -- the "Will not be traded" slot's: the enchant on it
+    enchant?: string,
+}
+
+-- Where the window reads the trade from: an item by side and slot (nil:
+-- empty), a side's money in copper (nil: not known).
+export type Reader = {
+    item: (side: Side, slot: number) -> TradeItem?,
+    money: (side: Side) -> number?,
+}
+
+-- An item's ID from its link ("item:12345:…").
+export function idOfLink(link: string?): number?
+    local id = link and link:match("item:(%d+)")
+    return id and tonumber(id) or nil
+end
+
+-- A readable ID, 0 and secrets read as none.
+local function itemIDOf(v: unknown, link: unknown): number?
+    local id = asNumber(v)
+    if id and id > 0 then
+        return id
+    end
+    return idOfLink(asString(link))
+end
+
+-- One slot read: the game's answers in the order of GetTradeTargetItemInfo
+-- (your side's have no "usable"; your enchant slot's enchant comes fifth).
+local function read(side: Side, slot: number): (unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown)
+    if side == "player" then
+        local name, icon, count, quality, enchant, _, _, id = try(GetTradePlayerItemInfo, slot)
+        return name, icon, count, quality, true, enchant, id, try(GetTradePlayerItemLink, slot)
+    end
+    local name, icon, count, quality, usable, enchant, id = try(GetTradeTargetItemInfo, slot)
+    return name, icon, count, quality, usable, enchant, id, try(GetTradeTargetItemLink, slot)
+end
+
+local function gameItem(side: Side, slot: number): TradeItem?
+    local name, icon, count, quality, usable, enchant, id, link = read(side, slot)
+    -- an empty slot: no name and no icon (the game answers nil, nil, 0, …)
+    if name == nil and icon == nil then
+        return nil
+    end
+    local texture: (string | number)? = asString(icon) or asNumber(icon)
+    return {
+        itemID = itemIDOf(id, link),
+        name = asString(name),
+        icon = texture,
+        count = math.max(1, asNumber(count) or 1),
+        quality = asNumber(quality),
+        -- (a secret answer reads as usable: nothing is said against it)
+        usable = secret.isSecret(usable) or (usable ~= false and usable ~= nil),
+        enchant = asString(enchant),
+    }
+end
+
+local function gameMoney(side: Side): number?
+    if side == "player" then
+        return asNumber(try(GetPlayerTradeMoney))
+    end
+    return asNumber(try(GetTargetTradeMoney))
+end
+
+-- The game's trade.
+export const GAME: Reader = { item = gameItem, money = gameMoney }
+
+-- The items a side trades (its six slots, the empty ones left out).
+export function sideItems(reader: Reader, side: Side): TradeItem[]
+    local out: TradeItem[] = {}
+    for slot = 1, SLOTS do
+        local it = reader.item(side, slot)
+        if it then
+            out[#out + 1] = it
+        end
+    end
+    return out
+end
+
+-- An item's quality by the name SuuUI's slots and colours take ("rare").
+local QUALITY: { [number]: string } = {
+    [0] = "poor",
+    "common",
+    "uncommon",
+    "rare",
+    "epic",
+    "legendary",
+    "legendary",
+    "legendary",
+}
+export function qualityName(q: number?): string?
+    return q and QUALITY[q] or nil
+end
+
+--------------------------------------------------------------------------------
+-- Words
+--------------------------------------------------------------------------------
+
+-- An amount as the design writes it: "12g 50s", "1g 10s", "85s", "40c"
+-- (the parts that aren't 0; copper alone for less than a silver).
+export function coins(copper: number): string
+    local c = math.max(0, math.floor(copper + 0.5))
+    local g, s, cp = math.floor(c / 10000), math.floor(c / 100) % 100, c % 100
+    local out: string[] = {}
+    if g > 0 then
+        out[#out + 1] = g .. "g"
+    end
+    if s > 0 then
+        out[#out + 1] = s .. "s"
+    end
+    if cp > 0 or #out == 0 then
+        out[#out + 1] = cp .. "c"
+    end
+    return table.concat(out, " ")
+end
+
+-- A row's price line and its colour token: "~1g 10s each" (a stack: the
+-- price of one), "~14g" (one), "No price yet" (faint) when the store has
+-- none; nil when the item can't be read (no line).
+export function priceLine(item: TradeItem, usual: number?): (string?, string)
+    if not item.itemID then
+        return nil, "ink-muted"
+    end
+    if not usual then
+        return "No price yet", "ink-faint"
+    end
+    return "~" .. coins(usual) .. (item.count > 1 and " each" or ""), "ink-muted"
+end
+
+-- What a side is worth: `copper` (each priced item times its count, plus
+-- the money), `atLeast` (an item without a price, or money not known),
+-- `none` (nothing priced and no money: the head shows no total).
+export type Worth = { copper: number, atLeast: boolean, none: boolean }
+
+export function worth(items: TradeItem[], usualOf: (itemID: number) -> number?, money: number?): Worth
+    local sum, missing = money or 0, money == nil
+    for _, it in ipairs(items) do
+        local id = it.itemID
+        local usual = id and usualOf(id)
+        if usual then
+            sum += usual * it.count
+        else
+            missing = true
+        end
+    end
+    return { copper = sum, atLeast = missing, none = sum <= 0 }
+end
+
+-- The head's words for a worth: ("Worth about", "57g 50s"), ("Worth at
+-- least", …); nil for none.
+export function worthWords(w: Worth): (string?, string?)
+    if w.none then
+        return nil, nil
+    end
+    return w.atLeast and "Worth at least" or "Worth about", coins(w.copper)
+end
+
+-- What changed in a slot the other player had filled before: "Changed: 2 →
+-- 1" (the same item, another count), "Changed" (another item, or one put
+-- into a slot they had emptied); nil when nothing changed, the slot is
+-- empty now, or the client told too little to say. `before` nil: the first
+-- item in the slot (no change: Blizzard alerts only from the second);
+-- `before.count` 0: the slot was emptied.
+export type SlotKey = { itemID?: number, name?: string, count: number }
+
+-- Whether two keys are the same item: by ID, else by name (both read);
+-- nil when neither can tell.
+local function sameItem(a: SlotKey, b: SlotKey): boolean?
+    if a.itemID ~= nil and b.itemID ~= nil then
+        return a.itemID == b.itemID
+    end
+    if a.name ~= nil and b.name ~= nil then
+        return a.name == b.name
+    end
+    return nil
+end
+
+export function changeWords(before: SlotKey?, now: TradeItem?): string?
+    if not before or not now then
+        return nil
+    end
+    if before.count == 0 then
+        return "Changed"
+    end
+    local same = sameItem(before, keyOf(now))
+    if same == nil then
+        return nil
+    end
+    if not same then
+        return "Changed"
+    end
+    if before.count ~= now.count then
+        return ("Changed: %d → %d"):format(before.count, now.count)
+    end
+    return nil
+end
+
+-- What a slot holds, for changeWords next time (an emptied slot keeps a key
+-- with a count of 0).
+export function keyOf(item: TradeItem?): SlotKey
+    if not item then
+        return { count = 0 }
+    end
+    return { itemID = item.itemID, name = item.name, count = item.count }
+end

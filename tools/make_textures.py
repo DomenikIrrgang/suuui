@@ -410,6 +410,10 @@ GLYPHS = {
     "blessing": "M7 15V10M10.33 13.5V7.5M13.67 13.5V7.5M17 15V10.5M7 15v1.5a5 5 0 0 0 10 0V15M7 17L4 14M12 1.5v3M6 3.5l1.5 2M18 3.5l-1.5 2",
     # Addon buttons (design "Minimap addon buttons"): four small round buttons, the ring button gathering them
     "addons": "M7.5 4.1a3.4 3.4 0 1 0 0 6.8 3.4 3.4 0 0 0 0-6.8zM16.5 4.1a3.4 3.4 0 1 0 0 6.8 3.4 3.4 0 0 0 0-6.8zM7.5 13.1a3.4 3.4 0 1 0 0 6.8 3.4 3.4 0 0 0 0-6.8zM16.5 13.1a3.4 3.4 0 1 0 0 6.8 3.4 3.4 0 0 0 0-6.8z",
+    # the trade window (design "Trade window" A): two arrows passing, and the
+    # offer-changed warning on Trade (a triangle with its mark)
+    "trade": "M4 8h13l-3-3M20 16H7l3 3",
+    "alert": "M12 4l9 16H3l9-16zM12 10v4M12 17h.01",
     "markSkull": "M12 3a6.5 6.5 0 0 0-6.5 6.5c0 2.3 1.1 3.7 2.5 4.6V16.5h8v-2.4c1.4-.9 2.5-2.3 2.5-4.6A6.5 6.5 0 0 0 12 3zM9.5 10h.01M14.5 10h.01M11 13.5h2M4 18l16 3.5M20 18L4 21.5",
 }
 

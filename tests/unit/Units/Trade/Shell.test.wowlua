@@ -1,0 +1,101 @@
+-- Units/Trade/Shell: the trade window's frame: Blizzard's art away (only
+-- what the game doesn't forbid), the wells at Blizzard's insets' places,
+-- each side's head (its name in the room "Accepted" leaves, its worth),
+-- the other player's money ("No money", nothing when not known).
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import internal M from "/Units/Trade"
+import allowed, WELLS, HEAD_W, ENCHANT_LABEL from "/Units/Trade/Shell"
+import type Well from "/Units/Trade/Shell"
+import trade, useFakeTrade, openTrade, closeTrade, item, head from "./TradeHelpers"
+
+@afterEach
+local function cleanup()
+    closeTrade()
+end
+
+@test("one of the game's globals only when it is there and not forbidden")
+local function allowedGlobals()
+    expect(allowed("TradePlayerItemsInset") ~= nil).toBe(true)
+    expect(allowed("NoSuchFrameAnywhere")).toBe(nil)
+    -- a forbidden frame is never touched
+    local f = CreateFrame("Frame", "SuuUITestForbiddenTradePart", UIParent)
+    mock.stub(f, "IsForbidden", function(): boolean
+        return true
+    end)
+    expect(allowed("SuuUITestForbiddenTradePart")).toBe(nil)
+end
+
+@test("the wells sit at Blizzard's insets' places, \"Will not be traded\" at the top of the seventh rows' wells")
+local function wells()
+    openTrade()
+    local shell = assert(M.shell)
+    local top, left = assert(TradeFrame:GetTop()), assert(TradeFrame:GetLeft())
+    local function at(well: Well, box: { x: number, y: number, w: number, h: number })
+        expect(assert(well.frame:GetLeft()) - left).toBeCloseTo(box.x)
+        expect(top - assert(well.frame:GetTop())).toBeCloseTo(box.y)
+        expect(well.frame:GetWidth()).toBeCloseTo(box.w)
+        expect(well.frame:GetHeight()).toBeCloseTo(box.h)
+        -- (under Blizzard's rows: never in the mouse's way)
+        expect(well.frame:IsMouseEnabled()).toBe(false)
+    end
+    for _, side in ipairs({ shell.sides.player, shell.sides.target }) do
+        local boxes = side == shell.sides.player and WELLS.player or WELLS.target
+        at(side.money, boxes.money)
+        at(side.items, boxes.items)
+        at(side.enchant, boxes.enchant)
+    end
+    -- Blizzard's own label out of sight
+    expect((assert(_G["TradeFramePlayerEnchantText"] :: Region?)):GetAlpha()).toBe(0)
+    expect(ENCHANT_LABEL).toBe("Will not be traded")
+end
+
+@test("a head: the name in the room \"Accepted\" leaves; the worth hidden for a side with nothing priced")
+local function heads()
+    openTrade()
+    local name = assert(head("player").name)
+    expect(name:GetWidth()).toBeCloseTo(HEAD_W)
+    M:SetAccepted(true, false)
+    expect(name:GetWidth()).toBeLessThan(HEAD_W)
+    expect(head("player").accepted:IsShown()).toBe(true)
+    expect(head("player").check:IsShown()).toBe(true)
+    M:SetAccepted(false, false)
+    expect(name:GetWidth()).toBeCloseTo(HEAD_W)
+    expect(head("player").worthLabel:IsShown()).toBe(false)
+    expect(head("player").worthValue:IsShown()).toBe(false)
+end
+
+@test("their money in their well: the amount, \"No money\", nothing when the client keeps it secret")
+local function money()
+    trade.money = { player = 0, target = 125000 }
+    useFakeTrade()
+    openTrade()
+    local shell = assert(M.shell)
+    expect(shell.theirMoney:IsShown()).toBe(true)
+    expect(shell.theirMoney.copper).toBe(125000)
+    expect(shell.noMoney:IsShown()).toBe(false)
+    -- worth: money alone
+    expect(head("target").worthValue:GetText()).toBe("12g 50s")
+    trade.money = { player = 0, target = 0 }
+    shell:DrawHeads()
+    expect(shell.theirMoney:IsShown()).toBe(false)
+    expect(shell.noMoney:IsShown()).toBe(true)
+    -- not known (secret): neither, and the worth says "at least"
+    trade.money = { player = 0 }
+    trade.target[1] = item(90711, "Metal Bar", 1)
+    shell:DrawHeads()
+    expect(shell.theirMoney:IsShown()).toBe(false)
+    expect(shell.noMoney:IsShown()).toBe(false)
+end
+
+@test("the money each side gives drawn again when the game says it changed")
+local function moneyEvents()
+    useFakeTrade()
+    openTrade()
+    local shell = assert(M.shell)
+    trade.money = { player = 0, target = 30000 }
+    mock.fireEvent("TRADE_MONEY_CHANGED")
+    expect(shell.theirMoney.copper).toBe(30000)
+    expect(head("target").worthValue:GetText()).toBe("3g")
+end

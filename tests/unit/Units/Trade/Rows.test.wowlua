@@ -1,0 +1,129 @@
+-- Units/Trade/Rows: the rows restyled where Blizzard puts them: the slot
+-- in SuuUI's look, the name on one line in its quality's colour, the second
+-- line (price, "You can't use this", what changed), the hint on your first
+-- row, the "Will not be traded" row's words, what changed kept until you
+-- accept or the trade ends.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import SuuUI from "/Core/API"
+import internal M from "/Units/Trade"
+import NAME_W, WORDS from "/Units/Trade/Rows"
+import trade, useFakeTrade, openTrade, closeTrade, item, row from "./TradeHelpers"
+
+-- One of the game's regions by its global name.
+local function region(name: string): Region
+    return assert(_G[name] :: Region?)
+end
+
+-- A colour read back is the token's (to the colour's precision).
+local function expectColor(got: number[], token: string)
+    local want = { SuuUI.UI.RGBA(token) }
+    for i = 1, 4 do
+        expect(got[i]).toBeCloseTo(want[i], 3)
+    end
+end
+
+@afterEach
+local function cleanup()
+    closeTrade()
+end
+
+@test("Blizzard's slot and name art away, SuuUI's slot, the name one line wide as the row's room")
+local function restyled()
+    openTrade()
+    local r = row("player", 1)
+    expect(region("TradePlayerItem1SlotTexture"):GetAlpha()).toBe(0)
+    expect(region("TradePlayerItem1NameFrame"):GetAlpha()).toBe(0)
+    local name = assert(r.name)
+    expect(name:GetWidth()).toBeCloseTo(NAME_W)
+    expect(name:CanWordWrap()).toBe(false)
+    -- the rows stay where Blizzard puts them
+    expect(assert(region("TradePlayerItem1"):GetLeft()) - assert(TradeFrame:GetLeft())).toBeCloseTo(14)
+    expect(assert(TradeFrame:GetTop()) - assert(region("TradePlayerItem1"):GetTop())).toBeCloseTo(89)
+    -- the seventh row: Blizzard's colour-coded line out of sight
+    expect(region("TradePlayerItem7Name"):GetAlpha()).toBe(0)
+end
+
+@test("an item's name in its quality's colour and read from the trade, ember when you can't use it")
+local function names()
+    trade.target[1] = item(90721, "Arcanite Bar", 2, { quality = 2 })
+    trade.target[2] = item(90722, "Pattern: Winter Robe", 1, { quality = 3, usable = false })
+    useFakeTrade()
+    openTrade()
+    local bar, pattern = assert(row("target", 1).name), assert(row("target", 2).name)
+    expect(bar:GetText()).toBe("Arcanite Bar")
+    expectColor({ bar:GetTextColor() }, "quality-uncommon")
+    expectColor({ pattern:GetTextColor() }, "ember-text")
+    expect(row("target", 2).shade:IsShown()).toBe(true)
+    -- the slot in SuuUI's look with the item's icon and count
+    expect(row("target", 1).skin.count:GetText()).toBe("2")
+end
+
+@test("an item the client keeps secret: no second line, the name centred on the slot")
+local function unread()
+    trade.target[1] = { count = 1, usable = true }
+    useFakeTrade()
+    openTrade()
+    expect(row("target", 1).sub:IsShown()).toBe(false)
+end
+
+@test("the hint on your first row while your side is empty and you haven't accepted")
+local function hint()
+    openTrade()
+    expect(row("player", 1).sub:GetText()).toBe(WORDS.hint)
+    expect(row("player", 1).sub:IsShown()).toBe(true)
+    expect(row("player", 2).sub:IsShown()).toBe(false)
+    mock.fireEvent("TRADE_ACCEPT_UPDATE", 1, 0)
+    expect(row("player", 1).sub:IsShown()).toBe(false)
+end
+
+@test("the \"Will not be traded\" row: the enchant on the item, Item not yet modified, the empty words")
+local function enchant()
+    trade.player[7] = item(90723, "Wardplate", 1, { quality = 4 })
+    trade.target[7] = item(90724, "Ashen Blade", 1, { quality = 3, enchant = "Enchant Weapon - Crusader" })
+    useFakeTrade()
+    openTrade()
+    expect(row("player", 7).sub:GetText()).toBe(WORDS.notModified)
+    expect(row("target", 7).sub:GetText()).toBe("Enchant Weapon - Crusader")
+    expect(row("target", 7).sub.style).toBe("label")
+    trade.player[7] = nil
+    trade.target[7] = nil
+    M:DrawAll()
+    expect(row("player", 7).sub:GetText()).toBe(WORDS.emptyYours)
+    expect(row("target", 7).sub:GetText()).toBe(WORDS.emptyTheirs)
+    expect(row("target", 7).sub.style).toBe("caption")
+end
+
+@test("what changed: not the first item, a slot emptied and filled again, kept through Blizzard's updates, gone when the trade ends")
+local function tracked()
+    useFakeTrade()
+    openTrade()
+    local rows = assert(M.rows)
+    -- the first item into a slot: no change
+    trade.target[3] = item(90725, "Metal Bar", 2)
+    mock.fireEvent("TRADE_TARGET_ITEM_CHANGED", 3)
+    expect(rows.changes[3]).toBe(nil)
+    -- emptied: nothing on an empty slot
+    trade.target[3] = nil
+    mock.fireEvent("TRADE_TARGET_ITEM_CHANGED", 3)
+    expect(rows.changes[3]).toBe(nil)
+    expect(row("target", 3).mark:IsShown()).toBe(false)
+    -- filled again: changed
+    trade.target[3] = item(90726, "Other Bar", 1)
+    mock.fireEvent("TRADE_TARGET_ITEM_CHANGED", 3)
+    expect(rows.changes[3]).toBe("Changed")
+    expect(row("target", 3).sub:GetText()).toBe("Changed")
+    expect(row("target", 3).glow.holder:IsShown()).toBe(true)
+    -- your own slots aren't tracked
+    trade.player[1] = item(90727, "Bolt of Cloth", 5)
+    mock.fireEvent("TRADE_PLAYER_ITEM_CHANGED", 1)
+    trade.player[1] = item(90727, "Bolt of Cloth", 4)
+    mock.fireEvent("TRADE_PLAYER_ITEM_CHANGED", 1)
+    expect(row("player", 1).mark:IsShown()).toBe(false)
+    -- the trade ends: forgotten
+    CloseTrade()
+    mock.advanceTime(0.5)
+    expect(next(rows.changes)).toBe(nil)
+    expect(next(rows.seen)).toBe(nil)
+end

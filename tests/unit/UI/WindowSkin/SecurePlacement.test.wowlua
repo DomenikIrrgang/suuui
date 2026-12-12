@@ -1,7 +1,8 @@
 -- UI/WindowSkin/SecurePlacement: a skinned window's secure placer (one per
 -- window, made out of combat), what it hands its secure handler (the row's
 -- place under the anchor, the middle, each tab's size and whether it
--- centres) and updatePlacers.
+-- centres) and updatePlacers; the row's place after the leading windows
+-- open (0.52).
 
 import test, expect, afterEach from "wowlua:test"
 import * as mock from "wowlua:mock"
@@ -9,6 +10,7 @@ import tokens as T from "/Core/Tokens"
 import * as anchors from "/Core/Anchors"
 import skinWindow from "/UI/WindowSkin/Chrome"
 import securePlacement, updatePlacers from "/UI/WindowSkin/SecurePlacement"
+import layout from "/UI/WindowSkin/Row"
 import expectNoErrors from "../../../helpers"
 import window, tab, closeWindows from "./WindowSkinHelpers"
 
@@ -75,6 +77,37 @@ local function places()
     p:Place()
     expect(p:GetAttribute("rowX")).never.toBeCloseTo(assert(a:GetLeft()) * as / es)
     mock.player:leaveCombat()
+    a:Hide()
+end
+
+@test("Place: after the leading windows open now (0.52), as the row hands it on; a leading window's own: the first place")
+local function afterLeaders()
+    local a = placerAnchor()
+    local f = window()
+    f:Hide()
+    skinWindow(f, { under = "testPlacer" })
+    local p = assert(securePlacement(f))
+    local es, as = f:GetEffectiveScale(), a:GetEffectiveScale()
+    local left = assert(a:GetLeft()) * as
+    expect(p:GetAttribute("rowX")).toBeCloseTo(left / es)
+    -- a leading window opens: the row hands its width on
+    local l = window(250)
+    l:Hide()
+    local lc = skinWindow(l, { under = "testPlacer", lead = true })
+    local lp = assert(securePlacement(l))
+    l:Show()
+    local after = 250 * l:GetEffectiveScale() + S["space-5"] * as
+    expect(p:GetAttribute("rowX")).toBeCloseTo((left + after) / es)
+    expect(lc.lead).toBe(true)
+    expect(lp:GetAttribute("rowX")).toBeCloseTo(left / l:GetEffectiveScale())
+    -- kept as a fight starts (placed again with the same width)
+    mock.player:enterCombat()
+    expect(p:GetAttribute("rowX")).toBeCloseTo((left + after) / es)
+    mock.player:leaveCombat()
+    -- it closes: the first place again
+    l:Hide()
+    layout()
+    expect(p:GetAttribute("rowX")).toBeCloseTo(left / es)
     a:Hide()
 end
 

@@ -133,6 +133,64 @@ local function opening()
     expect(close).toHaveBeenCalledTimes(1)
 end
 
+-- The Character window, opened with its key (the player's way).
+local function toggleCharacter()
+    mock.pressBinding("TOGGLECHARACTER0")
+    mock.advanceFrames(2)
+end
+
+-- A frame's left and right edges in screen units.
+local function edges(f: Frame): (number, number)
+    local es = f:GetEffectiveScale()
+    return assert(f:GetLeft()) * es, assert(f:GetRight()) * es
+end
+
+@test("in the window row under the micro menu, leading it (0.52): the Character window moves one place right while it's open, and back")
+local function leadsTheRow()
+    local cf = assert(frames.find("CharacterFrame"))
+    toggleCharacter()
+    expect(cf).toBeShown()
+    local alone = edges(cf)
+    open()
+    mock.advanceFrames(2)
+    local wl, wr = edges(win())
+    -- (the Character window's header rises above it; the merchant's is inside)
+    expect(wl).toBeCloseTo(alone)
+    local menu = assert(SuuUI.GetAnchor("microMenu"))
+    local gap = SuuUI.Tokens.space["space-5"] * menu:GetEffectiveScale()
+    expect((edges(cf))).toBeCloseTo(wr + gap)
+    local _, _, _, _, y = win():GetPoint(1)
+    expect(y * win():GetEffectiveScale()).toBeCloseTo((assert(menu:GetBottom()) * menu:GetEffectiveScale()) - gap)
+    -- the vendor closes: the Character window slides back
+    mock.closeMerchant()
+    mock.advanceFrames(2)
+    expect((edges(cf))).toBeCloseTo(alone)
+    -- the vendor first, then the Character window: the second place
+    toggleCharacter()
+    expect(cf).never.toBeShown()
+    open()
+    toggleCharacter()
+    expect(cf).toBeShown()
+    expect((edges(win()))).toBeCloseTo(alone)
+    expect((edges(cf))).toBeCloseTo(select(2, edges(win())) + gap)
+    toggleCharacter()
+end
+
+@test("a trade opening at a vendor closes the vendor: the game replaces one left window with the other (0.52's two leaders)")
+local function tradeReplaces()
+    open()
+    expect(win()).toBeShown()
+    local other = mock.spawnUnit({ name = "Brannoc", reaction = "friendly", class = "WARRIOR" })
+    other:setDistance(3)
+    other:openTrade()
+    mock.advanceTime(0.5)
+    expect(TradeFrame).toBeShown()
+    expect(M.open).toBe(false)
+    expect(win()).never.toBeShown()
+    CloseTrade()
+    mock.advanceTime(0.5)
+end
+
 @test("the goods: each item's name in its quality's colour, its price, the stack it comes in")
 local function goods()
     open()
