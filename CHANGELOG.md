@@ -5,6 +5,12 @@
 ### New
 
 - Addon buttons: one round button on the minimap's ring (upper right) gathers every addon's minimap button into a list with their names and a search. Click it to open the list (new buttons first, marked until you've seen them); click a button in it as you would on the ring. Right-click it for Settings › Minimap › Addon buttons, where each button can stay gathered, go back on the ring or be hidden, and where you can turn it off; changes apply at once. Blizzard's own minimap buttons and the addon compartment stay as they are.
+- For plugin authors (API 0.52): a window can lead the row of windows under the micro menu (`lead` for `SuuUI.UI.SkinWindow`), and your own windows can join that row (`under` and `lead` for `SuuUI.UI.WindowFrame`).
+
+### Changed
+
+- Windows: the Merchant, Mail, Auction house and Trainer windows open in the row of windows under the micro menu, always in its first place. The Character window and any other open window move one place to the right while one of them is open, and slide back when it closes, as in the default UI. Before, they opened at a fixed place over the Character window. Drag one away and it stays where you put it until it closes.
+- Windows: when the row of windows under the micro menu would run past the right edge of the screen, its last window closes (never the one you just opened), as in the default UI. A window that can't be closed in a fight closes when the fight ends, if there still isn't room.
 
 ### Fixed
 

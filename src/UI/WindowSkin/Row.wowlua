@@ -1,10 +1,14 @@
 -- UI/WindowSkin/Row.wowlua
--- The window row of skinned windows (the panel-position rule): they open
--- under an anchor (the micro menu) in the order they opened, or in the
--- middle of the screen (centerWindow), above your cast bar. A chrome
--- made with `under` joins it through `add`; a theme change lays every
--- header, its tabs and the row out again. Offers `windowRow` (the state),
--- `layout`, `queue`, `centerWindow` and `add`.
+-- The window row (the panel-position rule): windows open under an anchor
+-- (the micro menu) in the order they opened, a leading one (the trade, the
+-- merchant, the mailbox, the auction house, the trainer: `lead`, 0.52)
+-- always first; or in the middle of the screen (centerWindow), above your
+-- cast bar. A row wider than the screen closes its last window. A chrome
+-- made with `under` joins it through `add`; one of SuuUI's own windows (a
+-- WindowFrame made with `under`, 0.52) through `joinRow`; a theme change
+-- lays every header, its tabs and the row out again. Offers `windowRow`
+-- (the state), `layout`, `queue`, `centerWindow`, `add`, `joinRow`, the
+-- `RowWindow` interface and the `OwnRowWindow` class.
 
 import after from "wowlua:timer"
 import hook, hookScript from "wowlua:hooks"
@@ -20,18 +24,62 @@ local S = T.space
 --------------------------------------------------------------------------------
 -- The window row: SuuUI-headed windows open in a row under the micro menu,
 -- in the order they opened, space-5 apart (the Character window, then the
--- spells window beside it, …). Opening, closing or resizing one lays the
--- row out again. A protected window moves only out of combat; the row goes
--- on from where it stands.
+-- spells window beside it, …). A leading window (0.52: the default UI's
+-- left windows that can't be pushed, Trade, Merchant, Mail; and the auction
+-- house and the trainer) takes the first place whenever it is open, the
+-- others moving one place right, and back when it closes. Opening, closing
+-- or resizing one lays the row out again. A protected window moves only
+-- out of combat; the row goes on from where it stands.
 --------------------------------------------------------------------------------
 
-type RowState = { list: WindowChrome[], seq: number, placing?: boolean, queued?: boolean }
+-- What the row reads of a window in it: a skinned window's chrome
+-- (WindowChrome) or one of SuuUI's own (OwnRowWindow).
+export interface RowWindow
+    frame: Frame
+    under?: string
+    -- (0.52) it takes the row's first place
+    lead?: boolean
+    -- when it opened (the row's count)
+    openedAt?: number
+    -- in the middle of the screen (centerWindow), out of the row
+    centered?: boolean
+    overCastBar?: boolean
+    -- the unseen width on the right (a scaled window: SetBody)
+    cutW: number
+    -- its header's height above its top
+    rise: number
+    -- a protected one to place once the fight ends
+    placeAfterCombat?: boolean
+    -- (0.52) a protected one past the screen's edge in a fight: it closes
+    -- when the fight ends, should the row still be too wide
+    closeAfterCombat?: boolean
+    -- (0.52) one of SuuUI's own dragged out of the row, until it closes
+    moved?: boolean
+    function IsProtected(): boolean
+    function Locked(): boolean
+end
+
+type RowState = { list: RowWindow[], seq: number, placing?: boolean, queued?: boolean }
 
 local Row: RowState = { list = {}, seq = 0 }
 export const windowRow = Row
 
-local function byOpening(a: WindowChrome, b: WindowChrome): boolean
+local function byOpening(a: RowWindow, b: RowWindow): boolean
     return (a.openedAt or 0) < (b.openedAt or 0)
+end
+
+-- The row's order: the leading windows first, then the others in the order
+-- they opened. Two leaders at once (the game closes the older of its own
+-- left windows that can't be pushed, so rarely): the newer one first.
+local function inRowOrder(a: RowWindow, b: RowWindow): boolean
+    local la, lb = a.lead == true, b.lead == true
+    if la ~= lb then
+        return la
+    end
+    if la then
+        return (a.openedAt or 0) > (b.openedAt or 0)
+    end
+    return byOpening(a, b)
 end
 
 -- How far (screen units) a centred window rises so its bottom keeps above
@@ -64,7 +112,7 @@ end
 -- add), so normally one: in the middle, above your cast bar. Should two be
 -- open at once (a protected one can't be closed from here), side by side,
 -- the group centred. A protected one moves out of combat only.
-local function centerAll(list: WindowChrome[])
+local function centerAll(list: RowWindow[])
     if #list == 0 then
         return
     end
@@ -93,15 +141,61 @@ local function centerAll(list: WindowChrome[])
     end
 end
 
+-- A window's width in the row, in screen units (0 while the game keeps it
+-- secret: a protected window's in a fight).
+local function widthOf(c: RowWindow): number
+    local w = c.frame:GetWidth()
+    if issecretvalue and issecretvalue(w) then
+        return 0
+    end
+    return w * c.frame:GetEffectiveScale()
+end
+
+-- A row wider than the screen (0.52): its last window closes, the default
+-- UI's rule, until the rest fits (`x` the row's left, screen units). The
+-- one opened last stays (it is what the player asked for: the one before
+-- it closes instead, as the default UI replaces a window to show a new
+-- one). A protected one can't be closed in a fight: it stays out of the row
+-- (where it is) and closes when the fight ends, should the row still be too
+-- wide then (the row is laid out again).
+local function fit(open: RowWindow[], x: number, gap: number)
+    local right = UIParent:GetRight()
+    if not right then
+        return
+    end
+    local edge = right * UIParent:GetEffectiveScale()
+    local total = x
+    local newest: RowWindow? = nil
+    for i, c in ipairs(open) do
+        total = total + widthOf(c) + (i > 1 and gap or 0)
+        if not newest or (c.openedAt or 0) > (newest.openedAt or 0) then
+            newest = c
+        end
+    end
+    while #open > 1 and total > edge + 0.5 do
+        local i = #open
+        if open[i] == newest then
+            i = i - 1
+        end
+        local last = table.remove(open, i) :: RowWindow
+        total = total - widthOf(last) - gap
+        if last:Locked() then
+            last.closeAfterCombat = true
+            last.placeAfterCombat = true
+        else
+            last.frame:Hide()
+        end
+    end
+end
 
 export function layout()
     if Row.placing then
         return
     end
-    updatePlacers()
-    local open: WindowChrome[], middle: WindowChrome[] = {}, {}
+    local open: RowWindow[], middle: RowWindow[] = {}, {}
     for _, c in ipairs(Row.list) do
-        if c.frame:IsShown() then
+        c.closeAfterCombat = nil
+        if c.frame:IsShown() and not c.moved then
             if c.centered then
                 middle[#middle + 1] = c
             else
@@ -109,13 +203,24 @@ export function layout()
             end
         end
     end
+    table.sort(open, inRowOrder)
+    -- the place a protected window opened in a fight takes: after the
+    -- leading windows open now (the design's "Opened in combat")
+    local lead = 0
+    for _, c in ipairs(open) do
+        if c.lead then
+            local under = c.under
+            local anchor = under and anchors.get(under)
+            lead = lead + widthOf(c) + S["space-5"] * (anchor and anchor:GetEffectiveScale() or 1)
+        end
+    end
+    updatePlacers(lead)
     Row.placing = true
     centerAll(middle)
     Row.placing = false
     if #open == 0 then
         return
     end
-    table.sort(open, byOpening)
     local under = open[1].under
     local anchor = under and anchors.get(under)
     if not anchor or not anchor:IsVisible() then
@@ -130,6 +235,7 @@ export function layout()
     local x = left * as
     local top = bottom * as - S["space-5"] * as
     local gap = S["space-5"] * as
+    fit(open, x, gap)
     Row.placing = true
     for _, c in ipairs(open) do
         local f = c.frame
@@ -181,18 +287,19 @@ export function centerWindow(frame: Frame?, center: unknown, opts: { overCastBar
     queue()
 end
 
-export function add(chrome: WindowChrome)
-    Row.list[#Row.list + 1] = chrome
-    local f = chrome.frame
+-- A window into the row: laid out as it opens, closes or changes size.
+local function track(c: RowWindow)
+    Row.list[#Row.list + 1] = c
+    local f = c.frame
     hookScript(f, "OnShow", function()
         Row.seq = Row.seq + 1
-        chrome.openedAt = Row.seq
+        c.openedAt = Row.seq
         -- the middle holds one window: opening one there closes the other
         -- (Talents and Legacy: asked for in game); protected ones aren't
         -- closed from here
-        if chrome.centered then
+        if c.centered then
             for _, other in ipairs(Row.list) do
-                if other ~= chrome and other.centered and not other:IsProtected() and other.frame:IsShown() then
+                if other ~= c and other.centered and not other:IsProtected() and other.frame:IsShown() then
                     other.frame:Hide()
                 end
             end
@@ -202,6 +309,11 @@ export function add(chrome: WindowChrome)
     end)
     hookScript(f, "OnHide", queue)
     hookScript(f, "OnSizeChanged", queue)
+end
+
+export function add(chrome: WindowChrome)
+    track(chrome)
+    local f = chrome.frame
     -- Blizzard places its panels again now and then (right after showing
     -- one too): back in the row at once, so no frame is drawn elsewhere
     -- (a flicker, found in game); and again a frame later
@@ -219,6 +331,74 @@ export function add(chrome: WindowChrome)
     end
 end
 
+--------------------------------------------------------------------------------
+-- SuuUI's own windows in the row (0.52): a WindowFrame made with `under`
+-- (the Merchant, Mail, Auction house and Trainer windows, leading it). Its
+-- header is inside it, so it has no rise. Dragged away, it stays where it
+-- was put until it closes; the row goes on without it.
+--------------------------------------------------------------------------------
+
+export class OwnRowWindow
+    frame: Frame
+    under?: string
+    lead?: boolean
+    openedAt?: number
+    centered?: boolean
+    overCastBar?: boolean
+    cutW: number = 0
+    rise: number = 0
+    placeAfterCombat?: boolean
+    closeAfterCombat?: boolean
+    -- dragged out of the row, until it closes
+    moved?: boolean
+
+    constructor(frame: Frame, under: string, lead: boolean?)
+        self.frame = frame
+        self.under = under
+        self.lead = lead == true or nil
+    end
+
+    -- Whether it is protected (a window holding secure buttons): asked each
+    -- time, as for a skinned window.
+    function IsProtected(): boolean
+        return self.frame:IsProtected() == true
+    end
+
+    -- Protected and in combat lockdown: it doesn't move or close now.
+    function Locked(): boolean
+        return InCombatLockdown() and self:IsProtected()
+    end
+end
+
+local owned: { [Frame]: OwnRowWindow } = setmetatable({}, { __mode = "k" })
+
+-- One of SuuUI's own windows into the row under the anchor `under`, leading
+-- it with `lead`; once per window (again: the one made). Placed when it
+-- opens.
+export function joinRow(frame: Frame, under: string, lead: boolean?): OwnRowWindow
+    local made = owned[frame]
+    if made then
+        return made
+    end
+    local c = OwnRowWindow.new(frame, under, lead)
+    owned[frame] = c
+    -- (before the row's own show: opened again, it is back in the row)
+    hookScript(frame, "OnShow", function()
+        c.moved = nil
+    end)
+    hookScript(frame, "OnDragStop", function()
+        c.moved = true
+        queue()
+    end)
+    track(c)
+    if frame:IsShown() then
+        Row.seq = Row.seq + 1
+        c.openedAt = Row.seq
+        queue()
+    end
+    return c
+end
+
 events.on(
     "SUUUI_THEME_CHANGED",
     function()
@@ -231,6 +411,8 @@ events.on(
     "UI.SkinWindow"
 )
 
+-- The fight's end: the protected windows placed, and closed should the row
+-- still be too wide.
 events.onGame(
     "PLAYER_REGEN_ENABLED",
     function()

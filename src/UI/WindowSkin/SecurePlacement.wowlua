@@ -2,7 +2,8 @@
 -- A protected skinned window placed by a secure handler inside it, so it
 -- opens in combat where the window row puts it, at the size its tab wants.
 -- Offers `securePlacement(frame)`, the `SecurePlacer` class (placer:Track,
--- placer:SetTabSize), `PlacementOptions` and `updatePlacers` (for the row).
+-- placer:SetTabSize), `PlacementOptions` and `updatePlacers` (for the row,
+-- with the width of the leading windows open).
 
 import tokens as T from "/Core/Tokens"
 import * as anchors from "/Core/Anchors"
@@ -54,6 +55,9 @@ local PLACE = [=[
 ]=]
 
 local placers: SecurePlacer[] = {}
+-- (0.52) the width of the leading windows open in the row (screen units,
+-- their gaps included): a window opened in a fight goes after them
+local leadWidth = 0
 
 -- A placer's tab options: `centered` the middle instead of the row.
 export type PlacementOptions = { centered?: boolean }
@@ -75,8 +79,9 @@ export class SecurePlacer extends Frame
         self:SetAttribute("_onshow", PLACE)
     end
 
-    -- Where the window goes: the row's first place under its anchor, or the
-    -- middle (out of combat).
+    -- Where the window goes: the row's first place under its anchor (after
+    -- the leading windows open now, unless it leads itself), or the middle
+    -- (out of combat).
     function Place()
         if InCombatLockdown() then
             return
@@ -89,7 +94,8 @@ export class SecurePlacer extends Frame
         local left, bottom = anchor and anchor:GetLeft(), anchor and anchor:GetBottom()
         if anchor and left and bottom then
             local as = anchor:GetEffectiveScale()
-            self:SetAttribute("rowX", left * as / es)
+            local after = chrome.lead and 0 or leadWidth
+            self:SetAttribute("rowX", (left * as + after) / es)
             self:SetAttribute("rowY", (bottom * as - S["space-5"] * as) / es - chrome.rise)
         end
         self:SetAttribute("centerY", -chrome.rise / 2)
@@ -126,8 +132,12 @@ export class SecurePlacer extends Frame
     end
 end
 
--- Every placer's places again (the window row, before it lays out).
-export function updatePlacers()
+-- Every placer's places again (the window row, as it lays out: `lead` the
+-- width of the leading windows open, in screen units; nil keeps the last).
+export function updatePlacers(lead: number?)
+    if lead then
+        leadWidth = lead
+    end
     for _, p in ipairs(placers) do
         p:Place()
     end

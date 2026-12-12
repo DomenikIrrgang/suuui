@@ -1,7 +1,9 @@
 -- UI/WindowSkin/Row: skinned windows in a row under an anchor, in the
--- order they opened; the middle of the screen (centerWindow) above the
--- cast bar; combat with protected windows; the queue; and the theme change
--- that places every header and its tabs again.
+-- order they opened; leading windows first (0.52), the others moving aside
+-- and back; SuuUI's own windows in the row (joinRow); a row wider than the
+-- screen closing its last window, in a fight too; the middle of the screen
+-- (centerWindow) above the cast bar; combat with protected windows; the
+-- queue; and the theme change that places every header and its tabs again.
 
 import test, expect, afterEach from "wowlua:test"
 import * as mock from "wowlua:mock"
@@ -9,7 +11,7 @@ import tokens as T from "/Core/Tokens"
 import * as anchors from "/Core/Anchors"
 import skinWindow, chromeOf from "/UI/WindowSkin/Chrome"
 import type WindowChrome from "/UI/WindowSkin/Chrome"
-import layout, centerWindow, queue, windowRow from "/UI/WindowSkin/Row"
+import layout, centerWindow, queue, windowRow, joinRow from "/UI/WindowSkin/Row"
 import expectNoErrors from "../../../helpers"
 import themeChanged from "../WindowsHelpers"
 import window, closeWindows, ButtonWindow from "./WindowSkinHelpers"
@@ -343,4 +345,236 @@ local function queued()
     windowRow.placing = false
     layout()
     expect((f:GetPoint(1))).toBe("TOPLEFT")
+end
+
+--------------------------------------------------------------------------------
+-- Leading windows (0.52): the default UI's rule for the trade, merchant and
+-- mailbox windows, which take the leftmost place and push the Character
+-- window aside
+--------------------------------------------------------------------------------
+
+local function xOf(f: Frame): number
+    local _, _, _, x = f:GetPoint(1)
+    return x :: number
+end
+
+local function rowLeader(width: number?): (ButtonWindow, WindowChrome)
+    local f = window(width)
+    f:Hide()
+    local chrome = skinWindow(f, { under = "testRow", lead = true })
+    return f, chrome
+end
+
+@test("a leading window opening takes the first place: the others move one place right, in their order; back when it closes")
+local function leaderOpens()
+    local a = rowAnchor()
+    local f1 = rowWindow(300)
+    local f2 = rowWindow(200)
+    local l, cl = rowLeader(250)
+    expect(cl.lead).toBe(true)
+    f1:Show()
+    f2:Show()
+    local first = xOf(f1)
+    expect(first).toBeCloseTo(assert(a:GetLeft()) * a:GetEffectiveScale() / f1:GetEffectiveScale())
+    local gap = S["space-5"]
+    l:Show()
+    expect(xOf(l)).toBeCloseTo(first)
+    expect(xOf(f1)).toBeCloseTo(first + 250 + gap)
+    expect(xOf(f2)).toBeCloseTo(first + 250 + gap + 300 + gap)
+    -- it closes: they slide back, a frame later
+    l:Hide()
+    mock.advanceFrames(2)
+    expect(xOf(f1)).toBeCloseTo(first)
+    expect(xOf(f2)).toBeCloseTo(first + 300 + gap)
+end
+
+@test("a leading window open first: a window opened after it takes the second place")
+local function leaderFirst()
+    rowAnchor()
+    local l = rowLeader(250)
+    local f1 = rowWindow(300)
+    l:Show()
+    local first = xOf(l)
+    f1:Show()
+    expect(xOf(l)).toBeCloseTo(first)
+    expect(xOf(f1)).toBeCloseTo(first + 250 + S["space-5"])
+end
+
+@test("two leading windows open at once: the newer first, then the older, then the others")
+local function twoLeaders()
+    rowAnchor()
+    local f1 = rowWindow(300)
+    local l1 = rowLeader(250)
+    local l2 = rowLeader(220)
+    local gap = S["space-5"]
+    f1:Show()
+    local first = xOf(f1)
+    l1:Show()
+    l2:Show()
+    expect(xOf(l2)).toBeCloseTo(first)
+    expect(xOf(l1)).toBeCloseTo(first + 220 + gap)
+    expect(xOf(f1)).toBeCloseTo(first + 220 + gap + 250 + gap)
+    -- the newer closes: the older leads
+    l2:Hide()
+    mock.advanceFrames(2)
+    expect(xOf(l1)).toBeCloseTo(first)
+    expect(xOf(f1)).toBeCloseTo(first + 250 + gap)
+end
+
+@test("one of SuuUI's own windows (joinRow): in the row without a rise, leading it; once per window; dragged away it stays until it closes")
+local function ownWindow()
+    local a = rowAnchor()
+    local f1 = rowWindow(300)
+    f1:Show()
+    local first = xOf(f1)
+    local own = CreateFrame("Frame", nil, UIParent)
+    own:SetSize(260, 200)
+    own:SetPoint("CENTER")
+    own:Hide()
+    local c = joinRow(own, "testRow", true)
+    expect(joinRow(own, "testRow")).toBe(c)
+    expect(windowRow.list).toContain(c)
+    expect(c.lead).toBe(true)
+    expect(c.rise).toBe(0)
+    expect(c.cutW).toBe(0)
+    expect(c:IsProtected()).toBe(false)
+    expect(c:Locked()).toBe(false)
+    own:Show()
+    local point, rel, relPoint, x, y = own:GetPoint(1)
+    expect(point).toBe("TOPLEFT")
+    expect(rel).toBe(UIParent)
+    expect(relPoint).toBe("BOTTOMLEFT")
+    expect(x).toBeCloseTo(first)
+    local es = own:GetEffectiveScale()
+    expect(y).toBeCloseTo((assert(a:GetBottom()) - S["space-5"]) * a:GetEffectiveScale() / es)
+    expect(xOf(f1)).toBeCloseTo(first + 260 + S["space-5"])
+    -- dragged away: out of the row until it closes; the others close up
+    own:ClearAllPoints()
+    own:SetPoint("CENTER")
+    mock.script(own, "OnDragStop")
+    expect(c.moved).toBe(true)
+    mock.advanceFrames(2)
+    expect((own:GetPoint(1))).toBe("CENTER")
+    expect(xOf(f1)).toBeCloseTo(first)
+    -- opened again: back in the row
+    own:Hide()
+    own:Show()
+    expect(c.moved).toBeNil()
+    expect(xOf(own)).toBeCloseTo(first)
+    own:Hide()
+    -- one shown as it joins: placed a frame later; not leading
+    local shown = CreateFrame("Frame", nil, UIParent)
+    shown:SetSize(100, 100)
+    shown:SetPoint("CENTER")
+    local cs = joinRow(shown, "testRow")
+    expect(cs.lead).toBeNil()
+    expect(cs.openedAt).never.toBeNil()
+    mock.advanceFrames(2)
+    expect((shown:GetPoint(1))).toBe("TOPLEFT")
+    expect(xOf(shown)).toBeCloseTo(first + 300 + S["space-5"])
+    shown:Hide()
+end
+
+@test("a row wider than the screen: its last window closes, never the one opened last; a leading one opening closes the last")
+local function tooWide()
+    rowAnchor()
+    local w = UIParent:GetWidth()
+    local gap = S["space-5"]
+    local f1 = rowWindow(w * 0.4)
+    local f2 = rowWindow(w * 0.4)
+    local f3 = rowWindow(w * 0.3)
+    local l = rowLeader(w * 0.3)
+    f1:Show()
+    f2:Show()
+    expect(f2).toBeShown()
+    local first = xOf(f1)
+    -- a third that doesn't fit: the one before it closes, it takes its place
+    f3:Show()
+    expect(f2).never.toBeShown()
+    expect(f3).toBeShown()
+    expect(xOf(f3)).toBeCloseTo(first + w * 0.4 + gap)
+    -- the trade opening (TradeRow, 8): it leads, the rightmost closes
+    l:Show()
+    expect(f3).never.toBeShown()
+    expect(xOf(l)).toBeCloseTo(first)
+    expect(xOf(f1)).toBeCloseTo(first + w * 0.3 + gap)
+    -- one wider than the screen alone stays
+    l:Hide()
+    f1:SetWidth(w * 1.2)
+    mock.advanceFrames(2)
+    expect(f1).toBeShown()
+end
+
+@test("too wide in a fight: a protected last window stays where it is and closes when the fight ends")
+local function tooWideCombat()
+    rowAnchor()
+    local w = UIParent:GetWidth()
+    local f1 = rowWindow(w * 0.4)
+    local f2, c2 = rowWindow(w * 0.4)
+    local l = rowLeader(w * 0.3)
+    c2.protected = true
+    f1:Show()
+    f2:Show()
+    local x2 = xOf(f2)
+    mock.player:enterCombat()
+    l:Show()
+    expect(f2).toBeShown()
+    expect(c2.closeAfterCombat).toBe(true)
+    expect(xOf(f2)).toBe(x2)
+    -- (laid out again in the fight: still waiting)
+    mock.advanceFrames(2)
+    expect(f2).toBeShown()
+    expect(c2.closeAfterCombat).toBe(true)
+    mock.player:leaveCombat()
+    mock.advanceFrames(2)
+    expect(f2).never.toBeShown()
+    expect(c2.closeAfterCombat).toBeNil()
+    c2.protected = false
+end
+
+@test("too wide in a fight, but room again when it ends: the protected window stays open")
+local function tooWideCombatRoom()
+    rowAnchor()
+    local w = UIParent:GetWidth()
+    local f1 = rowWindow(w * 0.4)
+    local f2, c2 = rowWindow(w * 0.4)
+    local l = rowLeader(w * 0.3)
+    c2.protected = true
+    f1:Show()
+    f2:Show()
+    mock.player:enterCombat()
+    l:Show()
+    expect(c2.closeAfterCombat).toBe(true)
+    -- the leading window closes before the fight ends
+    l:Hide()
+    mock.player:leaveCombat()
+    mock.advanceFrames(2)
+    expect(f2).toBeShown()
+    expect(c2.closeAfterCombat).toBeNil()
+    expect(xOf(f2)).toBeCloseTo(xOf(f1) + w * 0.4 + S["space-5"])
+    c2.protected = false
+end
+
+@test("a protected window's width secret in a fight: counted as none, no error")
+local function secretWidth()
+    rowAnchor()
+    local w = UIParent:GetWidth()
+    local f1, c1 = rowWindow(300)
+    local l = rowLeader(w * 0.3)
+    c1.protected = true
+    f1:Show()
+    mock.player:enterCombat()
+    -- (secret while the fight lasts; its own width again after)
+    mock.stub(f1, "GetWidth", function(): unknown
+        if InCombatLockdown() then
+            return mock.secret(w * 2)
+        end
+        return 300
+    end)
+    l:Show()
+    expect(f1).toBeShown()
+    expect(c1.closeAfterCombat).toBeNil()
+    mock.player:leaveCombat()
+    mock.advanceFrames(2)
+    c1.protected = false
 end

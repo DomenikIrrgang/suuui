@@ -32,6 +32,11 @@
 --                     holdings before, while off, and after; its state while
 --                     off and after. For modules that toggle live (a
 --                     reloadToToggle module only notes the wish).
+--   expectLeadsRow(win, open, close)  a window leading the window row under
+--                     the micro menu (0.52): opened with the Character
+--                     window open, it takes the first place and the
+--                     Character window the next; closed, the Character
+--                     window slides back
 
 import expect from "wowlua:test"
 import type RowDef from "/SettingsUI/Registry"
@@ -382,4 +387,40 @@ export function cycle(id: string): Cycle
     local off, stateOff = holdings(m), m.state
     settings.set(id, "enabled", true)
     return { before = before, off = off, after = holdings(m), stateOff = stateOff, stateOn = m.state }
+end
+
+-- A frame's left and right edges in screen units.
+local function edgesOf(f: Frame): (number, number)
+    local es = f:GetEffectiveScale()
+    return assert(f:GetLeft()) * es, assert(f:GetRight()) * es
+end
+
+-- `win` (opened by `open`, closed by `close`) leads the window row under the
+-- micro menu: the Character window (opened with its key, as the player
+-- does) moves one place right while it is open, and back when it closes.
+export function expectLeadsRow(win: Frame, open: () -> (), close: () -> ())
+    local cf = assert(_G["CharacterFrame"] :: Frame?)
+    if not cf:IsShown() then
+        mock.pressBinding("TOGGLECHARACTER0")
+    end
+    mock.advanceFrames(2)
+    expect(cf).toBeShown()
+    local alone = edgesOf(cf)
+    open()
+    mock.advanceFrames(2)
+    expect(win).toBeShown()
+    local menu = assert(anchors.get("microMenu"))
+    local gap = SuuUI.Tokens.space["space-5"] * menu:GetEffectiveScale()
+    local wl, wr = edgesOf(win)
+    expect(wl).toBeCloseTo(alone)
+    expect((edgesOf(cf))).toBeCloseTo(wr + gap)
+    expect(assert(win:GetTop()) * win:GetEffectiveScale()).toBeCloseTo(
+        assert(menu:GetBottom()) * menu:GetEffectiveScale() - gap
+    )
+    close()
+    mock.advanceFrames(2)
+    expect(win).never.toBeShown()
+    expect((edgesOf(cf))).toBeCloseTo(alone)
+    mock.pressBinding("TOGGLECHARACTER0")
+    mock.advanceFrames(2)
 end
