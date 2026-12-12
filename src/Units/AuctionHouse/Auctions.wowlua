@@ -1,6 +1,7 @@
 -- Units/AuctionHouse/Auctions.wowlua
 -- The Auctions page of the auction house (Units/AuctionHouse): two
--- sub-tabs, your auctions (Cancel auction, what cancelling costs) and your
+-- sub-tabs, your auctions (Cancel auction, what cancelling costs; what the
+-- sold ones made and the rest are up for, beside the sub-tabs) and your
 -- bids (highest or outbid, your bid remembered; Bid, Buy out). The
 -- module's methods for it (SetAuctionsTab, DrawAuctions, CancelChosen,
 -- RememberBid, BidAgain, BuyOutBid, …) call the functions here.
@@ -148,12 +149,35 @@ export class AuctionRow extends TableRow
     end
 end
 
--- The Auctions page: the sub-tabs, your auctions and their foot (Cancel),
--- your bids and theirs (your bid, Bid, Buy out).
+-- What your auctions are worth, as the list shows them: sold (each one's
+-- price, before the house's cut: the money comes by mail) and for sale
+-- (each one still up at its buyout, else its bid; neither: nothing).
+export function ownedTotals(list: Listed[]): (number, number)
+    local sold, forSale = 0, 0
+    for _, e in ipairs(list) do
+        local v = asNumber(e.buyoutAmount) or 0
+        if v <= 0 then
+            v = asNumber(e.bidAmount) or 0
+        end
+        if e.status == Enum.AuctionStatus.Sold then
+            sold = sold + v
+        else
+            forSale = forSale + v
+        end
+    end
+    return sold, forSale
+end
+
+-- The Auctions page: the sub-tabs (your auctions' totals beside them), your
+-- auctions and their foot (Cancel), your bids and theirs (your bid, Bid,
+-- Buy out).
 export class AuctionsPage extends Frame
     sub: string = "auctions"
     readonly tabs: SubTab[] = {}
     readonly marker: TabMarker
+    readonly totals: Frame
+    readonly sold: Money
+    readonly forSale: Money
     readonly mineFoot: Frame
     readonly cancel: SuuButton
     readonly cancelNote: Text
@@ -200,6 +224,21 @@ export class AuctionsPage extends Frame
             self.marker:Track(b)
             self.tabs[#self.tabs + 1] = b
         end
+        -- your auctions' totals, at the right of the sub-tabs: sold, for sale
+        self.totals = CreateFrame("Frame", nil, self)
+        self.totals:SetPoint("TOPLEFT", x, 0)
+        self.totals:SetPoint("TOPRIGHT")
+        self.totals:SetHeight(TAB_H)
+        self.forSale = UI.Money(self.totals)
+        self.forSale:SetPoint("RIGHT", 0, 2)
+        local forSaleText = UI.Text(self.totals, "caption", "ink-muted")
+        forSaleText:SetValue("\194\183  for sale")
+        forSaleText:SetPoint("RIGHT", self.forSale, "LEFT", -S["space-2"], 0)
+        self.sold = UI.Money(self.totals)
+        self.sold:SetPoint("RIGHT", forSaleText, "LEFT", -S["space-3"], 0)
+        local soldText = UI.Text(self.totals, "caption", "ink-muted")
+        soldText:SetValue("Sold")
+        soldText:SetPoint("RIGHT", self.sold, "LEFT", -S["space-2"], 0)
         -- the foot: Cancel auction for yours; your bid, Bid, Buy out for bids
         local function foot(): Frame
             local f = CreateFrame("Frame", nil, self)
@@ -404,6 +443,7 @@ export function drawAuctions(self: AuctionHouseModule)
     a.mineFoot:SetShown(not bids)
     a.bidsT:SetShown(bids)
     a.bidsFoot:SetShown(bids)
+    a.totals:Hide()
     local t = bids and a.bidsT or a.mineT
     local n = 0
     if bids then
@@ -496,6 +536,10 @@ export function drawAuctions(self: AuctionHouseModule)
             end)
         end
         t.empty:SetValue("You have no auctions.")
+        local soldTotal, forSaleTotal = ownedTotals(entries)
+        a.sold:SetCopper(soldTotal)
+        a.forSale:SetCopper(forSaleTotal)
+        a.totals:SetShown(#entries > 0)
     end
     t:Fit(n)
     t.empty:SetShown(n == 0)
@@ -688,8 +732,9 @@ end
 --------------------------------------------------------------------------------
 
 -- The longest each band of time left can be (the game tells only the band
--- when it doesn't tell the seconds): 30 min, 2 h, 12 h, 48 h.
-local BAND_MAX: { [number]: number } = { [0] = 1800, 7200, 43200, 172800 }
+-- when it doesn't tell the seconds): 30 min, 2 h, 8 h, 24 h (Forever's
+-- auctions last 2, 8 or 24 hours).
+local BAND_MAX: { [number]: number } = { [0] = 1800, 7200, 28800, 86400 }
 
 -- Your auctions as the house last told them: when, and three numbers each
 -- (item ID, count, when it ends by time()).
@@ -704,7 +749,7 @@ export function readOwned(now: number): KeptOwned
         local id = o and asNumber(o.itemKey and o.itemKey.itemID)
         if o and id and o.status ~= sold then
             local secs = asNumber(o.timeLeftSeconds)
-            local ends = now + (secs or BAND_MAX[asNumber(o.timeLeft) or 3] or 172800)
+            local ends = now + (secs or BAND_MAX[asNumber(o.timeLeft) or 3] or 86400)
             list[#list + 1] = id
             list[#list + 1] = asNumber(o.quantity) or 1
             list[#list + 1] = math.floor(ends)

@@ -11,6 +11,7 @@
 - Bags: your bags open when a trade starts and close when it ends, as at a vendor or the mailbox (bags you had open before stay open).
 - For plugin authors (API 0.52): a window can lead the row of windows under the micro menu (`lead` for `SuuUI.UI.SkinWindow`), and your own windows can join that row (`under` and `lead` for `SuuUI.UI.WindowFrame`). Two new glyphs: `trade` and `alert`.
 - Professions: the window can be moved. Drag it by its title bar; it stays where you put it, also when you close and open it again, until you reload. Moved away from the middle, it no longer closes the Talents or Legacy window (nor they it).
+- Auction house: the Auctions tab shows what your auctions are worth, beside its Auctions and Bids tabs: Sold, the total of the ones that sold (before the house's cut; the money comes by mail), and for sale, the total of the ones still up at their buyout (or their bid when they have no buyout).
 
 ### Changed
 
@@ -21,6 +22,7 @@
 
 ### Fixed
 
+- Auction house: the Sell page offers Forever's auction durations, 2, 8 and 24 hours (it said 12, 24 and 48). The Ledger's count of items on the house also ends auctions by those lengths when the house tells only how much time is left roughly.
 - Menus: the right-click menu on players and unit frames no longer turns grey now and then. Its shadow sometimes lay over its lines instead of under the menu.
 - Bags: at the trade window a right click on an item used on another player's item (a shield spike, a sharpening stone, an armor kit) uses it again, to put on their item in the "Will not be traded" slot, instead of adding it to the trade.
 - Auction house: items with a random enchant ("of the Eagle") show its stats in their tooltips on the Buy page, an item's auctions, your auctions and writs, as the game's own auction house does. They showed the plain item.
