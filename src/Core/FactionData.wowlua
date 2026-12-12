@@ -1,0 +1,126 @@
+-- Core/FactionData.wowlua
+-- The world map's generated data per faction: QuestieDB has values of
+-- their own for the Horde and the Alliance (a quest's chain or giver, the
+-- holidays' givers, the Owen Thadd and Garion Wendell book quests' texts),
+-- so tools/gen_quest_starts.lua writes what both factions have alike in
+-- QuestStarts' and MapPlaces' tables and each faction's own in their
+-- `factions` (the files' headers). Core/Data merges the player's faction
+-- in once a table is built, so every reader (the world map, its tooltips,
+-- the quest automation, plugins) sees one table; the other faction's part
+-- goes.
+--
+--   mergeQuestStarts(t, "Horde")   quest rows, objectives, tags, groups,
+--                                  items and givers by ID, routes by NPC;
+--                                  a pin's quests added at the same spot
+--                                  and giver (or the pin added)
+--   mergeMapPlaces(t, "Alliance")  NPC rows and routes by ID; the places
+--                                  (services, rares, mailboxes, chests)
+--                                  added to each map's list
+
+import type QuestStarts from "/Data/QuestStarts"
+import type MapPlaces from "/Data/MapPlaces"
+
+-- (a table by ID: the faction's entries over the shared ones)
+local function over<V>(into: { [number]: V }, from: { [number]: V })
+    for id, v in pairs(from) do
+        into[id] = v
+    end
+end
+
+-- Pins by map ({ x, y, giver, quest, ... }; a drop's { x, y, source, item,
+-- quest, ... }: `key` values say where and who): a faction's pin at the
+-- spot of a shared one adds its quests to it, in order of their IDs (as
+-- the generator writes a pin's quests); one at a new spot is added.
+local function mergePins(into: { [number]: number[][] }, from: { [number]: number[][] }, key: number)
+    for map, rows in pairs(from) do
+        local list = into[map]
+        if not list then
+            list = {}
+            into[map] = list
+        end
+        for _, row in ipairs(rows) do
+            local found: number[]? = nil
+            for _, r in ipairs(list) do
+                local same = true
+                for i = 1, key do
+                    if r[i] ~= row[i] then
+                        same = false
+                        break
+                    end
+                end
+                if same then
+                    found = r
+                    break
+                end
+            end
+            if found then
+                for i = key + 1, #row do
+                    local q = row[i]
+                    local at = #found + 1
+                    for j = key + 1, #found do
+                        if found[j] == q then
+                            at = -1
+                            break
+                        elseif found[j] > q then
+                            at = j
+                            break
+                        end
+                    end
+                    if at > 0 then
+                        table.insert(found, at, q)
+                    end
+                end
+            else
+                list[#list + 1] = row
+            end
+        end
+    end
+end
+
+-- (flat lists by map: the faction's places after the shared ones)
+local function append<V>(into: { [number]: V[] }, from: { [number]: V[] })
+    for map, values in pairs(from) do
+        local list = into[map]
+        if not list then
+            list = {}
+            into[map] = list
+        end
+        for _, v in ipairs(values) do
+            list[#list + 1] = v
+        end
+    end
+end
+
+-- QuestStarts with `faction`'s own merged in ("Horde" or "Alliance"; any
+-- other, or none: the shared part alone). Both factions' parts go.
+export function mergeQuestStarts(t: QuestStarts, faction: string?)
+    local side = faction and t.factions[faction]
+    t.factions = {}
+    if not side then
+        return
+    end
+    over(t.quests, side.quests)
+    over(t.objectives, side.objectives)
+    over(t.tags, side.tags)
+    over(t.group, side.group)
+    over(t.items, side.items)
+    over(t.givers, side.givers)
+    over(t.routes, side.routes)
+    mergePins(t.maps, side.maps, 3)
+    mergePins(t.drops, side.drops, 4)
+end
+
+-- MapPlaces with `faction`'s own merged in, the same way.
+export function mergeMapPlaces(t: MapPlaces, faction: string?)
+    local side = faction and t.factions[faction]
+    t.factions = {}
+    if not side then
+        return
+    end
+    over(t.npcs, side.npcs)
+    over(t.routes, side.routes)
+    append(t.services, side.services)
+    append(t.rares, side.rares)
+    append(t.mailboxes, side.mailboxes)
+    append(t.treasures, side.treasures)
+end
