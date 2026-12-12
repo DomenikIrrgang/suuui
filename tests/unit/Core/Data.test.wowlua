@@ -1,7 +1,8 @@
 -- Core/Data: the big data tables built on first use, in steps: all at once
 -- (Get), a step a frame (Prepare, then whoever waited), each step let go
--- once it ran, an error reported; the shipped tables the same as their
--- steps make them.
+-- once it ran, an error reported; what runs after the last step; the
+-- shipped tables the same as their steps make them, with the player's
+-- faction's own part merged in.
 
 import test, expect from "wowlua:test"
 import * as mock from "wowlua:mock"
@@ -172,6 +173,42 @@ local function letsGo()
     expect(next(steps)).toBeNil()
 end
 
+@test("after the last step: the finish runs on the table once, built at once or a step a frame")
+local function finishes()
+    local seen: Parts[] = {}
+    local function finish(t: Parts)
+        seen[#seen + 1] = { a = t.a, b = t.b }
+    end
+    local steps: ((t: Parts) -> ())[] = {
+        function(t: Parts)
+            t.a = 1
+        end,
+        function(t: Parts)
+            t.b = 2
+        end,
+    }
+    local d = LazyData.new("Test", steps, finish)
+    d:Until(function(p: Parts): boolean
+        return p.a ~= nil
+    end)
+    expect(#seen).toBe(0)
+    d:Get()
+    d:Get()
+    expect(seen).toEqual({ { a = 1, b = 2 } })
+    local e = LazyData.new("Test", {
+        function(t: Parts)
+            t.a = 3
+        end,
+        function(t: Parts)
+            t.b = 4
+        end,
+    }, finish)
+    e:Prepare()
+    mock.advanceFrames(3)
+    expect(seen).toEqual({ { a = 1, b = 2 }, { a = 3, b = 4 } })
+    expectNoErrors()
+end
+
 @test("a step that errors while prepared: reported, the rest not built")
 local function stepErrors()
     local d = LazyData.new("Broken", {
@@ -204,6 +241,13 @@ local function shipped()
     expect(next(data.mapPlaces:Get().npcs) ~= nil).toBe(true)
     expect(#data.collectionSources:Get().toys > 0).toBe(true)
     expect(next(data.recipeSources:Get()) ~= nil).toBe(true)
+    -- (a Human's: the Alliance's own merged in, the factions' parts gone:
+    -- the mage book quests go to Garion Wendell in Stormwind)
+    expect(UnitFactionGroup("player")).toBe("Alliance")
+    expect(next(starts.factions)).toBeNil()
+    expect(next(data.mapPlaces:Get().factions)).toBeNil()
+    local book = starts.objectives[78124]
+    expect(book ~= nil and book:find("Garion Wendell in Stormwind", 1, true) ~= nil).toBe(true)
     expect(next(data.flightPaths:Get()) ~= nil).toBe(true)
     expect(next(data.mapOverlays:Get()) ~= nil).toBe(true)
 end

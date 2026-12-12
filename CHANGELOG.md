@@ -24,6 +24,7 @@
 
 ### Fixed
 
+- World map: each faction sees its own quest givers, quest chains and quest texts. Holiday quests (Lunar Festival, Midsummer, Winter Veil) no longer show the other faction's givers, and the mage book quests show what they ask of you (bring the book to Owen Thadd in Undercity, or to Garion Wendell in Stormwind).
 - Bags: at the trade window a right click on an item used on another player's item (a shield spike, a sharpening stone, an armor kit) uses it again, to put on their item in the "Will not be traded" slot, instead of adding it to the trade.
 - Auction house: items with a random enchant ("of the Eagle") show its stats in their tooltips on the Buy page, an item's auctions, your auctions and writs, as the game's own auction house does. They showed the plain item.
 - Auction house: an item's tooltip over a row of one random enchant shows that row's own lowest buyout and how many are offered ("Auction house · this variant"). It showed the numbers of every enchant of the item added together. Where only those are known (in your bags, or a row not among the results), the block now says so: "Auction house · all variants".

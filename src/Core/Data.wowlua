@@ -22,14 +22,21 @@
 -- tooltip) prepares it and draws what needs it once it's there, so no
 -- frame builds all of it. Each step goes once it ran: after the last, the
 -- code that built the table is garbage too.
+--
+-- QuestStarts and MapPlaces hold each faction's own part beside what both
+-- have alike: after their last step, the player's is merged in
+-- (Core/FactionData), so readers see the one table.
 
 import questStartsSteps from "/Data/QuestStarts"
 import mapPlacesSteps from "/Data/MapPlaces"
+import type QuestStarts from "/Data/QuestStarts"
+import type MapPlaces from "/Data/MapPlaces"
 import collectionSourcesSteps from "/Data/CollectionSources"
 import recipeSourcesSteps from "/Data/RecipeSources"
 import flightPathsSteps from "/Data/FlightPaths"
 import mapOverlaysSteps from "/Data/MapOverlays"
 import * as fault from "./Fault"
+import * as factionData from "./FactionData"
 import after from "wowlua:timer"
 
 -- What the frame driver steps (any LazyData).
@@ -54,11 +61,14 @@ export class LazyData<T> implements Stepped
     -- who waits for Prepare, and the keys of those that gave one
     private waiting: (() -> ())[]? = nil
     private waitingKeys: { [string]: boolean } = {}
+    -- what runs on the table after its last step (once)
+    private finish: ((t: T) -> ())?
 
-    constructor(readonly name: string, steps: ((t: T) -> ())[])
+    constructor(readonly name: string, steps: ((t: T) -> ())[], finish: ((t: T) -> ())?)
         self.steps = steps :: unknown :: { [number]: ((t: T) -> ())? }
         self.count = #steps
         self.value = {} :: unknown :: T
+        self.finish = finish
     end
 
     -- Whether every step ran.
@@ -77,6 +87,11 @@ export class LazyData<T> implements Stepped
         -- (the step's code goes: nothing else holds it)
         self.steps[i] = nil
         step(self.value)
+        local finish = self.finish
+        if finish and self.nextStep > self.count then
+            self.finish = nil
+            finish(self.value)
+        end
         return self.nextStep <= self.count
     end
 
@@ -211,8 +226,18 @@ driver:SetScript("OnUpdate", function()
     end
 end)
 
-export const questStarts = LazyData.new("QuestStarts", questStartsSteps)
-export const mapPlaces = LazyData.new("MapPlaces", mapPlacesSteps)
+-- The player's faction ("Horde" or "Alliance"), for the data's own part.
+local function faction(): string?
+    local f = UnitFactionGroup("player")
+    return type(f) == "string" and f or nil
+end
+
+export const questStarts = LazyData.new("QuestStarts", questStartsSteps, function(t: QuestStarts)
+    factionData.mergeQuestStarts(t, faction())
+end)
+export const mapPlaces = LazyData.new("MapPlaces", mapPlacesSteps, function(t: MapPlaces)
+    factionData.mergeMapPlaces(t, faction())
+end)
 export const collectionSources = LazyData.new("CollectionSources", collectionSourcesSteps)
 export const recipeSources = LazyData.new("RecipeSources", recipeSourcesSteps)
 export const flightPaths = LazyData.new("FlightPaths", flightPathsSteps)

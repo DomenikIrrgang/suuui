@@ -5,7 +5,7 @@
 # services, mailboxes, rares, treasure chests) from QuestieDB's latest Forever data:
 # fetches it into a cache outside the repo, then regenerates the data file.
 #   sh tools/update_quest_starts.sh
-# Check the summary line (quests, pins, maps, entrances) and the diff before
+# Check the summary lines (quests, pins, maps, entrances; each faction's own) and the diff before
 # committing; a new QuestieDB layout shows as errors from the generator.
 set -e
 cd "$(dirname "$0")/.."

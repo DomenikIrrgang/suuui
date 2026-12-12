@@ -2,7 +2,9 @@
 # tools/fetch_quest_starts.sh
 # Downloads what tools/gen_quest_starts.lua reads, into a folder outside the
 # repo: QuestieDB's Forever quests, NPCs, objects and items with their corrections
-# (the trace layer too: what players' QuestieTrace recordings show), the enums
+# (the trace layer too: what players' QuestieTrace recordings show; and the
+# dynamic corrections, each faction's values where the Alliance's and the
+# Horde's differ), the enums
 # the corrections use, Forever's area-to-map table and dungeon entrances
 # (github.com/Questie/QuestieDB, no license stated), the Questie addon's quest tag corrections and quest blacklist (github.com/Questie/Questie, no license
 # stated: where the game's elite, dungeon or raid tag is wrong; the Season of Discovery quests), and SOURCES (the
@@ -32,6 +34,7 @@ FILES="
     src/corrections/Forever/traces/foreverQuestTraces.lua src/corrections/Forever/traces/foreverNpcTraces.lua \
     src/corrections/Forever/traces/foreverObjectTraces.lua src/corrections/Forever/traces/foreverItemTraces.lua \
     src/corrections/Forever/traces/foreverQuestRelationTraces.lua \
+    src/corrections/Forever/traces/foreverQuestDynamicTraces.lua \
     src/corrections/Forever/foreverQuestFixes.lua src/corrections/Forever/foreverNPCFixes.lua \
     src/corrections/Forever/foreverObjectFixes.lua src/corrections/Forever/foreverItemFixes.lua \
     support/Forever/Zones/areaIdToUiMapId.lua support/Forever/Zones/dungeons.lua"
