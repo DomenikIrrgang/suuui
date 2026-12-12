@@ -13,7 +13,12 @@
 -- Shared both ways with paladins on SuuUI and on another blessing addon
 -- (Blessings/Sync over the protocol of Blessings/Wire). When another
 -- blessing addon runs on this character SuuUI stays quiet: it listens and
--- shows, read only, sends nothing, and its bar and notes are off.
+-- shows, read only, sends nothing, and its bar and notes are off. With the
+-- talent Reagent Economy your Greaters need no Symbol: SuuUI's hello says
+-- so (again when it is learnt or unlearnt), and the window shows "No
+-- Symbols needed" for you and such SuuUI paladins, auto-assign ranks them
+-- as having endless Symbols; the protocol's Symbol count stays the real
+-- one.
 --
 -- The entry file: the module, its state, its lifecycle; the parts in
 -- Units/Blessings/:
@@ -227,6 +232,7 @@ export class BlessingsModule extends Module<typeof(DEFAULTS)>
                 if p.you then
                     pal.free = self:Get("freeAssign") == true
                     pal.symbols = roster.symbols()
+                    pal.symbolFree = roster.symbolFree()
                 end
             end
         end
@@ -408,7 +414,7 @@ export class BlessingsModule extends Module<typeof(DEFAULTS)>
         end
         local pals: auto.AutoPaladin[] = {}
         for _, p in ipairs(self.store:List()) do
-            pals[#pals + 1] = { name = p.name, symbols = p.symbols }
+            pals[#pals + 1] = { name = p.name, symbols = p.symbols, symbolFree = p.symbolFree }
         end
         local players: auto.AutoPlayer[] = {}
         for _, p in ipairs(self.roster.players) do
@@ -552,6 +558,16 @@ export class BlessingsModule extends Module<typeof(DEFAULTS)>
             end
         end)
         self:OnGameEvent("SPELLS_CHANGED", function()
+            -- Reagent Economy learnt or unlearnt: kept with your Symbols,
+            -- told in a hello (the window's chip, others' auto-assign)
+            local free = roster.symbolFree()
+            local me = self:Me()
+            local mine = me and self.store:Get(me)
+            if mine and free ~= mine.symbolFree then
+                mine.symbolFree = free
+                self.sync:SendHello()
+                self:Changed("state")
+            end
             self:NeedSoon()
         end)
         self:OnGameEvent("BAG_UPDATE_DELAYED", function()

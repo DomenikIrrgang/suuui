@@ -1,7 +1,8 @@
 -- Units/Blessings/Auto.wowlua
 -- Auto-assign (design board "the window"; decided by the user
 -- 2026-12-06). The paladins in order: the most Symbols of Kings first
--- (not told: last), then by name.
+-- (one whose Greaters need none, the talent Reagent Economy, as one with
+-- endless Symbols; not told: last), then by name.
 --   1 paladin   Kings to everyone.
 --   2           The first gives Kings to everyone. The second gives each
 --               class the Greater Blessing most of its players need (Might
@@ -24,7 +25,8 @@ import * as data from "./Data"
 import type BlessingKey from "./Data"
 import type ExceptionEntry from "./Store"
 
-export type AutoPaladin = { name: string, symbols?: number }
+-- symbolFree: their Greaters need no Symbol (the talent Reagent Economy)
+export type AutoPaladin = { name: string, symbols?: number, symbolFree?: boolean }
 export type AutoPlayer = { name: string, class: string, role?: string }
 export type Assignment = {
     classes: { [number]: BlessingKey },
@@ -34,6 +36,19 @@ export type Assignment = {
 
 local ROTATION: BlessingKey[] = { "kings", "might", "wisdom" }
 
+-- The Symbols a paladin with Reagent Economy ranks by: more than anyone
+-- can carry (their Greaters need none), so they come first; two of them
+-- by name.
+export const SYMBOLS_NOT_NEEDED = math.huge
+
+-- The Symbols a paladin ranks by (not told: -1, after 0).
+local function rankSymbols(p: AutoPaladin): number
+    if p.symbolFree then
+        return SYMBOLS_NOT_NEEDED
+    end
+    return p.symbols or -1
+end
+
 -- The paladins in auto-assign's order.
 export function order(paladins: AutoPaladin[]): AutoPaladin[]
     local list: AutoPaladin[] = {}
@@ -41,7 +56,7 @@ export function order(paladins: AutoPaladin[]): AutoPaladin[]
         list[i] = p
     end
     table.sort(list, function(a: AutoPaladin, b: AutoPaladin): boolean
-        local sa, sb = a.symbols or -1, b.symbols or -1
+        local sa, sb = rankSymbols(a), rankSymbols(b)
         if sa ~= sb then
             return sa > sb
         end
@@ -190,7 +205,7 @@ export const RULES: { [number]: { label: string, text: string } } = {
     [1] = { label = "1 paladin", text = "Kings to everyone." },
     [2] = {
         label = "2 paladins",
-        text = "One gives Kings to everyone (whoever has the most Symbols of Kings). The other gives Might to tanks and melee, Wisdom to healers, casters and hunters: each class the Greater Blessing most of its players need, the rest a normal blessing one by one.",
+        text = "One gives Kings to everyone (whoever has the most Symbols of Kings, or needs none). The other gives Might to tanks and melee, Wisdom to healers, casters and hunters: each class the Greater Blessing most of its players need, the rest a normal blessing one by one.",
     },
     [3] = { label = "3 paladins", text = "Kings, Might and Wisdom: one blessing each, to everyone, useful or not." },
     [4] = {

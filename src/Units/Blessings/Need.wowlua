@@ -14,6 +14,14 @@
 -- minutes. A player's exception is a normal blessing on them alone; the
 -- rest of a class gets the class's Greater, cast on one of them (it
 -- reaches everyone of the class within about 80 yards of that player).
+-- The class button's left click casts the Greater on the first of the
+-- class (not an exception) who needs it within range; its right click the
+-- normal blessing on whoever of them within range needs it most: without
+-- it first, then the least time left (a known time before an unknown one,
+-- a tie in the group's order), so it refreshes the shortest even while
+-- everyone still has it. A class with only exceptions: both clicks on the
+-- neediest of them, each their own blessing. Nobody within range: the
+-- first of the class.
 -- The Greater needs a Symbol of Kings, or the Legacy talent Reagent
 -- Economy (it makes Symbols unneeded); without both, or the Greater not
 -- learnt, the class button and Auto buff cast normal blessings one player
@@ -162,6 +170,45 @@ local function near(reader: Reader, spell: string, unit: string): boolean?
     return nil
 end
 
+-- How much a target needs your blessing, for the right click (lower:
+-- more): 0 without it, 1 with a known time left, 2 not known.
+local function urgency(t: Target): number
+    if t.has == false then
+        return 0
+    end
+    if t.has == true and t.left ~= nil then
+        return 1
+    end
+    return 2
+end
+
+-- Whether `a` needs your blessing more than `b` (a tie: not, so the
+-- group's order decides).
+local function needier(a: Target, b: Target): boolean
+    local ua, ub = urgency(a), urgency(b)
+    if ua ~= ub then
+        return ua < ub
+    end
+    return ua == 1 and (a.left :: number) < (b.left :: number)
+end
+
+-- The right click's player of a class's targets that are (or aren't, by
+-- `exceptions`) exceptions: whoever within range (or not known) needs it
+-- most; nobody within range: the first.
+export function neediest(targets: Target[], exceptions: boolean): Target?
+    local best: Target? = nil
+    local first: Target? = nil
+    for _, t in ipairs(targets) do
+        if t.exception == exceptions then
+            first = first or t
+            if t.near ~= false and (not best or needier(t, best :: Target)) then
+                best = t
+            end
+        end
+    end
+    return best or first
+end
+
 -- Everything above, now. `me`: your name; `players`: the group;
 -- `missingUnder`: minutes; `symbols`: your Symbols of Kings.
 export function compute(store: Store, me: string, players: Player[], missingUnder: number, symbols: number, reader: Reader): NeedState
@@ -262,17 +309,13 @@ export function compute(store: Store, me: string, players: Player[], missingUnde
                 c.greater = paid and reader.knows(key, true)
                 c.leftSpell = c.greater and b.greater or b.spell
                 c.leftUnit = chosen.player.unit
+                -- the normal blessing on whoever needs it most
                 c.rightSpell = b.spell
-                c.rightUnit = chosen.player.unit
+                c.rightUnit = (neediest(c.targets, false) or chosen).player.unit
             elseif c.targets[1] then
-                -- only exceptions: their blessing on the first who needs it
-                local t = c.targets[1]
-                for _, x in ipairs(c.targets) do
-                    if x.needs and x.near ~= false then
-                        t = x
-                        break
-                    end
-                end
+                -- only exceptions: their own blessing on whoever needs it
+                -- most, both clicks
+                local t = neediest(c.targets, true) or c.targets[1]
                 c.leftSpell = data.BLESSINGS[t.key].spell
                 c.leftUnit = t.player.unit
                 c.rightSpell = c.leftSpell
