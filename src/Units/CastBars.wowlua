@@ -8,7 +8,13 @@
 -- Placement (2560x1440 reference): your cast bar is 340px wide (240–420 in
 -- the settings; the swing timer follows it), centred on the screen, its top
 -- 316px above the bottom edge, under the Cooldown Manager and over the swing
--- timer. The others hang space-1 under their unit's bar, at its width.
+-- timer. The others hang space-1 under their unit's bar, at its width and
+-- the cast-sm height. The target's can be detached (detachTarget): then it
+-- stands on its own under SuuUI.Root (the target frame's fade and scale
+-- don't touch it), placed by targetPosition at targetWidth × targetHeight,
+-- and runs without the target frame too. In edit mode its mover sits under
+-- the target frame while attached; dragging it away (or the toolbar's
+-- Detach, or the setting) detaches it where it is on screen.
 --
 -- Its settings section is "Cast & swing bars": the swing timer merges its
 -- own groups into it.
@@ -28,6 +34,13 @@ local DEFAULTS = {
     showIcon = true,
     showKick = true,
     playerWidth = 340,
+    -- the target's bar on its own (off: under the target frame); its place
+    -- by default is where it hangs under the target frame's default place,
+    -- at the frame's default width and the attached bar's height (cast-sm)
+    detachTarget = false,
+    targetPosition = { point = "BOTTOM", x = 350, y = 288 } :: Position,
+    targetWidth = 300,
+    targetHeight = 18,
     castTarget = true, -- "Spell › Target" on every cast bar
 }
 
@@ -53,6 +66,18 @@ local function width(name: string): number | string
         return type(w) == "number" and w or "bar-lg"
     end
     return "bar-md"
+end
+
+-- The target's size sliders: only for a detached bar (attached, it is as wide
+-- as the target frame).
+local function targetSizeOff(): (boolean, string?)
+    if not M:Get("showTarget") then
+        return true, "Your target's cast bar is off."
+    end
+    if not M:Get("detachTarget") then
+        return true, "Detach it from the target frame first: attached, it is as wide as the frame."
+    end
+    return false, nil
 end
 
 local SECTION: SettingsSection = {
@@ -83,9 +108,53 @@ local SECTION: SettingsSection = {
             },
         },
         {
+            title = "Target's cast bar",
+            rows = {
+                {
+                    key = "showTarget",
+                    label = "Show",
+                    control = "toggle",
+                    description = "Under the target frame, or where you put it once detached.",
+                },
+                {
+                    key = "detachTarget",
+                    label = "Detach from the target frame",
+                    control = "toggle",
+                    description = "It stays where it is: then move it in edit mode and set its width and height below.",
+                    -- (detached where it is on screen)
+                    set = function(v: unknown): (boolean, string?)
+                        return M:DetachTarget(v == true)
+                    end,
+                },
+                {
+                    key = "targetWidth",
+                    label = "Width",
+                    control = "slider",
+                    min = 200,
+                    max = 420,
+                    step = 10,
+                    unit = "px",
+                    disabled = function(): (boolean, string?)
+                        return targetSizeOff()
+                    end,
+                },
+                {
+                    key = "targetHeight",
+                    label = "Height",
+                    control = "slider",
+                    min = 16,
+                    max = 30,
+                    step = 2,
+                    unit = "px",
+                    disabled = function(): (boolean, string?)
+                        return targetSizeOff()
+                    end,
+                },
+            },
+        },
+        {
             title = "Other cast bars",
             rows = {
-                { key = "showTarget", label = "Target", control = "toggle", description = "Under the target frame." },
                 {
                     key = "showFocus",
                     label = "Focus",
@@ -142,20 +211,11 @@ class CastBarsModule extends Module<typeof(DEFAULTS)>
         })
     end
 
-    function Attach(name: string, frame: Frame?)
-        local key = ATTACH[name]
-        if not key then
-            return
-        end
+    -- A unit's bar, made the first time it is asked for.
+    function BarOf(name: string, parent: Frame): CastBar
         local bar = self.attached[name]
-        if not frame then
-            if bar then
-                bar:Deactivate()
-            end
-            return
-        end
         if not bar then
-            bar = UI.CastBar(frame, name, {
+            bar = UI.CastBar(parent, name, {
                 size = "sm",
                 width = width(name),
                 name = "SuuUI" .. name .. "CastBar",
@@ -164,18 +224,84 @@ class CastBarsModule extends Module<typeof(DEFAULTS)>
             SuuUI.TagInstance(bar, { module = M.id, role = name:lower() })
             self.attached[name] = bar
         end
-        bar:SetParent(frame)
-        bar:SetBarWidth(UI.Size(width(name)))
-        bar:ClearAllPoints()
-        bar:SetPoint("TOPLEFT", frame, "BOTTOMLEFT", 0, -S["space-1"])
+        return bar
+    end
+
+    function Attach(name: string, frame: Frame?)
+        local key = ATTACH[name]
+        if not key then
+            return
+        end
+        local bar = self.attached[name]
+        -- detached, the target's bar stands on its own (without the frame too)
+        local free = name == "target" and self:Get("detachTarget")
+        if not frame and not free then
+            if bar then
+                bar:Deactivate()
+            end
+            return
+        end
+        if free then
+            local root = SuuUI.Root
+            bar = self:BarOf(name, root)
+            local pos = self:Get("targetPosition")
+            bar:SetParent(root)
+            bar:SetBarWidth(self:Get("targetWidth"))
+            bar:SetBarHeight(self:Get("targetHeight"))
+            bar:ClearAllPoints()
+            bar:SetPoint(pos.point, root, pos.point, pos.x, pos.y)
+        elseif frame then
+            bar = self:BarOf(name, frame)
+            bar:SetParent(frame)
+            bar:SetBarWidth(UI.Size(width(name)))
+            if name == "target" then
+                -- (back from detached: the small bar's own height)
+                bar:SetBarHeight(UI.Size("cast-sm"))
+            end
+            bar:ClearAllPoints()
+            bar:SetPoint("TOPLEFT", frame, "BOTTOMLEFT", 0, -S["space-1"])
+        else
+            return
+        end
         bar:SetIconShown(self:Get("showIcon"))
         bar:SetKickShown(self:Get("showKick"))
         bar:SetTargetShown(self:Get("castTarget"))
-        if self:Get(key) then
+        -- (the target's: also hidden in edit mode)
+        if self:Get(key) and not (name == "target" and self:Get("targetPosition").hidden) then
             bar:Activate()
         else
             bar:Deactivate()
         end
+    end
+
+    -- The target's bar detached where it is on screen (its rectangle kept as
+    -- targetPosition; without one, the last saved place), or attached again.
+    function DetachTarget(on: boolean): (boolean, string?)
+        local bar = self.attached.target
+        if on and bar and not self:Get("detachTarget") then
+            local l, b, w, h = SuuUI.EditMode.Rect(bar)
+            if l and b and w and h and w > 0 and h > 0 then
+                local pos = self:Get("targetPosition")
+                local point, x, y = SuuUI.EditMode.AnchorFor(l, b, w, h, pos.pinned and pos.point or nil)
+                pos.point, pos.x, pos.y = point, math.floor(x + 0.5), math.floor(y + 0.5)
+                self:Set("targetPosition", pos)
+            end
+        end
+        return self:Set("detachTarget", on)
+    end
+
+    -- Edit mode's drop of the target's bar: attached, dragging it away
+    -- detaches it at the drop; detached, edit mode saves it as any frame.
+    function DroppedTarget(l: number, b: number, w: number, h: number): boolean
+        if self:Get("detachTarget") then
+            return false
+        end
+        local pos = self:Get("targetPosition")
+        local point, x, y = SuuUI.EditMode.AnchorFor(l, b, w, h, pos.pinned and pos.point or nil)
+        pos.point, pos.x, pos.y = point, math.floor(x + 0.5), math.floor(y + 0.5)
+        self:Set("targetPosition", pos)
+        self:Set("detachTarget", true)
+        return true
     end
 
     function ApplyOptions()
@@ -229,6 +355,8 @@ class CastBarsModule extends Module<typeof(DEFAULTS)>
             self.player = player
             self.attached = {}
         end
+        -- (made now: edit mode moves it; Attach puts it in its place)
+        local target = self:BarOf("target", SuuUI.GetAnchor("target") or SuuUI.Root)
         -- (shown only while you cast)
         self:RegisterMover(player, {
             key = "playerPosition",
@@ -239,11 +367,46 @@ class CastBarsModule extends Module<typeof(DEFAULTS)>
             end,
         })
         self:Watch("showPlayer", SuuUI.EditMode.Refresh)
+        -- The target's: under the target frame while attached (dragged away,
+        -- it detaches there), on its own once detached. Shown only while it
+        -- casts.
+        self:RegisterMover(target, {
+            key = "targetPosition",
+            label = "Target's cast bar",
+            managedShow = true,
+            enabled = function()
+                return self:Get("showTarget") and (self:Get("detachTarget") or SuuUI.GetAnchor("target") ~= nil)
+            end,
+            place = function()
+                self:Attach("target", SuuUI.GetAnchor("target"))
+            end,
+            onDrop = function(l: number, b: number, w: number, h: number): boolean
+                return self:DroppedTarget(l, b, w, h)
+            end,
+            -- attached again, at the default place and size
+            reset = function()
+                self:ResetAll({ "detachTarget", "targetPosition", "targetWidth", "targetHeight" })
+            end,
+            action = {
+                label = function()
+                    return self:Get("detachTarget") and "Attach to target frame" or "Detach"
+                end,
+                onClick = function()
+                    self:DetachTarget(not self:Get("detachTarget"))
+                end,
+            },
+        })
+        self:WatchAll({ "showTarget", "detachTarget" }, function()
+            SuuUI.EditMode.Refresh()
+        end)
         self:RegisterSettings(SECTION)
         self:ApplyOptions()
 
         self:On("SUUUI_ANCHOR_CHANGED", function(_, name, frame)
             self:Attach(name, frame)
+            if name == "target" then
+                SuuUI.EditMode.Refresh()
+            end
         end)
         -- the target's bar follows the target frame's width, live
         self:On("SUUUI_SETTING_CHANGED", function(_, namespace, key)
@@ -264,6 +427,10 @@ class CastBarsModule extends Module<typeof(DEFAULTS)>
             "castTarget",
             "playerWidth",
             "playerPosition",
+            "detachTarget",
+            "targetPosition",
+            "targetWidth",
+            "targetHeight",
         }, function()
             self:ApplyOptions()
         end)

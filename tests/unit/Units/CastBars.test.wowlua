@@ -1,7 +1,9 @@
 -- Units/CastBars: your cast bar (Blizzard's hidden, its width, the
 -- options on it, off and hidden in edit mode) and the cast bars under the
 -- target, focus and boss frames (their switches, their width, a frame
--- gone); the settings live; turned off through the registry.
+-- gone); the target's detached (on its own place and size, kept where it
+-- was, attached again, its settings rows, its edit-mode mover, hidden with
+-- no target); the settings live; turned off through the registry.
 
 import test, expect, afterEach from "wowlua:test"
 import * as mock from "wowlua:mock"
@@ -10,15 +12,65 @@ import internal M from "/Units/CastBars"
 import internal M as unitFrames from "/Units/UnitFrames"
 import expectNoErrors, holdings, NOTHING from "../../helpers"
 import type AnyModule from "/Core/Modules"
+import type CastBar from "/Core/API"
 import * as settings from "/Core/Settings"
 import * as modules from "/Core/Modules"
 import internal ownOf from "/Core/Modules"
 import * as frames from "wowlua:frames"
+import internal SECTION from "/Units/CastBars"
+import internal moverList from "/EditMode/EditMode"
+import type Mover from "/EditMode/EditMode"
+import * as editMode from "/EditMode/EditMode"
+import type RowDef from "/SettingsUI/Registry"
+
+local units: mock.MockUnit[] = {}
+
+-- A hostile unit, targeted (the target frame shows).
+local function targetWolf(): mock.MockUnit
+    local w = mock.spawnUnit({ name = "Wolf", level = 10, reaction = "hostile", health = 800, healthMax = 1000 })
+    units[#units + 1] = w
+    mock.player:target(w)
+    mock.advanceFrames(1)
+    return w
+end
+
+-- The target's bar and its edit-mode mover.
+local function targetBar(): CastBar
+    return assert(M.attached.target)
+end
+local function targetMover(): Mover
+    for _, m in ipairs(moverList) do
+        if m.frame == targetBar() then
+            return m
+        end
+    end
+    error("no mover for the target's cast bar")
+end
+
+-- The settings rows by key.
+local function row(key: string): RowDef
+    for _, g in ipairs(assert(SECTION.groups)) do
+        for _, r in ipairs(g.rows) do
+            if r.key == key then
+                return r
+            end
+        end
+    end
+    error("no row " .. key)
+end
 
 @afterEach
 local function cleanup()
     if InCombatLockdown() then
         mock.player:leaveCombat()
+    end
+    SuuUI.EditMode.Exit()
+    if #units > 0 then
+        mock.player:target(nil)
+        for _, u in ipairs(units) do
+            u:despawn()
+        end
+        units = {}
     end
     M:ResetAll({
         "showPlayer",
@@ -30,6 +82,10 @@ local function cleanup()
         "castTarget",
         "playerWidth",
         "playerPosition",
+        "detachTarget",
+        "targetPosition",
+        "targetWidth",
+        "targetHeight",
     })
     unitFrames:Reset("width")
     mock.advanceFrames(2)
@@ -124,6 +180,181 @@ local function frameGone()
     M:Attach("party1", UIParent)
     expect(M.attached.party1).toBeNil()
     M:Attach("focus", SuuUI.GetAnchor("focus"))
+end
+
+@test("the target's bar detached: on SuuUI.Root at targetPosition, at its own width and height, live")
+local function detached()
+    local bar = targetBar()
+    M:Set("targetPosition", { point = "CENTER", x = 100, y = -50 })
+    M:Set("detachTarget", true)
+    expect(bar:GetParent()).toBe(SuuUI.Root)
+    local point, rel, relPoint, x, y = bar:GetPoint()
+    expect({ point, relPoint, x, y }).toEqual({ "CENTER", "CENTER", 100, -50 })
+    expect(rel).toBe(SuuUI.Root)
+    expect(bar:GetWidth()).toBe(300)
+    expect(bar:GetHeight()).toBe(18)
+    expect(bar.active).toBe(true)
+    M:Set("targetWidth", 360)
+    M:Set("targetHeight", 26)
+    expect(bar:GetWidth()).toBe(360)
+    expect(bar:GetHeight()).toBe(26)
+    expect({ assert(bar.icon):GetSize() }).toEqual({ 26, 26 })
+    M:Set("targetPosition", { point = "BOTTOM", x = 0, y = 400 })
+    expect((bar:GetPoint())).toBe("BOTTOM")
+    -- the target frame's width no longer reaches it
+    unitFrames:Set("width", 280)
+    mock.advanceFrames(1)
+    expect(bar:GetWidth()).toBe(360)
+    -- without the target frame it keeps running
+    M:Attach("target", nil)
+    expect(bar.active).toBe(true)
+    M:Attach("target", SuuUI.GetAnchor("target"))
+    -- hidden in edit mode: not running
+    M:Set("targetPosition", { point = "BOTTOM", x = 0, y = 400, hidden = true })
+    expect(bar.active).toBe(false)
+end
+
+@test("detached where it is on screen; attached again under the frame, at its width and height, following it")
+local function detachInPlace()
+    targetWolf()
+    local bar = targetBar()
+    local frame = assert(SuuUI.GetAnchor("target"))
+    local l, b, w, h = SuuUI.EditMode.Rect(bar)
+    expect(l ~= nil).toBe(true)
+    expect(M:DetachTarget(true)).toBe(true)
+    expect(M:Get("detachTarget")).toBe(true)
+    expect(bar:GetParent()).toBe(SuuUI.Root)
+    local l2, b2, w2, h2 = SuuUI.EditMode.Rect(bar)
+    expect(assert(l2)).toBeCloseTo(assert(l), 1)
+    expect(b2).toBeCloseTo(b, 1)
+    expect(w2).toBeCloseTo(w, 1)
+    expect(h2).toBeCloseTo(h, 1)
+    -- detaching again changes nothing
+    local pos = M:Get("targetPosition")
+    M:DetachTarget(true)
+    expect(M:Get("targetPosition")).toEqual(pos)
+    -- attached: under the frame as before
+    M:Set("targetHeight", 28)
+    M:DetachTarget(false)
+    expect(bar:GetParent()).toBe(frame)
+    local point, rel, relPoint, x, y = bar:GetPoint()
+    expect({ point, relPoint, x, y }).toEqual({ "TOPLEFT", "BOTTOMLEFT", 0, -SuuUI.Tokens.space["space-1"] })
+    expect(rel).toBe(frame)
+    expect(bar:GetHeight()).toBe(SuuUI.UI.Size("cast-sm"))
+    unitFrames:Set("width", 300)
+    mock.advanceFrames(1)
+    expect(bar:GetWidth()).toBe(300)
+    unitFrames:Set("width", 260)
+    mock.advanceFrames(1)
+    expect(bar:GetWidth()).toBe(260)
+end
+
+@test("the target's rows: Detach keeps it in place; width and height only for a detached bar, with the reason")
+local function targetRows()
+    targetWolf()
+    local width, height = row("targetWidth"), row("targetHeight")
+    local off, why = assert(width.disabled)()
+    expect(off).toBe(true)
+    expect(why).toBe("Detach it from the target frame first: attached, it is as wide as the frame.")
+    expect((assert(height.disabled)())).toBe(true)
+    local l = SuuUI.EditMode.Rect(targetBar())
+    expect(assert(row("detachTarget").set)(true)).toBe(true)
+    expect(M:Get("detachTarget")).toBe(true)
+    expect(assert(SuuUI.EditMode.Rect(targetBar()))).toBeCloseTo(assert(l), 1)
+    expect((assert(width.disabled)())).toBe(false)
+    expect((assert(height.disabled)())).toBe(false)
+    M:Set("showTarget", false)
+    off, why = assert(height.disabled)()
+    expect(off).toBe(true)
+    expect(why).toBe("Your target's cast bar is off.")
+    assert(row("detachTarget").set)(false)
+    expect(M:Get("detachTarget")).toBe(false)
+end
+
+@test("its edit-mode mover: with the bar on; Detach and Attach to target frame; a drag away detaches; Reset attaches")
+local function mover()
+    targetWolf()
+    local m = targetMover()
+    expect(m.label).toBe("Target's cast bar")
+    expect(m.key).toBe("targetPosition")
+    expect(m.managedShow).toBe(true)
+    expect(assert(m.enabled)()).toBe(true)
+    M:Set("showTarget", false)
+    expect(assert(m.enabled)()).toBe(false)
+    M:Set("showTarget", true)
+    -- (the layout check leaves it to the target frame: it places itself)
+    for _, info in ipairs(editMode.movers()) do
+        if info.frame == targetBar() then
+            expect(info.custom).toBe(true)
+        end
+    end
+    local action = assert(m.action)
+    expect(action.label()).toBe("Detach")
+    action.onClick()
+    expect(M:Get("detachTarget")).toBe(true)
+    expect(action.label()).toBe("Attach to target frame")
+    -- detached, a drop is edit mode's own
+    expect(assert(m.onDrop)(100, 100, 300, 18)).toBe(false)
+    action.onClick()
+    expect(M:Get("detachTarget")).toBe(false)
+    expect(targetBar():GetParent()).toBe(SuuUI.GetAnchor("target"))
+    -- attached, dragged away: detached at the drop
+    expect(assert(m.onDrop)(200, 600, 300, 18)).toBe(true)
+    expect(M:Get("detachTarget")).toBe(true)
+    local l, b = SuuUI.EditMode.Rect(targetBar())
+    expect(assert(l)).toBeCloseTo(200, 1)
+    expect(b).toBeCloseTo(600, 1)
+    -- Reset: attached again, the place and size back
+    M:Set("targetWidth", 380)
+    assert(m.onReset)()
+    expect(M:Get("detachTarget")).toBe(false)
+    expect(M:Get("targetWidth")).toBe(300)
+    expect(settings.isDefault("castbars", "targetPosition")).toBe(true)
+    expect(targetBar():GetParent()).toBe(SuuUI.GetAnchor("target"))
+    assert(m.customPlace)()
+end
+
+@test("in edit mode: dragging the attached bar away detaches it at the drop; dragging it again moves it")
+local function editModeDrag()
+    targetWolf()
+    local bar = targetBar()
+    local m = targetMover()
+    SuuUI.EditMode.Enter()
+    mock.advanceFrames(1)
+    local o = assert(m.overlay)
+    expect(o:IsShown()).toBe(true)
+    local _, b = SuuUI.EditMode.Rect(bar)
+    local s = o:GetEffectiveScale()
+    mock.drag(o, 0, 200 * s)
+    expect(M:Get("detachTarget")).toBe(true)
+    expect(bar:GetParent()).toBe(SuuUI.Root)
+    local _, b2 = SuuUI.EditMode.Rect(bar)
+    expect(math.abs(assert(b2) - (assert(b) + 200)) <= 4).toBe(true)
+    -- detached: an ordinary mover
+    local y = M:Get("targetPosition").y
+    mock.drag(o, 0, 40 * s)
+    -- (on the snap grid)
+    expect(math.abs(M:Get("targetPosition").y - (y + 40)) <= 4).toBe(true)
+    SuuUI.EditMode.Exit()
+end
+
+@test("detached, it shows while the target casts and hides when the target goes away")
+local function detachedHides()
+    local w = targetWolf()
+    M:Set("detachTarget", true)
+    local bar = targetBar()
+    expect(bar:IsShown()).toBe(false)
+    w:castSpell(133, { castTime = 2 })
+    expect(bar:IsShown()).toBe(true)
+    mock.player:target(nil)
+    expect(bar:IsShown()).toBe(false)
+    mock.player:target(w)
+    w:castSpell(133, { castTime = 2 })
+    expect(bar:IsShown()).toBe(true)
+    local other = mock.spawnUnit({ name = "Boar", level = 10, reaction = "hostile" })
+    units[#units + 1] = other
+    mock.player:target(other)
+    expect(bar:IsShown()).toBe(false)
 end
 
 -- (last: the module off) Cast bars is reloadToToggle: the registry turns
