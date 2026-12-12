@@ -1,8 +1,8 @@
 -- UI/WindowSkin/Chrome: Blizzard windows in SuuUI's window look, on
 -- Blizzard's own frames (ButtonFrameTemplate, PanelTabButtonTemplate): the
 -- header, the close button, the key chip, the tabs (labels, short labels,
--- selected and disabled), combat with protected windows and
--- isCoveredByWindow.
+-- selected and disabled), combat with protected windows, a movable
+-- window's drag by its header and isCoveredByWindow.
 
 import test, expect, afterEach from "wowlua:test"
 import * as mock from "wowlua:mock"
@@ -571,4 +571,77 @@ local function windowSecret()
         return mock.secret(500)
     end)
     expect(isCoveredByWindow(p)).toBe(false)
+end
+
+@test("movable: the header drags the window, and where it's let go is kept")
+local function movable()
+    local f = window(300)
+    local chrome = skinWindow(f, { movable = true })
+    expect(chrome.movable).toBe(true)
+    expect(chrome.head:IsMouseEnabled()).toBe(true)
+    local start, stop = mock.spy(), mock.spy()
+    mock.stub(f, "StartMoving", start)
+    mock.stub(f, "StopMovingOrSizing", stop)
+    mock.script(chrome.head, "OnDragStart", "LeftButton")
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(chrome.dragging).toBe(true)
+    expect(f:IsMovable()).toBe(true)
+    f:ClearAllPoints()
+    f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", 100, 500)
+    mock.script(chrome.head, "OnDragStop")
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(chrome.dragging).toBe(false)
+    local es = f:GetEffectiveScale()
+    local at = assert(chrome.moved)
+    expect(at.x).toBeCloseTo(100 * es)
+    expect(at.y).toBeCloseTo(500 * es)
+    -- a stop without a start: nothing
+    mock.script(chrome.head, "OnDragStop")
+    expect(stop).toHaveBeenCalledTimes(1)
+    -- MakeMovable again: nothing new
+    chrome:MakeMovable()
+    expect(chrome.movable).toBe(true)
+end
+
+@test("movable: closed while held, the drag ends there")
+local function movableClosed()
+    local f = window(300)
+    local chrome = skinWindow(f, { movable = true })
+    mock.script(chrome.head, "OnDragStart", "LeftButton")
+    f:ClearAllPoints()
+    f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", 120, 400)
+    f:Hide()
+    expect(chrome.dragging).toBe(false)
+    expect(chrome.moved).never.toBeNil()
+end
+
+@test("movable: a protected window isn't dragged in combat")
+local function movableCombat()
+    local f = window(300)
+    local chrome = skinWindow(f, { movable = true })
+    chrome.protected = true
+    local start = mock.spy()
+    mock.stub(f, "StartMoving", start)
+    mock.player:enterCombat()
+    mock.script(chrome.head, "OnDragStart", "LeftButton")
+    expect(start).never.toHaveBeenCalled()
+    expect(chrome.dragging).toBe(false)
+    -- held when the fight began: let go, nothing kept
+    mock.player:leaveCombat()
+    mock.script(chrome.head, "OnDragStart", "LeftButton")
+    mock.player:enterCombat()
+    mock.script(chrome.head, "OnDragStop")
+    expect(chrome.dragging).toBe(false)
+    expect(chrome.moved).toBeNil()
+    mock.player:leaveCombat()
+    chrome.protected = false
+end
+
+@test("not movable: the header takes no mouse")
+local function notMovable()
+    local f = window(300)
+    local chrome = skinWindow(f, {})
+    expect(chrome.movable).toBe(false)
+    expect(chrome.head:IsMouseEnabled()).toBe(false)
+    expect(chrome.moved).toBeNil()
 end

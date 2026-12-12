@@ -21,7 +21,7 @@ import tabMarker, TabMarker from "/UI/TabMarker"
 import markOwn from "/UI/Reskin"
 import showTooltip, hideTooltip from "/UI/Tooltip"
 import * as frames from "wowlua:frames"
-import add from "/UI/WindowSkin/Row"
+import add, layout from "/UI/WindowSkin/Row"
 import type SecurePlacer from "/UI/WindowSkin/SecurePlacement"
 
 local S = T.space
@@ -49,6 +49,9 @@ export type WindowSkinOptions = {
     -- no theme pattern on its ground (surface-pattern): the character
     -- window (asked 2026-11-12)
     plain?: boolean,
+    -- dragged by its header (0.52): the professions window (asked
+    -- 2026-12-12); once moved it stays there, out of the row and the middle
+    movable?: boolean,
 }
 
 -- A tab of the window's (chrome:SetTabs).
@@ -264,6 +267,12 @@ export class WindowChrome
     cutW: number = 0
     -- a protected one to place once the fight ends
     placeAfterCombat: boolean? = nil
+    -- dragged by its header (`movable`); where it was put, its top left in
+    -- screen units (left and top times its effective scale): the row leaves
+    -- it there
+    movable: boolean = false
+    moved: { x: number, y: number }? = nil
+    dragging: boolean = false
     -- its secure placer (securePlacement)
     placer: SecurePlacer? = nil
     -- what a module adds to a window it skins (Units/Windows): the guild
@@ -374,6 +383,9 @@ export class WindowChrome
         draw.paintFill(self.rule, "gilt-faint")
         self.rule:SetHeight(1)
         self:PlaceHead(true)
+        if o.movable then
+            self:MakeMovable()
+        end
 
         hookScript(frame, "OnSizeChanged", function()
             self:LayoutTabs()
@@ -418,6 +430,61 @@ export class WindowChrome
     -- Protected and in combat lockdown: nothing of it moves now.
     function Locked(): boolean
         return InCombatLockdown() and self:IsProtected()
+    end
+
+    -- Dragged by its header (`movable`): where it's let go it stays, out of
+    -- the row and the middle (Row's layout puts it back there when Blizzard
+    -- places it again), until the UI loads again. A protected one doesn't
+    -- move in combat.
+    function MakeMovable()
+        if self.movable then
+            return
+        end
+        self.movable = true
+        local frame, head = self.frame, self.head
+        head:EnableMouse(true)
+        head:RegisterForDrag("LeftButton")
+        head:SetScript("OnDragStart", function()
+            if self:Locked() then
+                return
+            end
+            frame:SetMovable(true)
+            self.dragging = true
+            frame:StartMoving()
+        end)
+        head:SetScript("OnDragStop", function()
+            self:StopDrag()
+        end)
+        -- (closed while held: Esc, the key)
+        hookScript(frame, "OnHide", function()
+            self:StopDrag()
+        end)
+    end
+
+    -- The drag ended: where the window is now is kept, and the row lays out
+    -- again (keeping its header on the screen).
+    function StopDrag()
+        if not self.dragging then
+            return
+        end
+        self.dragging = false
+        local frame = self.frame
+        if self:Locked() then
+            return
+        end
+        frame:StopMovingOrSizing()
+        -- (SuuUI keeps the place, not the game's layout cache)
+        if frame:GetName() and frame:IsMovable() then
+            frame:SetUserPlaced(false)
+        end
+        local left, top = frame:GetLeft(), frame:GetTop()
+        if left and top then
+            local es = frame:GetEffectiveScale()
+            self.moved = { x = left * es, y = top * es }
+        end
+        if self.under then
+            layout()
+        end
     end
 
     function SetTabs(list: SkinTab[])
