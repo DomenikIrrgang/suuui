@@ -4,7 +4,8 @@
 -- normal one on the right click; normal blessings without a Symbol of
 -- Kings, "N"; the Greater with none under the talent Reagent Economy, no
 -- Symbol count then); each class's list of secure buttons; Auto buff's spell and
--- unit, "Next:" beside it, and its key onto the button; in combat the
+-- unit, "Next:" beside it, and its key onto the button (a left click);
+-- its right click the normal blessing on the group's neediest; in combat the
 -- attributes kept, counts gone, "Kept:"; always shown for a paladin, quiet
 -- hides it; a row or a column, the lists opening to the side that fits;
 -- its edit mode mover; the settings' preview; the Button size setting
@@ -174,9 +175,59 @@ local function autoBuff()
     auto:HookScript("OnClick", function()
         clicks += 1
     end)
+    local pressed: string? = nil
+    auto:HookScript("OnClick", function(_, button: string)
+        pressed = button
+    end)
     mock.pressKey("SHIFT-F")
     expect(clicks > 0).toBe(true)
+    -- the left button's: the key casts the next blessing, not the right click's
+    expect(pressed).toBe("LeftButton")
     keys.bind(keys.AUTO_BINDING, nil)
+end
+
+@test("Auto buff's right click: the normal blessing on the group's neediest; the left attributes unchanged; kept in combat")
+local function autoRight()
+    local priest, mage = party(true)
+    local b = bar()
+    local auto = assert(b.auto)
+    -- nobody blessed: the priest first in the group's order, both clicks
+    expect(auto:GetAttribute("type2")).toBe("spell")
+    expect(auto:GetAttribute("spell2")).toBe("Blessing of Kings")
+    expect(auto:GetAttribute("unit2")).toBe("party1")
+    -- the priest's Greater ends in 100s, you have an hour, the mage none:
+    -- the left click refreshes the priest's Greater, the right click the
+    -- mage, who lacks it
+    local short = priest:applyAura({ spellId = GREATER_KINGS, name = "Greater Blessing of Kings", duration = 100, sourceUnit = "player", isHelpful = true })
+    local mine = mock.player:applyAura({ spellId = GREATER_KINGS, name = "Greater Blessing of Kings", duration = 3600, sourceUnit = "player", isHelpful = true })
+    M:ReadNeed()
+    mock.advanceFrames(2)
+    expect(auto:GetAttribute("type")).toBe("spell")
+    expect(auto:GetAttribute("spell")).toBe("Greater Blessing of Kings")
+    expect(auto:GetAttribute("unit")).toBe("party1")
+    expect(auto:GetAttribute("type2")).toBe("spell")
+    expect(auto:GetAttribute("spell2")).toBe("Blessing of Kings")
+    expect(auto:GetAttribute("unit2")).toBe("party2")
+    -- everyone blessed: nothing next, the right click still on the least
+    -- time left (the priest)
+    mage:applyAura({ spellId = GREATER_KINGS, name = "Greater Blessing of Kings", duration = 3600, sourceUnit = "player", isHelpful = true })
+    priest:removeAura(short)
+    priest:applyAura({ spellId = GREATER_KINGS, name = "Greater Blessing of Kings", duration = 1200, sourceUnit = "player", isHelpful = true })
+    M:ReadNeed()
+    mock.advanceFrames(2)
+    expect(auto:GetAttribute("type")).toBeNil()
+    expect(auto:GetAttribute("type2")).toBe("spell")
+    expect(auto:GetAttribute("unit2")).toBe("party1")
+    -- in combat: kept as prepared before the pull
+    mock.player:enterCombat()
+    mock.advanceFrames(2)
+    mage:applyAura({ spellId = GREATER_KINGS, name = "Greater Blessing of Kings", duration = 10, sourceUnit = "player", isHelpful = true })
+    M:ReadNeed()
+    mock.advanceFrames(2)
+    expect(auto:GetAttribute("unit2")).toBe("party1")
+    expect(auto:GetAttribute("spell2")).toBe("Blessing of Kings")
+    mock.player:leaveCombat()
+    mock.player:removeAura(mine)
 end
 
 @test("no Symbol of Kings: normal blessings, the N flag, Symbols 0 in amber")

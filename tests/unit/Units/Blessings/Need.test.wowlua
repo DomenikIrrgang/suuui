@@ -6,7 +6,9 @@
 -- on whoever needs it within range, normal without a Symbol unless the
 -- talent Reagent Economy makes it unneeded; the right click on whoever
 -- needs it most: missing, then the least time left); exceptions
--- as normal blessings; out of range skipped; secret values not known.
+-- as normal blessings; out of range skipped; secret values not known;
+-- Auto buff's right click (`single`): the normal blessing on whoever of
+-- the whole group needs one most, by the same ranking.
 
 import test, expect, afterEach from "wowlua:test"
 import * as mock from "wowlua:mock"
@@ -339,4 +341,83 @@ local function neediestNone()
     local st = need.compute(s, "Aldric", PRIESTS, 5, 12, rig({}, {}, true))
     expect(need.neediest(st.classes[1].targets, true)).toBeNil()
     expect(assert(need.neediest(st.classes[1].targets, false)).player.name).toBe("Ysolde")
+end
+
+@test("Auto buff's right click: missing beats less time across classes, the normal blessing; the left click keeps the first in need")
+local function singleMissingFirst()
+    local s = kingsStore()
+    local auras: { [string]: Aura[] } = {
+        player = kingsLeft(3000),
+        party1 = kingsLeft(200),
+        party2 = kingsLeft(3000),
+    }
+    local st = need.compute(s, "Aldric", PLAYERS, 5, 12, rig(auras, {}, true))
+    -- the left click: Ysolde, the first in need (ending within 5 minutes)
+    local nx = assert(st.next)
+    expect(nx.target.player.name).toBe("Ysolde")
+    expect(nx.spell).toBe("Greater Blessing of Kings")
+    -- the right click: Kaelith (a mage) lacks it, before Ysolde's 200s
+    local one = assert(st.single)
+    expect(one.target.player.name).toBe("Kaelith")
+    expect(one.greater).toBe(false)
+    expect(one.spell).toBe("Blessing of Kings")
+    -- Kaelith out of range: Ysolde, the least time left
+    st = need.compute(s, "Aldric", PLAYERS, 5, 12, rig(auras, { party3 = true }, true))
+    expect(assert(st.single).target.player.name).toBe("Ysolde")
+end
+
+@test("Auto buff's right click: everyone blessed, the least time left across classes; ties in group order; a known time first")
+local function singleLeastTime()
+    local s = kingsStore()
+    local auras: { [string]: Aura[] } = {
+        player = kingsLeft(900),
+        party1 = kingsLeft(3000),
+        party2 = kingsLeft(2000),
+        party3 = kingsLeft(900),
+    }
+    local st = need.compute(s, "Aldric", PLAYERS, 5, 12, rig(auras, {}, true))
+    -- nobody needs it: nothing next for the left click
+    expect(st.next).toBeNil()
+    -- you and Kaelith tie: the paladins come before the mages
+    local one = assert(st.single)
+    expect(one.target.player.name).toBe("Aldric")
+    expect(one.spell).toBe("Blessing of Kings")
+    -- you out of range: Kaelith
+    st = need.compute(s, "Aldric", PLAYERS, 5, 12, rig(auras, { player = true }, true))
+    expect(assert(st.single).target.player.name).toBe("Kaelith")
+    -- no known end on either: Oren's known 2000s first
+    auras.player = { { spellId = 20217, expirationTime = 0 } }
+    auras.party3 = { { spellId = 20217, expirationTime = 0 } }
+    st = need.compute(s, "Aldric", PLAYERS, 5, 12, rig(auras, {}, true))
+    expect(assert(st.single).target.player.name).toBe("Oren")
+end
+
+@test("Auto buff's right click: an exception gets their own blessing; nobody within range, nothing")
+local function singleException()
+    local s = kingsStore()
+    s:SetException("Aldric", "Oren", 3, "might")
+    local auras: { [string]: Aura[] } = {
+        player = kingsLeft(3000),
+        party1 = kingsLeft(3000),
+        party3 = kingsLeft(400),
+    }
+    local st = need.compute(s, "Aldric", PLAYERS, 5, 12, rig(auras, {}, true))
+    -- Oren lacks his Might: his own blessing, normal
+    local one = assert(st.single)
+    expect(one.target.player.name).toBe("Oren")
+    expect(one.greater).toBe(false)
+    expect(one.spell).toBe("Blessing of Might")
+    -- Oren blessed for long: Kaelith's Kings has the least left
+    auras.party2 = { { spellId = 19740, expirationTime = 1000 + 3000 } }
+    st = need.compute(s, "Aldric", PLAYERS, 5, 12, rig(auras, {}, true))
+    one = assert(st.single)
+    expect(one.target.player.name).toBe("Kaelith")
+    expect(one.spell).toBe("Blessing of Kings")
+    -- nobody within range: no right click (and nothing next)
+    local far = { player = true, party1 = true, party2 = true, party3 = true }
+    st = need.compute(s, "Aldric", PLAYERS, 5, 12, rig({}, far, true))
+    expect(st.single).toBeNil()
+    expect(st.next).toBeNil()
+    -- not in the store: none
+    expect(need.compute(Store.new(), "Aldric", PLAYERS, 5, 12, rig({}, {}, true)).single).toBeNil()
 end
