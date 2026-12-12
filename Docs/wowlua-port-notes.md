@@ -286,6 +286,20 @@ list brought to the front covered the held button once a row was lit).
 Addon buttons unpins a held button and pins it again on release; its test
 gives the test button its own flag methods.
 
+<a id="v12"></a>
+
+### V12. Mock auras carry no `isBossAura`; every spell's aura secrecy is "contextually secret" (to compare in game)
+
+In `wowlua test` (0.13.17) `unit:applyAura({ …, isBossAura = true })` gives
+an aura whose `isBossAura` reads false, so an engine aura container filtered
+with `candidateFilters.isBossAura` (or `isBossOrRoleAura`) never shows it.
+`C_Secrets.GetSpellAuraSecrecy` answers 2 (contextually secret) for every
+spell tried, Recently Bandaged and Forbearance too; Blizzard_AuraContainer
+lets a spell list match a debuff on a friendly unit only for a "never
+secret" spell, so in the VM no spell-listed debuff on a group member shows.
+`/suu probe bossdebuffs` records both in game (`spellInfo`, the grid's B and
+R columns); its tests check only what the engine answered, not what shows.
+
 ## 2. Compiler and tooling issues
 
 C1–C3 are the original entries. Entries marked *pattern* are by the spec, not

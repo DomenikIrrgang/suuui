@@ -1,0 +1,230 @@
+-- Diagnostics/BossDebuffsProbe: "/suu probe bossdebuffs" draws a grid of
+-- engine aura containers (one row per unit, one column per way of asking
+-- the engine for debuffs) and records what the engine answered: each
+-- column's group, the spells' secrecy, the aura sounds, what addon code
+-- reads of the units' debuffs, the encounter events, the swaps of a list
+-- (typed, at ENCOUNTER_START and _END), live list changes and blocked
+-- actions. (The emulated client's auras carry no isBossAura, and its
+-- engine buttons are forbidden, so whether icons show is for the game:
+-- Docs/wowlua-port-notes.md V12.)
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import field from "wowlua:table"
+import * as DB from "/Core/DB"
+import * as probe from "/Diagnostics/BossDebuffsProbe"
+import type Store, SwapResult from "/Diagnostics/BossDebuffsProbe"
+import internal bump from "/Diagnostics/BossDebuffsProbe"
+import expectNoErrors from "../../helpers"
+
+local function store(): Store
+    return assert(field(DB.probe, "bossDebuffs")) :: Store
+end
+
+local function lastSwap(): SwapResult
+    local s = store().swaps
+    return assert(s[#s])
+end
+
+local function lastListChange(): SwapResult
+    local s = store().listChanges
+    return assert(s[#s])
+end
+
+local function printedText(): string
+    return table.concat(mock.printed(), "\n")
+end
+
+@afterEach
+local function cleanup()
+    probe.command("reset")
+    if InCombatLockdown() then
+        mock.player:leaveCombat()
+    end
+    if IsInGroup() then
+        mock.group:leave()
+    end
+    expectNoErrors()
+end
+
+@test("run: a row per unit, every column's group taken, the spells' secrecy, the sounds, what addon code reads")
+local function run()
+    local mate = mock.spawnUnit({ name = "Seraphe", class = "PRIEST", player = true, reaction = "friendly" })
+    mock.group:add(mate)
+    mate:applyAura({ spellId = 11196, name = "Recently Bandaged", harmful = true, duration = 60 })
+    probe.command("")
+    expect(probe.isArmed()).toBe(true)
+    expect(probe.gridShown()).toBe(true)
+    local rows = probe.gridRows()
+    expect(#rows).toBe(2)
+    expect(rows[1].unit).toBe("player")
+    expect(rows[2].unit).toBe("party1")
+    local s = store()
+    expect(s.runs).toBe(1)
+    -- every column but "N" (made only when swapped) took its group
+    for _, col in ipairs(probe.COLUMNS) do
+        if col.key ~= "swapNew" then
+            expect(s.added[col.key]).toBe("ok")
+        end
+    end
+    expect(s.added.highlightList).toBe("ok")
+    expect(s.added.highlightBoss).toBe("ok")
+    expect(s.highlight.listAnimation).never.toBeNil()
+    expect(s.highlight.listOnShow).toBe("ok")
+    -- the spells: names and secrecy
+    expect((s.spellInfo["11196"] or ""):find("Recently Bandaged", 1, true)).never.toBeNil()
+    expect((s.spellInfo["11196"] or ""):find("secret", 1, true)).never.toBeNil()
+    -- a sound per unit and spell
+    expect(s.sound.registered).toBe(tostring(2 * #probe.DEFAULT_SPELLS))
+    expect(s.sound.failed).toBe("0")
+    -- out of combat addon code reads the listed debuff
+    expect((s.truth.party1 or ""):find("listed: 11196", 1, true)).never.toBeNil()
+    expect((s.truth.player or ""):find("0 debuffs", 1, true)).never.toBeNil()
+    expect(s.inProgress["C_InstanceEncounter.IsEncounterInProgress"]).never.toBeNil()
+    expect(s.inProgress.IsEncounterInProgress).never.toBeNil()
+    expect(printedText():find("armed, 2 rows", 1, true)).never.toBeNil()
+end
+
+@test("add, remove and list: the live groups take the new list, in combat too")
+local function addRemove()
+    probe.command("")
+    mock.player:enterCombat()
+    probe.command("add 12345 6788")
+    local s = store()
+    local count, has = 0, false
+    for _, id in ipairs(s.spells) do
+        if id == 6788 then
+            count += 1
+        end
+        has = has or id == 12345
+    end
+    expect(has).toBe(true)
+    expect(count).toBe(1)
+    local r = lastListChange()
+    expect(r.combat).toBe(true)
+    expect(r.trigger).toBe("add 12345,6788")
+    expect(r.results["L SetAuraGroupCandidateFilters"]).toBe("ok")
+    expect(r.results["1 SetAuraGroupCandidateFilters"]).toBe("ok")
+    expect(r.results["S SetAuraSlotCandidateFilters"]).toBe("ok")
+    expect(r.results["E SetAuraGroupCandidateFilters"]).toBe("ok")
+    expect(r.results["highlight SetAuraGroupCandidateFilters"]).toBe("ok")
+    expect(r.results.sounds).toBe("ok")
+    expect(s.spellInfo["12345"]).never.toBeNil()
+    probe.command("remove 12345")
+    for _, id in ipairs(s.spells) do
+        expect(id).never.toBe(12345)
+    end
+    mock.printed()
+    probe.command("add")
+    expect(printedText():find("give spell IDs", 1, true)).never.toBeNil()
+    probe.command("list")
+    expect(printedText():find("11196", 1, true)).never.toBeNil()
+end
+
+@test("swap: each way's answer, in combat; on and off")
+local function swaps()
+    probe.command("")
+    mock.player:enterCombat()
+    probe.command("swap")
+    expect(probe.isSwapped()).toBe(true)
+    local on = lastSwap()
+    expect(on.to).toBe("on")
+    expect(on.combat).toBe(true)
+    expect(on.trigger).toBe("command")
+    expect(on.results["C SetAuraGroupCandidateFilters"]).toBe("ok")
+    expect(on.results["E SetAuraGroupEnabled"]).toBe("ok")
+    expect(on.results["+ AddAuraGroup"]).toBe("ok")
+    expect(on.results["N new container"]).toBe("ok")
+    local cell = assert(probe.gridRows()[1].cells.swapNew)
+    expect(cell.fresh).never.toBeNil()
+    probe.command("swap")
+    expect(probe.isSwapped()).toBe(false)
+    local off = lastSwap()
+    expect(off.to).toBe("off")
+    expect(off.results["+ SetAuraGroupEnabled off"]).toBe("ok")
+    expect(off.results["N released"]).toBe("ok")
+    expect(cell.fresh).toBeNil()
+end
+
+@test("encounters: recorded with their arguments; the lists swapped on at the start, off at the end")
+local function encounters()
+    probe.command("")
+    mock.player:enterCombat()
+    -- typed first: the start's swap turns the group added then off
+    probe.command("swap")
+    mock.fireEvent("ENCOUNTER_START", 1084, "Onyxia", 9, 40)
+    local s = store()
+    local e = assert(s.encounters[1])
+    expect(e.event).toBe("ENCOUNTER_START")
+    expect(e.args).toBe("1084, Onyxia, 9, 40")
+    expect(e.combat).toBe(true)
+    expect(e.inProgress).never.toBeNil()
+    local start = lastSwap()
+    expect(start.trigger).toBe("ENCOUNTER_START")
+    expect(start.to).toBe("on")
+    expect(start.results["+ SetAuraGroupEnabled off"]).toBe("ok")
+    expect(start.results["+ AddAuraGroup"]).toBe("ok")
+    expect(probe.isSwapped()).toBe(true)
+    mock.fireEvent("ENCOUNTER_END", 1084, "Onyxia", 9, 40, 1, {})
+    expect(assert(s.encounters[2]).args:find("1084, Onyxia, 9, 40, 1", 1, true)).never.toBeNil()
+    expect(lastSwap().trigger).toBe("ENCOUNTER_END")
+    expect(lastSwap().to).toBe("off")
+    expect(probe.isSwapped()).toBe(false)
+    -- off: nothing more recorded
+    probe.command("off")
+    mock.fireEvent("ENCOUNTER_START", 1084, "Onyxia", 9, 40)
+    expect(#s.encounters).toBe(2)
+end
+
+@test("blocked actions: logged, SuuUI's marked, counted in the second after a swap")
+local function blocked()
+    probe.command("")
+    probe.command("swap")
+    mock.fireEvent("ADDON_ACTION_BLOCKED", "SomeAddon", "CastSpellByName()")
+    probe.onEvent("ADDON_ACTION_FORBIDDEN", "SuuUI", "PickupSpell()")
+    mock.advanceTime(1.5)
+    expect(lastSwap().blocked).toBe(2)
+    local s = store()
+    expect(#s.blocked).toBe(2)
+    expect(s.blocked[1]:find("ADDON_ACTION_BLOCKED SomeAddon CastSpellByName()", 1, true)).never.toBeNil()
+    expect(s.blocked[1]:find("(SuuUI)", 1, true)).toBeNil()
+    expect(s.blocked[2]:find("(SuuUI)", 1, true)).never.toBeNil()
+end
+
+@test("the highlight's signal: counted only once the grid has settled")
+local function signal()
+    probe.command("")
+    -- (the engine hides its spare buttons right after making them)
+    bump("list OnHide out of combat")
+    expect(store().signal["list OnHide out of combat"]).toBeNil()
+    mock.advanceTime(1)
+    bump("list OnShow in combat")
+    expect(store().signal["list OnShow in combat"]).toBe(1)
+end
+
+@test("rows, hide, show, check, off and reset")
+local function commands()
+    probe.command("")
+    mock.printed()
+    probe.command("rows 0")
+    expect(printedText():find("1 to 39", 1, true)).never.toBeNil()
+    probe.command("rows 3")
+    expect(printedText():find("up to 3 raid members", 1, true)).never.toBeNil()
+    probe.command("hide")
+    expect(probe.gridShown()).toBe(false)
+    probe.command("show")
+    expect(probe.gridShown()).toBe(true)
+    probe.command("check")
+    expect(printedText():find("player: 0 debuffs", 1, true)).never.toBeNil()
+    probe.command("off")
+    expect(probe.isArmed()).toBe(false)
+    expect(probe.gridShown()).toBe(false)
+    expect(#probe.gridRows()).toBe(0)
+    -- shown again after off: armed and built anew
+    probe.command("show")
+    expect(probe.isArmed()).toBe(true)
+    expect(#probe.gridRows()).toBe(1)
+    probe.command("reset")
+    expect(field(DB.probe, "bossDebuffs")).toBeNil()
+    expect(probe.isArmed()).toBe(false)
+end

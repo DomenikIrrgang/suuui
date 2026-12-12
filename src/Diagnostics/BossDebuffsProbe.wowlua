@@ -1,0 +1,1241 @@
+-- Diagnostics/BossDebuffsProbe.wowlua
+-- "/suu probe bossdebuffs": what highlighting important boss debuffs on
+-- group frames (raid, party and other unit frames) can rely on (asked
+-- 2026-12-12), before the feature is designed. In combat addon code can't
+-- read anyone's auras, and the engine's aura buttons are forbidden, so the
+-- answers that matter are seen, not read: the probe draws a grid by the
+-- screen centre (drag it to move), one row per unit (you and your group),
+-- one column per way of asking the engine, and the user looks.
+--
+-- Blizzard_AuraContainer's own rule (AuraContainerUtil.
+-- CanApplyIdentityCandidateFilters): spell ID lists (includeSpellIDs) apply
+-- to buffs on friendly units and debuffs on enemies; a debuff on a friendly
+-- unit passes a spell list only when its spell is "never secret"
+-- (C_Secrets.GetSpellAuraSecrecy), otherwise an include list rejects it.
+-- The grid checks that in game and the other routes the engine offers
+-- (boss-aura and priority flags, filter words).
+--
+-- The columns (letters on the grid; keys in SuuUIProbe.bossDebuffs.added):
+--   L list        HARMFUL, includeSpellIDs = your list, up to 2 icons
+--   B boss        HARMFUL, candidateFilters.isBossAura = true
+--   R bossRole    HARMFUL, isBossOrRoleAura = true
+--   P priority    HARMFUL, isPriorityAura = true
+--   I important   the filter "HARMFUL|IMPORTANT"
+--   A all         HARMFUL, everything (the control: shows the unit has debuffs)
+--   1 first       one at a time: three groups of one (your list's first spell,
+--                 its second, the rest) in order, in a box one icon wide that
+--                 clips the rest: the icon shown is the first group's that
+--                 has a debuff up
+--   S slot        an aura slot (AddAuraSlot) with your list: the engine's
+--                 one-aura display
+--   C swapFilters swap by SetAuraGroupCandidateFilters (empty list ⇄ your list)
+--   E swapEnable  swap by SetAuraGroupEnabled (your list's group off ⇄ on)
+--   + swapAdd     swap by AddAuraGroup (a new group with your list ⇄ disabled)
+--   N swapNew     swap by a brand-new container with your list ⇄ released
+--   The swap columns are empty until swapped; they show icons once a swap
+--   to "on" worked. A swap comes at ENCOUNTER_START (to on), ENCOUNTER_END
+--   (to off) and on "/suu probe bossdebuffs swap" (toggles).
+-- Each row also has the whole-frame highlight (the dispel border's way: a
+-- one-aura container whose 1px button carries a decoration covering the
+-- row): an ember border, tint and glow while a listed debuff is up, pulsing
+-- if the engine plays the animation registered on the button; a blue inner
+-- border while a boss aura is up.
+--
+-- Recorded in SuuUIProbe.bossDebuffs (saved on /reload), never a player's
+-- name (units by token):
+--   spells       your list of spell IDs
+--   spellInfo    per spell: its name, C_Secrets.GetSpellAuraSecrecy (never
+--                secret / always secret / contextually secret) and
+--                C_Secrets.ShouldSpellAuraBeSecret
+--   added        per column (and the highlight's groups): "ok" when every
+--                row's container took its group, else the engine's error
+--   highlight    per highlight (list, boss): whether the button took the
+--                animation (AddAuraShownAnimation, else
+--                AddAuraAssignedAnimation) and the OnShow script
+--   signal       how often a highlight's decoration got OnShow / OnHide, in
+--                and out of combat: anything here in combat means addon
+--                code can tell when the engine shows a debuff
+--   truth        out of combat, per unit: its debuffs as addon code reads
+--                them (how many, which listed ones, how many boss auras);
+--                in combat the read's error. Taken on run and on "check"
+--   inProgress   C_InstanceEncounter.IsEncounterInProgress and the old
+--                global IsEncounterInProgress, on run and "check"
+--   encounters   ENCOUNTER_START / _END / _STATE_CHANGED,
+--                INSTANCE_ENCOUNTER_ENGAGE_UNIT, BOSS_KILL as they came:
+--                time, arguments, combat, encounter in progress (last 40)
+--   swaps        each swap: trigger, combat, to on or off, per way the
+--                engine's answer ("ok", "missing", the error), and the
+--                blocked actions (ADDON_ACTION_BLOCKED/FORBIDDEN) counted in
+--                the second after it (last 40)
+--   listChanges  each add or remove: the live list updates the same way
+--                (the L, 1, S, E columns and the highlight), and the sounds
+--                registered again (last 40)
+--   blocked      blocked or forbidden actions while armed (last 40)
+--   sound        C_UnitAuras.AddAuraSound (Added, the raid warning file) for
+--                each listed spell on each row's unit: how many registered,
+--                the first error. Listen for the raid warning when a listed
+--                debuff lands
+--
+--   /suu probe bossdebuffs [run]       arm, build the grid, register the sounds
+--   /suu probe bossdebuffs add <id…>   add spell IDs to the list (live)
+--   /suu probe bossdebuffs remove <id…>
+--   /suu probe bossdebuffs list        the list, with names and secrecy
+--   /suu probe bossdebuffs swap        swap the C, E, +, N columns' lists
+--   /suu probe bossdebuffs show|hide   the grid
+--   /suu probe bossdebuffs rows <n>    raid rows besides you (default 15)
+--   /suu probe bossdebuffs check       truth and encounter state now
+--   /suu probe bossdebuffs off         stop: grid hidden, sounds removed
+--   /suu probe bossdebuffs reset       off, and forget what was recorded
+
+import * as DB from "/Core/DB"
+import print from "/Core/Init"
+import root from "/Core/Root"
+import panel as uiPanel from "/UI/Panel"
+import type Panel from "/UI/Panel"
+import text as uiText from "/UI/Text"
+import type Text from "/UI/Text"
+import * as draw from "/UI/Draw"
+import auraContainer from "/UI/Auras"
+import type AuraButton, UnitAuras from "/UI/Auras"
+import isSecret from "wowlua:secret"
+import * as tbl from "wowlua:table"
+import * as timer from "wowlua:timer"
+
+const ICON = 15
+const GAP = 2
+const CELL = 34
+const ROW_H = 18
+const LABEL_W = 56
+const PAD = 16
+const TOP = 66
+const FOOT = 84
+-- the raid warning: aura sounds take file IDs (IMPLEMENTATION_PLAN, sound files)
+export const SOUND_FILE = 567397
+const MAX_LOG = 40
+const MAX_SOUNDS = 400
+const DEFAULT_RAID_ROWS = 15
+
+-- Spells to start with: three anyone can put on a group member out of a
+-- raid (Recently Bandaged: bandage them; Weakened Soul: a priest's shield;
+-- Forbearance: a paladin's Divine Shield or Blessing of Protection), then
+-- boss debuffs of Molten Core and Blackwing Lair (Living Bomb, Burning
+-- Adrenaline, Ignite Mana, Lucifron's Curse, Panic, Conflagration) and
+-- Onyxia's Bellowing Roar. The user adds their own.
+export const DEFAULT_SPELLS: number[] = { 11196, 6788, 25771, 20475, 18173, 19659, 19703, 19408, 23023, 18431 }
+
+export type Results = { [string]: string }
+export type SwapResult = { at: string, trigger: string, combat: boolean, to: string, results: Results, blocked: number }
+export type EncounterEvent = { at: string, event: string, args: string, combat: boolean, inProgress: string }
+export type Store = {
+    spells: number[],
+    runs: number,
+    lastRun?: string,
+    added: Results,
+    spellInfo: Results,
+    highlight: Results,
+    signal: { [string]: number },
+    truth: Results,
+    inProgress: Results,
+    encounters: EncounterEvent[],
+    swaps: SwapResult[],
+    listChanges: SwapResult[],
+    blocked: string[],
+    sound: Results,
+}
+
+-- The grid's columns, in order.
+export type Column = { key: string, letter: string }
+export const COLUMNS: Column[] = {
+    { key = "list", letter = "L" },
+    { key = "boss", letter = "B" },
+    { key = "bossRole", letter = "R" },
+    { key = "priority", letter = "P" },
+    { key = "important", letter = "I" },
+    { key = "all", letter = "A" },
+    { key = "first", letter = "1" },
+    { key = "slot", letter = "S" },
+    { key = "swapFilters", letter = "C" },
+    { key = "swapEnable", letter = "E" },
+    { key = "swapAdd", letter = "+" },
+    { key = "swapNew", letter = "N" },
+}
+
+-- Candidate filters as the engine takes them (more fields than the
+-- wrapper's AuraCandidates: the boss and priority flags).
+type Candidates = { [string]: unknown }
+
+-- The columns that are one group with a fixed filter.
+local FIXED: { [string]: { filter: string, extra?: Candidates } } = {
+    boss = { filter = "HARMFUL", extra = { isBossAura = true } },
+    bossRole = { filter = "HARMFUL", extra = { isBossOrRoleAura = true } },
+    priority = { filter = "HARMFUL", extra = { isPriorityAura = true } },
+    important = { filter = "HARMFUL|IMPORTANT" },
+    all = { filter = "HARMFUL" },
+}
+
+export type Cell = { holder: Frame, auras?: UnitAuras, fresh?: UnitAuras, addedKey?: string, adds: number }
+export type Row = { unit: string, frame: Frame, cells: { [string]: Cell }, highlight?: UnitAuras }
+
+local armed = false
+local swapped = false
+local grid: Panel? = nil
+local rows: Row[] = {}
+local statusLine: Text? = nil
+local listener: Frame? = nil
+local ticker: TickerHandle? = nil
+local soundIDs: number[] = {}
+local blockedCount = 0
+local maxRows = DEFAULT_RAID_ROWS
+
+local function fresh(): Store
+    local spells: number[] = {}
+    for i, id in ipairs(DEFAULT_SPELLS) do
+        spells[i] = id
+    end
+    return {
+        spells = spells,
+        runs = 0,
+        added = {},
+        spellInfo = {},
+        highlight = {},
+        signal = {},
+        truth = {},
+        inProgress = {},
+        encounters = {},
+        swaps = {},
+        listChanges = {},
+        blocked = {},
+        sound = {},
+    }
+end
+
+local function store(): Store
+    local s = DB.probeData("bossDebuffs", fresh)
+    local d = fresh()
+    s.spells = s.spells or d.spells
+    s.runs = s.runs or 0
+    s.added = s.added or {}
+    s.spellInfo = s.spellInfo or {}
+    s.highlight = s.highlight or {}
+    s.signal = s.signal or {}
+    s.truth = s.truth or {}
+    s.inProgress = s.inProgress or {}
+    s.encounters = s.encounters or {}
+    s.swaps = s.swaps or {}
+    s.listChanges = s.listChanges or {}
+    s.blocked = s.blocked or {}
+    s.sound = s.sound or {}
+    return s
+end
+
+--------------------------------------------------------------------------------
+-- Small helpers
+--------------------------------------------------------------------------------
+
+local function describe(v: unknown): string
+    if isSecret(v) then
+        return "secret"
+    end
+    if v == nil then
+        return "nil"
+    end
+    return "readable: " .. tostring(v)
+end
+
+-- A value for the log: never secret, never a table's contents.
+local function plain(v: unknown): string
+    if isSecret(v) then
+        return "secret"
+    end
+    if type(v) == "table" then
+        return "table"
+    end
+    return tostring(v)
+end
+
+local function errText(e: unknown): string
+    local text = tostring(e):gsub("^Interface[^:]*:%d+: ", "")
+    return "error: " .. text:sub(1, 160)
+end
+
+local function fn(path: string): unknown
+    local v: unknown = _G
+    for part in path:gmatch("[^%.]+") do
+        if type(v) ~= "table" then
+            return nil
+        end
+        v = tbl.field(v, part)
+    end
+    return v
+end
+
+-- obj:method(...), protected: "ok", "missing" or the error, and what it gave.
+local function callOn(obj: unknown, method: string, ...: unknown): (string, unknown)
+    if type(obj) ~= "table" then
+        return "missing", nil
+    end
+    local f = tbl.field(obj, method)
+    if type(f) ~= "function" then
+        return "missing", nil
+    end
+    local ok, r = pcall(f, obj, ...)
+    if not ok then
+        return errText(r), nil
+    end
+    return "ok", r
+end
+
+local function now(): string
+    return date("%H:%M:%S")
+end
+
+local function inCombat(): boolean
+    return InCombatLockdown() == true
+end
+
+local function combatWord(): string
+    return inCombat() and "in combat" or "out of combat"
+end
+
+local function push<T>(list: T[], item: T)
+    table.insert(list, item)
+    while #list > MAX_LOG do
+        table.remove(list, 1)
+    end
+end
+
+-- Keeps "ok" only while every answer under `key` was "ok"; the first other
+-- answer (with how many said it) otherwise.
+local function note(t: Results, key: string, result: string)
+    local was = t[key]
+    if result == "ok" then
+        if was == nil then
+            t[key] = "ok"
+        end
+        return
+    end
+    if was == nil or was == "ok" then
+        t[key] = result
+    end
+end
+
+local function idSet(ids: number[]): { [number]: boolean }
+    local set: { [number]: boolean } = {}
+    for _, id in ipairs(ids) do
+        set[id] = true
+    end
+    return set
+end
+
+local function listCandidates(ids: number[]): Candidates
+    return { includeSpellIDs = idSet(ids) }
+end
+
+-- The list split for the "first" column: its first spell, its second, the rest.
+local function thirds(ids: number[]): (number[], number[], number[])
+    local rest: number[] = {}
+    for i = 3, #ids do
+        rest[#rest + 1] = ids[i]
+    end
+    return { ids[1] }, { ids[2] }, rest
+end
+
+local function spellName(id: number): string
+    local get = fn("C_Spell.GetSpellName")
+    if type(get) ~= "function" then
+        return "?"
+    end
+    local ok, name = pcall(get, id)
+    if ok and not isSecret(name) and type(name) == "string" then
+        return name
+    end
+    return "?"
+end
+
+local SECRECY: { [number]: string } = { [0] = "never secret", [1] = "always secret", [2] = "contextually secret" }
+
+-- A spell's name and secrecy as an aura.
+export function spellInfo(id: number): string
+    local secrecy = "missing"
+    local get = fn("C_Secrets.GetSpellAuraSecrecy")
+    if type(get) == "function" then
+        local ok, level = pcall(get, id)
+        if not ok then
+            secrecy = errText(level)
+        elseif not isSecret(level) and type(level) == "number" then
+            secrecy = SECRECY[level :: number] or tostring(level)
+        else
+            secrecy = describe(level)
+        end
+    end
+    local should = "missing"
+    local ask = fn("C_Secrets.ShouldSpellAuraBeSecret")
+    if type(ask) == "function" then
+        local ok, r = pcall(ask, id)
+        should = ok and describe(r) or errText(r)
+    end
+    return ("%s; %s; ShouldSpellAuraBeSecret %s"):format(spellName(id), secrecy, should)
+end
+
+local function readSpellInfo()
+    local s = store()
+    s.spellInfo = {}
+    for _, id in ipairs(s.spells) do
+        s.spellInfo[tostring(id)] = spellInfo(id)
+    end
+end
+
+--------------------------------------------------------------------------------
+-- The units, and what addon code can read of their debuffs
+--------------------------------------------------------------------------------
+
+export function rowUnits(): string[]
+    local list = { "player" }
+    if IsInRaid() then
+        for i = 1, 40 do
+            local u = "raid" .. i
+            if #list > maxRows then
+                break
+            end
+            if UnitExists(u) and not UnitIsUnit(u, "player") then
+                list[#list + 1] = u
+            end
+        end
+    else
+        for i = 1, 4 do
+            local u = "party" .. i
+            if UnitExists(u) then
+                list[#list + 1] = u
+            end
+        end
+    end
+    return list
+end
+
+-- One unit's debuffs as addon code reads them: how many, the listed ones,
+-- the boss auras; or why it can't.
+local function truthOf(u: string, listed: { [number]: boolean }): string
+    local get = fn("C_UnitAuras.GetAuraDataByIndex")
+    if type(get) ~= "function" then
+        return "missing"
+    end
+    local total, boss = 0, 0
+    local found: string[] = {}
+    local secretIds = false
+    for i = 1, 40 do
+        local ok, data = pcall(get, u, i, "HARMFUL")
+        if not ok then
+            return errText(data)
+        end
+        if isSecret(data) then
+            return "secret table"
+        end
+        if type(data) ~= "table" then
+            break
+        end
+        total += 1
+        local id = tbl.field(data, "spellId")
+        if isSecret(id) then
+            secretIds = true
+        elseif type(id) == "number" and listed[id :: number] then
+            found[#found + 1] = tostring(id)
+        end
+        local b = tbl.field(data, "isBossAura")
+        if not isSecret(b) and b == true then
+            boss += 1
+        end
+    end
+    return ("%d debuffs; listed: %s; boss auras: %d%s"):format(
+        total,
+        #found > 0 and table.concat(found, ",") or "none",
+        boss,
+        secretIds and "; spellId secret" or ""
+    )
+end
+
+local function readTruth()
+    local s = store()
+    local listed = idSet(s.spells)
+    local t: Results = { at = now(), combat = combatWord() }
+    for _, u in ipairs(rowUnits()) do
+        t[u] = truthOf(u, listed)
+    end
+    s.truth = t
+end
+
+local function readInProgress(trigger: string)
+    local t: Results = { at = now(), trigger = trigger, combat = combatWord() }
+    for _, path in ipairs({ "C_InstanceEncounter.IsEncounterInProgress", "IsEncounterInProgress" }) do
+        local f = fn(path)
+        if type(f) ~= "function" then
+            t[path] = "missing"
+        else
+            local ok, r = pcall(f)
+            t[path] = ok and describe(r) or errText(r)
+        end
+    end
+    store().inProgress = t
+end
+
+-- What the encounter calls say now, in one line (for the log and the grid).
+local function inProgressLine(): string
+    local f = fn("C_InstanceEncounter.IsEncounterInProgress")
+    if type(f) ~= "function" then
+        f = fn("IsEncounterInProgress")
+    end
+    if type(f) ~= "function" then
+        return "missing"
+    end
+    local ok, r = pcall(f)
+    return ok and plain(r) or errText(r)
+end
+
+--------------------------------------------------------------------------------
+-- Sounds: the engine plays them when a listed debuff lands on a row's unit
+--------------------------------------------------------------------------------
+
+local function clearSounds()
+    local remove = fn("C_UnitAuras.RemoveAuraSound")
+    if type(remove) == "function" then
+        for _, id in ipairs(soundIDs) do
+            pcall(remove, id)
+        end
+    end
+    soundIDs = {}
+end
+
+local function addSounds(units: string[]): string
+    clearSounds()
+    local s = store()
+    local add = fn("C_UnitAuras.AddAuraSound")
+    local triggers = fn("Enum.UnitAuraSoundTrigger")
+    local trigger = type(triggers) == "table" and tbl.field(triggers, "Added") or nil
+    local r: Results = { at = now(), combat = combatWord(), file = tostring(SOUND_FILE) }
+    s.sound = r
+    if type(add) ~= "function" or trigger == nil then
+        r.result = "missing"
+        return "missing"
+    end
+    local ok, failed = 0, 0
+    for _, u in ipairs(units) do
+        for _, id in ipairs(s.spells) do
+            if ok + failed < MAX_SOUNDS then
+                local called, handle = pcall(add, trigger, {
+                    unitToken = u,
+                    spellID = id,
+                    soundFileID = SOUND_FILE,
+                    outputChannel = "Master",
+                })
+                if called and type(handle) == "number" then
+                    ok += 1
+                    soundIDs[#soundIDs + 1] = handle :: number
+                elseif called then
+                    failed += 1
+                    r.firstOdd = r.firstOdd or ("gave " .. plain(handle))
+                else
+                    failed += 1
+                    r.firstError = r.firstError or errText(handle)
+                end
+            end
+        end
+    end
+    r.registered = tostring(ok)
+    r.failed = tostring(failed)
+    r.units = tostring(#units)
+    r.spells = tostring(#s.spells)
+    return failed == 0 and "ok" or (r.firstError or r.firstOdd or "failed")
+end
+
+--------------------------------------------------------------------------------
+-- The grid
+--------------------------------------------------------------------------------
+
+-- The engine's button as a small icon (hovering shows the engine's tooltip).
+local function iconInit(button: AuraButton)
+    pcall(button.SetSize, button, ICON, ICON)
+    local icon = button:CreateTexture(nil, "ARTWORK")
+    icon:SetAllPoints()
+    icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    pcall(button.SetIcon, button, icon)
+end
+
+local function groupSpec(max: number, candidates: Candidates?, init: (AuraButton) -> (), index: number?): Candidates
+    return {
+        maxFrameCount = max,
+        candidateFilters = candidates,
+        initializeFrame = init,
+        layout = {
+            elementWidth = ICON,
+            elementHeight = ICON,
+            elementSpacing = GAP,
+            lineSpacing = GAP,
+            layoutIndex = index,
+        },
+    }
+end
+
+local function addGroup(c: UnitAuras, key: string, filter: string, spec: Candidates): string
+    return (callOn(c.container, "AddAuraGroup", key, filter, spec))
+end
+
+-- An empty engine container in `holder`, for `unit` (the groups added here,
+-- with the engine's own answers).
+local function emptyContainer(holder: Frame, unit: string): UnitAuras?
+    local c = auraContainer(holder, unit, {
+        size = ICON,
+        spacing = GAP,
+        anchor = "TOPLEFT",
+        growth = { "RIGHT", "DOWN" },
+        groups = {},
+    })
+    if c then
+        c.container:SetPoint("TOPLEFT", holder, "TOPLEFT")
+    end
+    return c
+end
+
+-- A container with one group of your list: the "N" column's new one.
+local function listContainer(holder: Frame, unit: string): (UnitAuras?, string)
+    local c = emptyContainer(holder, unit)
+    if not c then
+        return nil, "no container (see the error list)"
+    end
+    local r = addGroup(c, "g", "HARMFUL", groupSpec(2, listCandidates(store().spells), iconInit))
+    c:Refresh()
+    return c, r
+end
+
+-- Counted only once the grid has settled: the engine hides the spare
+-- buttons it makes up front (ten per group) right after it makes them.
+local settled = false
+
+local function bump(key: string)
+    if not settled then
+        return
+    end
+    local s = store()
+    s.signal[key] = (s.signal[key] or 0) + 1
+end
+
+-- The whole-row highlight's decoration, hung on the engine's 1px button:
+-- `kind` "list" (ember border, tint, glow, a pulse) or "boss" (a blue inner
+-- border).
+local function decoration(row: Row, kind: string): (AuraButton) -> ()
+    return function(button: AuraButton)
+        pcall(button.SetSize, button, 1, 1)
+        pcall(button.SetMouseClickEnabled, button, false)
+        pcall(button.SetMouseMotionEnabled, button, false)
+        local deco = CreateFrame("Frame", nil, button)
+        local inset = kind == "boss" and 2 or 0
+        deco:SetPoint("TOPLEFT", row.frame, "TOPLEFT", inset, -inset)
+        deco:SetPoint("BOTTOMRIGHT", row.frame, "BOTTOMRIGHT", -inset, inset)
+        deco:EnableMouse(false)
+        local tint = deco:CreateTexture(nil, "BACKGROUND")
+        tint:SetAllPoints()
+        if kind == "boss" then
+            draw.border(deco, "dispel-magic")
+            tint:SetColorTexture(0.31, 0.61, 1, 0.15)
+        else
+            draw.border(deco, "ember")
+            draw.shadow(deco, "glow-ember")
+            tint:SetColorTexture(1, 0.35, 0.21, 0.25)
+        end
+        local s = store()
+        local ag = deco:CreateAnimationGroup()
+        local fade = ag:CreateAnimation("Alpha") :: Alpha
+        fade:SetFromAlpha(1)
+        fade:SetToAlpha(0.35)
+        fade:SetDuration(0.45)
+        ag:SetLooping("BOUNCE")
+        local r = callOn(button, "AddAuraShownAnimation", ag)
+        if r == "missing" then
+            r = "AddAuraShownAnimation missing; AddAuraAssignedAnimation " ..
+                (callOn(button, "AddAuraAssignedAnimation", ag))
+        end
+        note(s.highlight, kind .. "Animation", r)
+        local okShow, e = pcall(deco.SetScript, deco, "OnShow", function()
+            bump(kind .. " OnShow " .. combatWord())
+        end)
+        note(s.highlight, kind .. "OnShow", okShow and "ok" or errText(e))
+        pcall(deco.SetScript, deco, "OnHide", function()
+            bump(kind .. " OnHide " .. combatWord())
+        end)
+    end
+end
+
+local function buildHighlight(row: Row)
+    local s = store()
+    local c = auraContainer(row.frame, row.unit, { size = 1, anchor = "TOPLEFT", groups = {} })
+    if not c then
+        note(s.added, "highlightList", "no container")
+        return
+    end
+    c.container:SetPoint("TOPLEFT", row.frame, "TOPLEFT")
+    c.container:SetFrameLevel(row.frame:GetFrameLevel() + 10)
+    note(s.added, "highlightList", addGroup(c, "hlList", "HARMFUL", groupSpec(1, listCandidates(s.spells), decoration(row, "list"))))
+    note(s.added, "highlightBoss", addGroup(c, "hlBoss", "HARMFUL", groupSpec(1, { isBossAura = true }, decoration(row, "boss"))))
+    c:Refresh()
+    row.highlight = c
+end
+
+local function buildCell(row: Row, key: string, x: number)
+    local s = store()
+    local holder = CreateFrame("Frame", nil, row.frame)
+    holder:SetSize(CELL - 2, ICON)
+    holder:SetPoint("LEFT", row.frame, "LEFT", x, 0)
+    local well = holder:CreateTexture(nil, "BACKGROUND")
+    well:SetAllPoints()
+    draw.paintFill(well, "surface-sunk")
+    local cell: Cell = { holder = holder, adds = 0 }
+    row.cells[key] = cell
+    if key == "swapNew" then
+        if swapped then
+            local made, r = listContainer(holder, row.unit)
+            cell.fresh = made
+            note(s.added, key, r)
+        end
+        return
+    end
+    if key == "first" then
+        holder:SetWidth(ICON)
+        holder:SetClipsChildren(true)
+    end
+    local c = emptyContainer(holder, row.unit)
+    if not c then
+        note(s.added, key, "no container")
+        return
+    end
+    cell.auras = c
+    local spells = s.spells
+    local fixed = FIXED[key]
+    local r = "ok"
+    if fixed then
+        r = addGroup(c, "g", fixed.filter, groupSpec(2, fixed.extra, iconInit))
+    elseif key == "list" then
+        r = addGroup(c, "g", "HARMFUL", groupSpec(2, listCandidates(spells), iconInit))
+    elseif key == "first" then
+        local a, b, rest = thirds(spells)
+        for i, ids in ipairs({ a, b, rest }) do
+            note(s.added, key, addGroup(c, "p" .. i, "HARMFUL", groupSpec(1, listCandidates(ids), iconInit, i)))
+        end
+    elseif key == "slot" then
+        r = (callOn(c.container, "AddAuraSlot", "s", "HARMFUL", {
+            candidateFilters = listCandidates(spells),
+            initializeFrame = function(button: AuraButton)
+                iconInit(button)
+                pcall(button.ClearAllPoints, button)
+                pcall(button.SetPoint, button, "TOPLEFT", holder, "TOPLEFT", 0, 0)
+            end,
+        }))
+    elseif key == "swapFilters" then
+        r = addGroup(c, "g", "HARMFUL", groupSpec(2, listCandidates(swapped and spells or {}), iconInit))
+    elseif key == "swapEnable" then
+        r = addGroup(c, "g", "HARMFUL", groupSpec(2, listCandidates(spells), iconInit))
+        if r == "ok" then
+            r = (callOn(c.container, "SetAuraGroupEnabled", "g", swapped))
+        end
+    elseif key == "swapAdd" and swapped then
+        cell.adds = 1
+        r = addGroup(c, "g1", "HARMFUL", groupSpec(2, listCandidates(spells), iconInit))
+        if r == "ok" then
+            cell.addedKey = "g1"
+        end
+    end
+    note(s.added, key, r)
+    c:Refresh()
+end
+
+local function buildRow(p: Panel, i: number, unit: string): Row
+    local frame = CreateFrame("Frame", nil, p)
+    frame:SetSize(LABEL_W + #COLUMNS * CELL, ROW_H)
+    frame:SetPoint("TOPLEFT", p, "TOPLEFT", PAD, -(TOP + (i - 1) * ROW_H))
+    local label = uiText(frame, "caption", "ink")
+    label:SetPoint("LEFT", frame, "LEFT", 2, 0)
+    label:SetValue(unit)
+    local row: Row = { unit = unit, frame = frame, cells = {} }
+    for j, col in ipairs(COLUMNS) do
+        buildCell(row, col.key, LABEL_W + (j - 1) * CELL)
+    end
+    buildHighlight(row)
+    return row
+end
+
+local function releaseRows()
+    for _, row in ipairs(rows) do
+        for _, cell in pairs(row.cells) do
+            if cell.auras then
+                cell.auras:Release()
+            end
+            if cell.fresh then
+                cell.fresh:Release()
+            end
+        end
+        if row.highlight then
+            row.highlight:Release()
+        end
+        row.frame:Hide()
+    end
+    rows = {}
+end
+
+local function updateStatus()
+    local line = statusLine
+    if not line then
+        return
+    end
+    line:SetValue(
+        ("%s · encounter in progress: %s · swap: %s · %d spells"):format(
+            combatWord(),
+            inProgressLine(),
+            swapped and "on" or "off",
+            #store().spells
+        )
+    )
+end
+
+local LEGEND = "L your list · B boss aura · R boss or role · P priority · I important · A every debuff · " ..
+    "1 one at a time (first listed wins) · S aura slot · C E + N: four ways to swap a list (empty until swapped). " ..
+    "Row border: ember = a listed debuff, blue = a boss aura."
+
+local function makeGrid(): Panel
+    local width = PAD * 2 + LABEL_W + #COLUMNS * CELL
+    local p = uiPanel(root, {
+        title = "Boss debuffs probe",
+        width = width,
+        height = TOP + FOOT + ROW_H,
+        closable = true,
+        onClose = function(f: Panel)
+            f:Hide()
+        end,
+    })
+    p:SetFrameStrata("HIGH")
+    p:SetPoint("LEFT", root, "CENTER", 120, 40)
+    p:EnableMouse(true)
+    p:SetMovable(true)
+    p:RegisterForDrag("LeftButton")
+    p:SetScript("OnDragStart", p.StartMoving)
+    p:SetScript("OnDragStop", p.StopMovingOrSizing)
+    for j, col in ipairs(COLUMNS) do
+        local h = uiText(p, "caption", "ink-muted")
+        h:SetPoint("TOPLEFT", p, "TOPLEFT", PAD + LABEL_W + (j - 1) * CELL + 2, -(TOP - 16))
+        h:SetValue(col.letter)
+    end
+    local status = uiText(p, "caption", "ink")
+    status:SetPoint("BOTTOMLEFT", p, "BOTTOMLEFT", PAD, FOOT - 22)
+    statusLine = status
+    local legend = uiText(p, "caption", "ink-muted")
+    legend:SetWordWrap(true)
+    legend:SetJustifyH("LEFT")
+    legend:SetFixedWidth(width - PAD * 2)
+    legend:SetPoint("BOTTOMLEFT", p, "BOTTOMLEFT", PAD, 12)
+    legend:SetValue(LEGEND)
+    return p
+end
+
+local function buildGrid(units: string[])
+    local s = store()
+    s.added = {}
+    s.highlight = {}
+    local p = grid or makeGrid()
+    grid = p
+    releaseRows()
+    p:SetHeight(TOP + FOOT + #units * ROW_H)
+    settled = false
+    for i, u in ipairs(units) do
+        rows[i] = buildRow(p, i, u)
+    end
+    p:Show()
+    updateStatus()
+    timer.after(0.5, function()
+        settled = true
+    end)
+end
+
+export function gridRows(): Row[]
+    return rows
+end
+
+export function gridShown(): boolean
+    local p = grid
+    return p ~= nil and p:IsShown()
+end
+
+--------------------------------------------------------------------------------
+-- Changing the lists while it runs: a swap, and the list itself
+--------------------------------------------------------------------------------
+
+-- Flips the C, E, + and N columns to `to` (nil: the other way), recording
+-- what the engine answered for each way.
+export function swap(trigger: string, to: boolean?): SwapResult
+    local s = store()
+    local target = to
+    if target == nil then
+        target = not swapped
+    end
+    swapped = target
+    local results: Results = {}
+    local spells = s.spells
+    for _, row in ipairs(rows) do
+        local c = row.cells.swapFilters
+        if c and c.auras then
+            note(results, "C SetAuraGroupCandidateFilters", (callOn(
+                c.auras.container,
+                "SetAuraGroupCandidateFilters",
+                "g",
+                listCandidates(target and spells or {})
+            )))
+        end
+        c = row.cells.swapEnable
+        if c and c.auras then
+            note(results, "E SetAuraGroupEnabled", (callOn(c.auras.container, "SetAuraGroupEnabled", "g", target)))
+        end
+        c = row.cells.swapAdd
+        if c and c.auras then
+            if target then
+                -- (on again, at ENCOUNTER_START after a typed swap: the
+                -- group added before goes off first)
+                if c.addedKey then
+                    note(results, "+ SetAuraGroupEnabled off", (callOn(c.auras.container, "SetAuraGroupEnabled", c.addedKey, false)))
+                end
+                c.adds += 1
+                local key = "g" .. c.adds
+                local r = addGroup(c.auras, key, "HARMFUL", groupSpec(2, listCandidates(spells), iconInit))
+                note(results, "+ AddAuraGroup", r)
+                if r == "ok" then
+                    c.addedKey = key
+                end
+                c.auras:Refresh()
+            elseif c.addedKey then
+                note(results, "+ SetAuraGroupEnabled off", (callOn(c.auras.container, "SetAuraGroupEnabled", c.addedKey, false)))
+                c.addedKey = nil
+            end
+        end
+        c = row.cells.swapNew
+        if c then
+            local cell = c
+            if target then
+                local old = cell.fresh
+                if old then
+                    old:Release()
+                end
+                local ok, made, r = pcall(listContainer, cell.holder, row.unit)
+                if ok then
+                    cell.fresh = made
+                    note(results, "N new container", r)
+                else
+                    note(results, "N new container", errText(made))
+                end
+            else
+                local old = cell.fresh
+                if old then
+                    old:Release()
+                    cell.fresh = nil
+                    note(results, "N released", "ok")
+                end
+            end
+        end
+    end
+    local entry: SwapResult = {
+        at = now(),
+        trigger = trigger,
+        combat = inCombat(),
+        to = target and "on" or "off",
+        results = results,
+        blocked = 0,
+    }
+    push(s.swaps, entry)
+    local before = blockedCount
+    timer.after(1, function()
+        entry.blocked = blockedCount - before
+    end)
+    updateStatus()
+    return entry
+end
+
+-- Hands the list to every live group that takes it (L, 1, S, E, the
+-- highlight; C when swapped) and registers the sounds again.
+local function applyList(trigger: string): SwapResult
+    local s = store()
+    local spells = s.spells
+    local all = listCandidates(spells)
+    local a, b, rest = thirds(spells)
+    local results: Results = {}
+    for _, row in ipairs(rows) do
+        local cells = row.cells
+        local function set(key: string, label: string, method: string, group: string, cands: Candidates)
+            local c = cells[key]
+            if c and c.auras then
+                note(results, label, (callOn(c.auras.container, method, group, cands)))
+            end
+        end
+        set("list", "L SetAuraGroupCandidateFilters", "SetAuraGroupCandidateFilters", "g", all)
+        set("first", "1 SetAuraGroupCandidateFilters", "SetAuraGroupCandidateFilters", "p1", listCandidates(a))
+        set("first", "1 SetAuraGroupCandidateFilters", "SetAuraGroupCandidateFilters", "p2", listCandidates(b))
+        set("first", "1 SetAuraGroupCandidateFilters", "SetAuraGroupCandidateFilters", "p3", listCandidates(rest))
+        set("slot", "S SetAuraSlotCandidateFilters", "SetAuraSlotCandidateFilters", "s", all)
+        set("swapEnable", "E SetAuraGroupCandidateFilters", "SetAuraGroupCandidateFilters", "g", all)
+        if swapped then
+            set("swapFilters", "C SetAuraGroupCandidateFilters", "SetAuraGroupCandidateFilters", "g", all)
+        end
+        local hl = row.highlight
+        if hl then
+            note(results, "highlight SetAuraGroupCandidateFilters", (callOn(hl.container, "SetAuraGroupCandidateFilters", "hlList", all)))
+        end
+    end
+    if #rows > 0 then
+        local units: string[] = {}
+        for i, row in ipairs(rows) do
+            units[i] = row.unit
+        end
+        results.sounds = addSounds(units)
+    end
+    local entry: SwapResult = {
+        at = now(),
+        trigger = trigger,
+        combat = inCombat(),
+        to = tostring(#spells) .. " spells",
+        results = results,
+        blocked = 0,
+    }
+    push(s.listChanges, entry)
+    local before = blockedCount
+    timer.after(1, function()
+        entry.blocked = blockedCount - before
+    end)
+    readSpellInfo()
+    updateStatus()
+    return entry
+end
+
+--------------------------------------------------------------------------------
+-- Events: the encounter, blocked actions
+--------------------------------------------------------------------------------
+
+local ENCOUNTER_EVENTS: { [string]: boolean } = {
+    ENCOUNTER_START = true,
+    ENCOUNTER_END = true,
+    ENCOUNTER_STATE_CHANGED = true,
+    INSTANCE_ENCOUNTER_ENGAGE_UNIT = true,
+    BOSS_KILL = true,
+}
+local LISTENED: string[] = {
+    "ENCOUNTER_START",
+    "ENCOUNTER_END",
+    "ENCOUNTER_STATE_CHANGED",
+    "INSTANCE_ENCOUNTER_ENGAGE_UNIT",
+    "BOSS_KILL",
+    "ADDON_ACTION_BLOCKED",
+    "ADDON_ACTION_FORBIDDEN",
+}
+
+local function summarize(r: SwapResult): string
+    local parts: string[] = {}
+    local keys = tbl.keys(r.results)
+    table.sort(keys)
+    for _, k in ipairs(keys) do
+        parts[#parts + 1] = k .. ": " .. (r.results[k] or "")
+    end
+    return #parts > 0 and table.concat(parts, "; ") or "nothing to change (no grid)"
+end
+
+export function onEvent(event: string, a: unknown, b: unknown, c: unknown, d: unknown, e: unknown)
+    if not armed then
+        return
+    end
+    local s = store()
+    if ENCOUNTER_EVENTS[event] then
+        local args: string[] = {}
+        for _, v in ipairs({ plain(a), plain(b), plain(c), plain(d), plain(e) }) do
+            if v ~= "nil" then
+                args[#args + 1] = v
+            end
+        end
+        push(s.encounters, {
+            at = now(),
+            event = event,
+            args = table.concat(args, ", "),
+            combat = inCombat(),
+            inProgress = inProgressLine(),
+        })
+        if event == "ENCOUNTER_START" then
+            local r = swap("ENCOUNTER_START", true)
+            print("Boss debuffs probe: ENCOUNTER_START, lists swapped on. " .. summarize(r))
+        elseif event == "ENCOUNTER_END" then
+            swap("ENCOUNTER_END", false)
+        end
+        return
+    end
+    blockedCount += 1
+    local mine = not isSecret(a) and a == "SuuUI"
+    push(s.blocked, ("%s %s %s %s%s · %s"):format(now(), event, plain(a), plain(b), mine and " (SuuUI)" or "", combatWord()))
+end
+
+local function listen()
+    if listener then
+        return
+    end
+    local f = CreateFrame("Frame")
+    listener = f
+    for _, e in ipairs(LISTENED) do
+        pcall(f.RegisterEvent, f, e)
+    end
+    f:SetScript("OnEvent", function(_, event: string, a: unknown, b: unknown, c: unknown, d: unknown, e: unknown)
+        onEvent(event, a, b, c, d, e)
+    end)
+end
+
+--------------------------------------------------------------------------------
+-- The command
+--------------------------------------------------------------------------------
+
+export function disarm()
+    armed = false
+    swapped = false
+    local f = listener
+    if f then
+        f:UnregisterAllEvents()
+        f:SetScript("OnEvent", nil)
+        listener = nil
+    end
+    local t = ticker
+    if t then
+        t:Cancel()
+        ticker = nil
+    end
+    clearSounds()
+    releaseRows()
+    local p = grid
+    if p then
+        p:Hide()
+    end
+end
+
+export function isArmed(): boolean
+    return armed
+end
+
+export function isSwapped(): boolean
+    return swapped
+end
+
+local function run()
+    local s = store()
+    s.runs += 1
+    s.lastRun = date("%Y-%m-%d %H:%M:%S")
+    armed = true
+    listen()
+    local units = rowUnits()
+    buildGrid(units)
+    readSpellInfo()
+    readTruth()
+    readInProgress("on run")
+    local sound = addSounds(units)
+    ticker = ticker or timer.every(1, function()
+        if armed and gridShown() then
+            updateStatus()
+        end
+    end)
+    print(("Boss debuffs probe: armed, %d rows, %d spells, sounds %s."):format(#units, #s.spells, sound))
+    print("  The grid (right of the screen centre, drag to move): one row per unit, one column per way of asking the engine.")
+    print("  " .. LEGEND)
+    print("  Out of combat put a listed debuff on someone (bandage them: Recently Bandaged; a priest's shield: Weakened Soul; a paladin's Divine Shield: Forbearance), look at their row, then fight and look again.")
+    print("  In combat type /suu probe bossdebuffs swap: C E + N should fill. On a boss the swap comes by itself at ENCOUNTER_START. /reload to save.")
+end
+
+local function printList()
+    local s = store()
+    print(("Boss debuffs probe: %d spells."):format(#s.spells))
+    for _, id in ipairs(s.spells) do
+        print(("  %d %s"):format(id, spellInfo(id)))
+    end
+end
+
+local function ids(rest: string): number[]
+    local out: number[] = {}
+    for word in rest:gmatch("%d+") do
+        local id = tonumber(word)
+        if id then
+            out[#out + 1] = id
+        end
+    end
+    return out
+end
+
+export function command(arg: string?)
+    local word, rest = (arg or ""):match("^%s*(%S*)%s*(.-)%s*$")
+    word = (word or ""):lower()
+    rest = rest or ""
+    local s = store()
+    if word == "add" or word == "remove" then
+        local given = ids(rest)
+        if #given == 0 then
+            print("Boss debuffs probe: give spell IDs, e.g. /suu probe bossdebuffs " .. word .. " 20475")
+            return
+        end
+        local set = idSet(s.spells)
+        for _, id in ipairs(given) do
+            if word == "add" and not set[id] then
+                s.spells[#s.spells + 1] = id
+                set[id] = true
+            elseif word == "remove" and set[id] then
+                for i = #s.spells, 1, -1 do
+                    if s.spells[i] == id then
+                        table.remove(s.spells, i)
+                    end
+                end
+                set[id] = nil
+            end
+        end
+        local r = applyList(word .. " " .. table.concat(given, ","))
+        print(("Boss debuffs probe: %d spells (%s). %s"):format(#s.spells, combatWord(), summarize(r)))
+        return
+    elseif word == "list" then
+        printList()
+        return
+    elseif word == "swap" then
+        local r = swap("command")
+        print(("Boss debuffs probe: swapped %s (%s). %s"):format(r.to, combatWord(), summarize(r)))
+        return
+    elseif word == "hide" then
+        local p = grid
+        if p then
+            p:Hide()
+        end
+        return
+    elseif word == "show" then
+        local p = grid
+        if p and armed then
+            p:Show()
+            return
+        end
+    elseif word == "rows" then
+        local n = tonumber(rest)
+        if not n or n < 1 or n > 39 then
+            print("Boss debuffs probe: rows takes 1 to 39 (the raid members shown besides you).")
+            return
+        end
+        maxRows = math.floor(n)
+        print(("Boss debuffs probe: up to %d raid members; /suu probe bossdebuffs run to rebuild."):format(maxRows))
+        return
+    elseif word == "check" then
+        readTruth()
+        readInProgress("on check")
+        local t = s.truth
+        print(("Boss debuffs probe (%s): encounter in progress %s."):format(combatWord(), inProgressLine()))
+        for _, u in ipairs(rowUnits()) do
+            print(("  %s: %s"):format(u, t[u] or "?"))
+        end
+        return
+    elseif word == "off" then
+        disarm()
+        print("Boss debuffs probe: off. /reload to save.")
+        return
+    elseif word == "reset" then
+        disarm()
+        DB.probe.bossDebuffs = nil
+        maxRows = DEFAULT_RAID_ROWS
+        print("Boss debuffs probe: forgotten.")
+        return
+    end
+    run()
+end
