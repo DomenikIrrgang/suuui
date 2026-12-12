@@ -1,0 +1,277 @@
+-- Units/BossDebuffs/Settings.wowlua
+-- Settings › Frames › Boss debuffs: on or off (on by default), the ring's
+-- width, what it shows for (boss and role auras, or boss auras only), and
+-- the frames that show it. Per profile. The preview: made-up raid frames
+-- and a party frame at the frames' own sizes, with the ring, the corner
+-- mark and the boss icon first in the debuff run, as the settings make
+-- them look (a curse-typed boss debuff keeps its type's border and badge).
+--
+-- The section is always there (registered at load, not in OnEnable), so
+-- the switch that turned the module off turns it on again in place.
+
+import SuuUI from "/Core/API"
+import type SettingsSection, SettingsGroupDef, UnitFrame, StandInPerson, Icon from "/Core/API"
+import RingLook from "./Ring"
+import * as run from "./Run"
+
+local UI, T = SuuUI.UI, SuuUI.Tokens
+local S = T.space
+
+export const ID = "bossdebuffs"
+export const TITLE = "Boss debuffs"
+export const DESCRIPTION = "While a boss debuff is up, the whole frame wears an ember ring and a corner mark, and the debuff's icon goes first in the frame's debuff run. The game decides which debuffs count (the ones its own raid frames show as boss debuffs); SuuUI can't pick them by name. Per profile."
+
+-- What the section reads from the module (the module itself in game).
+export interface Source
+    function IsEnabled(): boolean
+    function RingWidth(): number
+end
+
+--------------------------------------------------------------------------------
+-- The preview
+--------------------------------------------------------------------------------
+
+-- A made-up person: `boss` a boss debuff (its dispel type, or "none"), `debuff`
+-- another debuff's type.
+type Person = StandInPerson & { name: string, class: string, role: string, boss?: string, debuff?: string }
+export const PEOPLE: Person[] = {
+    { name = "Brannoc", class = "WARRIOR", role = "TANK", health = 0.62, max = 8800, power = 0.4, boss = "none" },
+    { name = "Ysolde", class = "PRIEST", role = "HEALER", health = 0.81, max = 3900, power = 0.66, boss = "Curse" },
+    { name = "Kaelith", class = "MAGE", role = "DAMAGER", health = 0.45, max = 3600, debuff = "Poison" },
+}
+-- the icons' art (stand-ins): a typeless boss debuff, a curse, a poison
+local ART: { [string]: number } = { none = 12294, Curse = 980, Poison = 2818 }
+
+local function person(unit: string): Person
+    return PEOPLE[tonumber(unit:match("(%d)$")) or 1] or PEOPLE[1]
+end
+local STAND_IN = UI.UnitStandIn(person)
+local function powerFor(unit: string): boolean
+    return person(unit).role ~= "DAMAGER"
+end
+
+-- A module's frame size setting, or `fallback`.
+local function sizeOf(module: string, key: string, fallback: number): number
+    local m = SuuUI.GetModule(module)
+    local v = m and m:Setting(key)
+    return type(v) == "number" and v or fallback
+end
+
+-- One preview frame: the unit frame, its ring look, its debuff-type looks
+-- and its icons (the boss icon, the other debuff's).
+type Shown = { frame: UnitFrame, ring: RingLook, decos: { [string]: Frame }, boss: Icon, other: Icon, inside: boolean }
+
+local function shownFrame(view: Frame, unit: string, size: string, width: number): Shown
+    local f = UI.UnitFrame(view, unit, {
+        size = size,
+        width = 108,
+        height = 20,
+        secure = false,
+        api = STAND_IN,
+        powerFor = powerFor,
+        textOnSmall = size == "sm",
+    })
+    f:SetScript("OnEnter", nil)
+    f:SetScript("OnLeave", nil)
+    f:EnableMouse(false)
+    local decos: { [string]: Frame } = {}
+    for _, kind in ipairs(UI.DEBUFF_TYPES) do
+        local deco = f:DispelDecoration(f, kind)
+        deco:Hide()
+        decos[kind] = deco
+    end
+    local inside = size == "sm"
+    local host = inside and f.over or view
+    return {
+        frame = f,
+        ring = RingLook.new(f, f, width),
+        decos = decos,
+        boss = run.previewIcon(host, 14),
+        other = UI.Icon(host, 14),
+        inside = inside,
+    }
+end
+
+export class Preview
+    readonly view: Frame
+    readonly raid: Shown[] = {}
+    readonly party: Shown
+
+    constructor(parent: Frame, private src: Source)
+        local view = CreateFrame("Frame", nil, parent)
+        view:SetSize(1, 1)
+        self.view = view
+        for i = 1, #PEOPLE do
+            self.raid[i] = shownFrame(view, "bdraid" .. i, "sm", src:RingWidth())
+        end
+        self.party = shownFrame(view, "bdparty1", "md", src:RingWidth())
+        view:HookScript("OnShow", function()
+            self:Draw()
+        end)
+    end
+
+    -- One frame as the settings make it look; its icons placed by `place`.
+    private function drawOne(s: Shown, d: Person, w: number, h: number, icon: number)
+        local f = s.frame
+        f:Resize(w, h)
+        f:Refresh()
+        s.ring:SetWidth(self.src:RingWidth())
+        local boss = d.boss
+        s.ring.deco:SetShown(boss ~= nil)
+        local kind = (boss and boss ~= "none") and boss or d.debuff
+        for k, deco in pairs(s.decos) do
+            deco:SetShown(k == kind)
+        end
+        local icons: Icon[] = {}
+        if boss then
+            local edge = boss ~= "none" and ("dispel-" .. boss:lower()) or "ember"
+            s.boss:SetBorder(edge)
+            s.boss:SetArt((C_Spell.GetSpellTexture(ART[boss] or 12294)))
+            icons[#icons + 1] = s.boss
+        end
+        s.boss:SetShown(boss ~= nil)
+        local other = d.debuff
+        if other then
+            s.other:SetBorder("dispel-" .. other:lower())
+            s.other:SetArt((C_Spell.GetSpellTexture(ART[other] or 2818)))
+            icons[#icons + 1] = s.other
+        end
+        s.other:SetShown(other ~= nil)
+        -- inside the bar's right end, the first at the very end (the raid
+        -- frames); beside the bar, the first next to it (the party frames)
+        for i, ic in ipairs(icons) do
+            ic:SetSize(icon, icon)
+            ic:ClearAllPoints()
+            local x = (i - 1) * (icon + S["space-1"])
+            if s.inside then
+                ic:SetPoint("RIGHT", f, "RIGHT", -(S["space-1"] + 1) - x, 0)
+            else
+                ic:SetPoint("LEFT", f, "RIGHT", S["space-2"] + x, 0)
+            end
+        end
+    end
+
+    function Draw()
+        local w, h = sizeOf("raid", "width", 108), sizeOf("raid", "height", 19)
+        local y = 0
+        for i, s in ipairs(self.raid) do
+            s.frame:ClearAllPoints()
+            s.frame:SetPoint("TOPLEFT", self.view, "TOPLEFT", 0, -y)
+            self:drawOne(s, PEOPLE[i], w, h, math.max(8, h - 6))
+            y = y + h + S["space-1"]
+        end
+        y = y + S["space-6"]
+        local pw, ph = sizeOf("party", "width", 200), sizeOf("party", "height", 28)
+        local p = self.party
+        p.frame:ClearAllPoints()
+        p.frame:SetPoint("TOPLEFT", self.view, "TOPLEFT", 0, -y)
+        self:drawOne(p, PEOPLE[1], pw, ph, ph)
+        y = y + ph
+        local partyW = pw + S["space-2"] + ph
+        self.view:SetSize(math.max(w, partyW), y)
+    end
+end
+
+local made: Preview? = nil
+
+-- The preview, once made.
+export function current(): Preview?
+    return made
+end
+
+-- The preview, made once.
+export function preview(src: Source, parent: Frame): Frame
+    local p = made
+    if not p then
+        p = Preview.new(parent, src)
+        made = p
+    end
+    p.view:SetParent(parent)
+    p:Draw()
+    return p.view
+end
+
+-- Drawn again after a change (when it was made).
+export function redraw()
+    local p = made
+    if p and p.view:IsVisible() then
+        p:Draw()
+    end
+end
+
+--------------------------------------------------------------------------------
+-- The section
+--------------------------------------------------------------------------------
+
+-- The frames that can show it: a setting each.
+type FrameRow = { key: string, label: string, description: string }
+export const FRAME_ROWS: FrameRow[] = {
+    { key = "raid", label = "Raid frames", description = "The ring, the mark and the icon first in the debuffs at the bar's end." },
+    { key = "party", label = "Party frames", description = "The ring, the mark and the icon first in the debuffs beside the frame." },
+    { key = "player", label = "Player", description = "The ring and the mark on your own frame (your debuffs show at the top of the screen as before)." },
+    { key = "target", label = "Target", description = "The ring and the mark on the target frame, while your target has a boss debuff." },
+    { key = "focus", label = "Focus", description = "The ring and the mark on the focus frame." },
+}
+
+local function framesGroup(off: () -> (boolean, string?)): SettingsGroupDef
+    local g: SettingsGroupDef = {
+        title = "Frames",
+        description = "The frames that show boss debuffs. Target of target shows no debuffs, so it has no ring either.",
+        rows = {},
+    }
+    for _, r in ipairs(FRAME_ROWS) do
+        g.rows[#g.rows + 1] = { key = r.key, label = r.label, control = "toggle", description = r.description, disabled = off }
+    end
+    return g
+end
+
+export function section(src: Source): SettingsSection
+    local function off(): (boolean, string?)
+        if not src:IsEnabled() then
+            return true, "Boss debuffs is off."
+        end
+        return false, nil
+    end
+    return {
+        id = ID,
+        label = TITLE,
+        category = "Frames",
+        order = 17,
+        namespace = ID,
+        previewTitle = "Live preview \194\183 Boss debuffs",
+        preview = function(parent: Frame): Frame
+            return preview(src, parent)
+        end,
+        groups = {
+            {
+                title = TITLE,
+                description = DESCRIPTION,
+                rows = {
+                    {
+                        key = "enabled",
+                        label = "Boss debuffs",
+                        control = "toggle",
+                        description = "Off: the frames look as they did before, at once. The other settings apply at once too (one made in a fight, when it ends).",
+                    },
+                    {
+                        key = "ring",
+                        label = "Ring",
+                        control = "segmented",
+                        disabled = off,
+                        options = { { value = 2, label = "2px" }, { value = 3, label = "3px" } },
+                        description = "How thick the ember ring inside the frame's edge is. It draws under the name, the badge and the power line.",
+                    },
+                    {
+                        key = "ringFor",
+                        label = "Ring for",
+                        control = "segmented",
+                        disabled = off,
+                        options = { { value = "both", label = "Boss and role auras" }, { value = "boss", label = "Boss only" } },
+                        description = "Boss and role auras: everything the game counts. Boss only: a tank's swap debuff (a role aura) shows its icon first in the run but no ring.",
+                    },
+                },
+            },
+            framesGroup(off),
+        },
+    } :: SettingsSection
+end

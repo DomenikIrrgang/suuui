@@ -1,0 +1,69 @@
+-- Units/BossDebuffs/Run.wowlua
+-- The boss debuff's icon first in the frame's own debuff run (design "Boss
+-- debuffs" B): a group of the run's aura container right before its first
+-- debuff group (the frames tag the container with that group's key,
+-- `debuffRun`), at the run's size. The engine picks what goes in it by its
+-- own flags (isBossOrRoleAura: what the game's raid frames show as boss
+-- debuffs) and leaves those out of the run's other groups (`claim`), so none
+-- shows twice. Its icons have a 2px ember edge (the run's others 1px), the
+-- dispel type's colour on that edge when the debuff has one, and the ember
+-- corner mark. Two of them can push a removable debuff out of the run; the
+-- frame's debuff-type border and badge still show it.
+
+import type AuraGroup, AuraButton, UnitAuras, Icon from "/Core/API"
+import SuuUI from "/Core/API"
+import * as markPart from "./Mark"
+
+local UI = SuuUI.UI
+
+export const KEY = "bossDebuffs"
+-- boss debuffs shown in the run at most
+export const MAX = 2
+export const EDGE = 2
+
+-- The mark on an engine button of the group (over its dispel border, under
+-- its stacks).
+local function decorate(button: AuraButton, size: number)
+    local mk = markPart.mark(button, markPart.iconSize(size), button:GetFrameLevel() + 4)
+    mk:SetPoint("TOPLEFT", button, "TOPLEFT")
+end
+
+-- The group, before `lead` (the run's first debuff group).
+export function group(lead: string): AuraGroup
+    return {
+        key = KEY,
+        filter = { "HARMFUL" },
+        max = MAX,
+        lead = lead,
+        flags = { isBossOrRoleAura = true },
+        claim = true,
+        dispel = true,
+        harmfulEdge = true,
+        border = "ember",
+        edge = EDGE,
+        decorate = decorate,
+    }
+end
+
+-- Into the run (or back, after remove).
+export function add(c: UnitAuras, lead: string)
+    c:AddGroup(group(lead))
+end
+
+-- Out of it: no icons, nothing claimed from the other groups.
+export function remove(c: UnitAuras)
+    c:RemoveGroup(KEY)
+end
+
+-- A preview's boss icon: the run's look on a made-up icon (`edge`: the
+-- dispel type's colour token, or nil for ember).
+export function previewIcon(parent: Frame, size: number, edge: string?): Icon
+    local icon = UI.Icon(parent, size)
+    local token = edge or "ember"
+    icon:SetBorder(token)
+    -- (the icon's own edge is 1px: a second line inside makes the 2px)
+    UI.Border(icon, token, { width = EDGE - 1, inset = 1, layer = "OVERLAY" })
+    local mk = markPart.mark(icon, markPart.iconSize(size), icon:GetFrameLevel() + 2)
+    mk:SetPoint("TOPLEFT", icon, "TOPLEFT")
+    return icon
+end

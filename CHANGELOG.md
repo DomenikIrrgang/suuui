@@ -4,6 +4,7 @@
 
 ### New
 
+- Boss debuffs (Settings › Frames › Boss debuffs, on by default): debuffs the game counts as boss debuffs now show on raid and party frames, typeless ones too (a tank's stacking debuff, a raid mechanic). While one is up the frame wears an ember ring inside its edge with a small ember triangle in its upper left corner, and the debuff's icon comes first among the frame's debuffs with a thicker edge and the same triangle (a boss debuff you can remove keeps its type's colour and the frame's type border and badge as before). Choose the ring's width, whether it shows for boss and role auras or boss auras only, and which frames show it (player, target and focus can have the ring too). The game decides which debuffs count; SuuUI can't pick them by name.
 - Addon buttons: one round button on the minimap's ring (upper right) gathers every addon's minimap button into a list with their names and a search. Click it to open the list (new buttons first, marked until you've seen them); click a button in it as you would on the ring. Right-click it for Settings › Minimap › Addon buttons, where each button can stay gathered, go back on the ring or be hidden, and where you can turn it off; changes apply at once. Blizzard's own minimap buttons and the addon compartment stay as they are.
 
 ### Fixed

@@ -1,0 +1,85 @@
+-- Units/BossDebuffs/Settings: Settings › Frames › Boss debuffs: on or off,
+-- the ring's width, Ring for, and the frames; the rows off while the module
+-- is; the preview: made-up raid frames and a party frame at the frames' own
+-- sizes, the ring as wide as the setting.
+
+import test, expect, afterEach from "wowlua:test"
+import SuuUI from "/Core/API"
+import internal M from "/Units/BossDebuffs"
+import * as settingsPart from "/Units/BossDebuffs/Settings"
+import * as registry from "/SettingsUI/Registry"
+import * as settings from "/Core/Settings"
+import expectNoErrors, newParent from "../../../helpers"
+
+@afterEach
+local function cleanup()
+    settings.set("bossdebuffs", "enabled", true)
+    M:ResetAll({ "ring", "ringFor", "raid", "party", "player", "target", "focus" })
+    expectNoErrors()
+end
+
+local function section(): registry.Section
+    return assert(registry.get(settingsPart.ID))
+end
+
+@test("the section: Frames › Boss debuffs, the module's namespace, on/off, Ring, Ring for and the frames")
+local function rows()
+    local s = section()
+    expect(s.category).toBe("Frames")
+    expect(s.label).toBe("Boss debuffs")
+    expect(s.namespace).toBe("bossdebuffs")
+    local groups = assert(s.groups)
+    local keys: string[] = {}
+    for _, g in ipairs(groups) do
+        for _, r in ipairs(g.rows) do
+            keys[#keys + 1] = r.key or ""
+        end
+    end
+    expect(keys).toEqual({ "enabled", "ring", "ringFor", "raid", "party", "player", "target", "focus" })
+    -- every row but the switch is off while the module is
+    local ring = groups[1].rows[2]
+    expect((assert(ring.disabled)())).toBe(false)
+    settings.set("bossdebuffs", "enabled", false)
+    expect((assert(ring.disabled)())).toBe(true)
+    expect((assert(groups[2].rows[1].disabled)())).toBe(true)
+    -- the section stays while it's off (the switch turns it on again)
+    expect(registry.get(settingsPart.ID)).toBeTruthy()
+end
+
+@test("the defaults: on, raid and party, 2px, boss and role auras")
+local function defaults()
+    expect(settings.get("bossdebuffs", "enabled")).toBe(true)
+    expect(M:Get("raid")).toBe(true)
+    expect(M:Get("party")).toBe(true)
+    expect(M:Get("player")).toBe(false)
+    expect(M:Get("target")).toBe(false)
+    expect(M:Get("focus")).toBe(false)
+    expect(M:Get("ring")).toBe(2)
+    expect(M:Get("ringFor")).toBe("both")
+end
+
+@test("the preview: raid frames at their size, a party frame below, the ring the setting's width")
+local function preview()
+    local view = settingsPart.preview(M, newParent(400, 300))
+    local raidW = assert(SuuUI.GetModule("raid")):Setting("width") :: number
+    expect(view:GetWidth() >= raidW).toBe(true)
+    local p = assert(settingsPart.current())
+    expect(#p.raid).toBe(#settingsPart.PEOPLE)
+    local first = p.raid[1]
+    expect(first.frame:GetWidth()).toBe(raidW)
+    -- the tank's boss debuff: the ring and the boss icon; the mage's poison:
+    -- no ring, today's look
+    expect(first.ring.deco:IsShown()).toBe(true)
+    expect(first.boss:IsShown()).toBe(true)
+    expect(p.raid[3].ring.deco:IsShown()).toBe(false)
+    expect(assert(p.raid[3].decos.Poison):IsShown()).toBe(true)
+    -- the curse-typed boss debuff keeps its type's border and badge; its
+    -- icon's edge in the curse's colour
+    expect(assert(p.raid[2].decos.Curse):IsShown()).toBe(true)
+    expect(p.raid[2].boss.borderToken).toBe("dispel-curse")
+    -- 3px, drawn again
+    M:Set("ring", 3)
+    settingsPart.redraw()
+    p:Draw()
+    expect(first.ring.ring.width).toBe(3)
+end
