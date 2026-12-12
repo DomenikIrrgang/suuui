@@ -1,0 +1,216 @@
+-- Units/BossDebuffs/Ring.wowlua
+-- The ringed frame (design "Boss debuffs" B, 2026-12-12): while a boss (or
+-- role) debuff is up on the frame's unit, a 2px ember ring just inside the
+-- frame's edge, a dark line inside it, and the ember corner mark in its
+-- upper left. Under the name, the badges, the icons and the power line;
+-- over the health fill. A debuff type's border stays at the outer edge, so
+-- with both up the two nest.
+--
+-- Addon code can't read auras in combat, so the engine shows it: a one-aura
+-- container per frame, filtered by the engine's own boss flags
+-- (isBossOrRoleAura, or isBossAura with "Boss only"), whose 1px button
+-- carries the look (the debuff-type border's way, UI/UnitFrame). The look is
+-- built when the engine makes the button (its buttons refuse addon writes
+-- once auras are secret); anchored to the frame, it covers it. The arrival:
+-- a thicker ring with an ember wash over it fades out in 240 ms, once per
+-- debuff, when the engine shows the button (AddAuraShownAnimation); hidden
+-- with reduced motion.
+
+import SuuUI from "/Core/API"
+import type UnitFrame, UnitAuras, AuraButton, AuraFlags, Border from "/Core/API"
+import * as markPart from "./Mark"
+
+local UI = SuuUI.UI
+
+export const KEY = "bossRing"
+-- the arrival: the extra width the ring starts with, its wash, how long
+export const FLASH_EXTRA = 3
+export const FLASH_WASH = 0.35
+export const FLASH_SECONDS = 0.24
+-- the dark line inside the ring (the design's #0000008c)
+export const LINE_ALPHA = 0.55
+-- over the health bars (up to +5), under the power line (+7) and the
+-- frame's own border, text and badges (+9)
+export const LEVEL = 6
+
+-- The engine flags for "Ring for": boss and role auras, or boss auras only.
+export function flagsFor(ringFor: string): AuraFlags
+    if ringFor == "boss" then
+        return { isBossAura = true }
+    end
+    return { isBossOrRoleAura = true }
+end
+
+-- An engine button that only carries a look: 1px, no mouse.
+local function quiet(button: AuraButton)
+    pcall(button.SetSize, button, 1, 1)
+    pcall(button.SetMouseClickEnabled, button, false)
+    pcall(button.SetMouseMotionEnabled, button, false)
+end
+
+-- The look over one frame, on `parent` (an engine button, or the frame
+-- itself in a preview).
+export class RingLook
+    readonly deco: Frame
+    readonly ring: Border
+    readonly line: Border
+    readonly flash: Frame
+    readonly flashRing: Border
+    readonly flashLine: Border
+    readonly mark: Frame
+    width: number
+    -- the arrival as the engine took it (nil: refused or never asked)
+    animation: AnimationGroup? = nil
+
+    constructor(parent: Frame, target: Frame, width: number)
+        self.width = width
+        local deco = CreateFrame("Frame", nil, parent)
+        deco:SetAllPoints(target)
+        deco:EnableMouse(false)
+        deco:SetFrameLevel(target:GetFrameLevel() + LEVEL)
+        self.deco = deco
+        -- inside the frame's 1px edge, where a debuff type's border draws
+        self.ring = UI.Border(deco, "ember", { width = width, inset = 1 })
+        self.line = UI.Border(deco, { 0, 0, 0, LINE_ALPHA }, { width = 1, inset = 1 + width })
+        -- the arrival: wider, with a wash; seen only while it plays
+        local flash = CreateFrame("Frame", nil, deco)
+        flash:SetAllPoints()
+        flash:EnableMouse(false)
+        local wash = flash:CreateTexture(nil, "BACKGROUND")
+        wash:SetPoint("TOPLEFT", 1, -1)
+        wash:SetPoint("BOTTOMRIGHT", -1, 1)
+        UI.PaintFill(wash, "ember", FLASH_WASH)
+        self.flashRing = UI.Border(flash, "ember", { width = width + FLASH_EXTRA, inset = 1 })
+        self.flashLine = UI.Border(flash, { 0, 0, 0, LINE_ALPHA }, { width = 1, inset = 1 + width + FLASH_EXTRA })
+        flash:SetAlpha(0)
+        self.flash = flash
+        local h = target:GetHeight()
+        local mk = markPart.mark(deco, markPart.frameSize(h > 0 and h or 20), deco:GetFrameLevel() + 2)
+        mk:SetPoint("TOPLEFT", deco, "TOPLEFT", 1, -1)
+        self.mark = mk
+    end
+
+    -- The arrival on the engine's button: played once each time it shows.
+    function Animate(button: AuraButton): boolean
+        local ag = self.flash:CreateAnimationGroup()
+        local fade = ag:CreateAnimation("Alpha") :: Alpha
+        fade:SetFromAlpha(1)
+        fade:SetToAlpha(0)
+        fade:SetDuration(FLASH_SECONDS)
+        fade:SetSmoothing("OUT")
+        local b = button :: { [string]: unknown }
+        for _, name in ipairs({ "AddAuraShownAnimation", "AddAuraAssignedAnimation" }) do
+            local add = b[name]
+            if type(add) == "function" and pcall(add, button, ag) then
+                self.animation = ag
+                return true
+            end
+        end
+        return false
+    end
+
+    -- The ring's width (2 or 3 px), out of combat.
+    function SetWidth(width: number)
+        if width == self.width then
+            return
+        end
+        self.width = width
+        self.ring.width = width
+        self.ring:Layout()
+        self.line.inset = 1 + width
+        self.line:Layout()
+        self.flashRing.width = width + FLASH_EXTRA
+        self.flashRing:Layout()
+        self.flashLine.inset = 1 + width + FLASH_EXTRA
+        self.flashLine:Layout()
+    end
+
+    -- The arrival seen (false: reduced motion; it plays unseen).
+    function SetMotion(on: boolean)
+        self.flash:SetShown(on)
+    end
+end
+
+export type RingOptions = { width: number, flags: AuraFlags, motion: boolean }
+
+-- One frame's ring: its one-aura container (attached to the frame, so it
+-- follows the frame's unit) and the looks on the engine's buttons.
+export class FrameRing
+    readonly frame: UnitFrame
+    readonly looks: RingLook[] = {}
+    auras: UnitAuras? = nil
+    width: number
+    motion: boolean
+    released: boolean = false
+
+    constructor(frame: UnitFrame, opts: RingOptions)
+        self.frame = frame
+        self.width = opts.width
+        self.motion = opts.motion
+        local c = UI.AuraContainer(frame, frame.unit or "none", {
+            size = 1,
+            anchor = "TOPLEFT",
+            -- (a group module's frame: its owner re-scans it, through the frame)
+            roster = frame.opts.rosterRefresh ~= false,
+            groups = {
+                {
+                    key = KEY,
+                    filter = { "HARMFUL" },
+                    max = 1,
+                    flags = opts.flags,
+                    initialize = function(button: AuraButton)
+                        quiet(button)
+                        local look = RingLook.new(button, frame, self.width)
+                        look:Animate(button)
+                        look:SetMotion(self.motion)
+                        self.looks[#self.looks + 1] = look
+                    end,
+                },
+            },
+        })
+        if c then
+            c.container:SetPoint("TOPLEFT", frame, "TOPLEFT")
+            c.container:SetFrameLevel(frame:GetFrameLevel() + LEVEL)
+            frame:AttachAuras(c)
+        end
+        self.auras = c
+    end
+
+    -- The settings again (out of combat): width, flags, motion.
+    function Apply(opts: RingOptions)
+        local c = self.auras
+        if self.released and c then
+            self.released = false
+            self.frame:AttachAuras(c)
+        end
+        if c then
+            c:SetGroupFlags(KEY, opts.flags)
+        end
+        if opts.width ~= self.width then
+            self.width = opts.width
+            for _, look in ipairs(self.looks) do
+                look:SetWidth(opts.width)
+            end
+        end
+        if opts.motion ~= self.motion then
+            self.motion = opts.motion
+            for _, look in ipairs(self.looks) do
+                look:SetMotion(opts.motion)
+            end
+        end
+    end
+
+    -- Off: the container parked (engine containers can't be freed: Apply
+    -- brings it back), no longer following the frame.
+    function Release()
+        if self.released then
+            return
+        end
+        self.released = true
+        local c = self.auras
+        if c then
+            self.frame:DetachAuras(c)
+            pcall(c.Release, c)
+        end
+    end
+end
