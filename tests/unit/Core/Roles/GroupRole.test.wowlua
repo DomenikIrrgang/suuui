@@ -1,0 +1,572 @@
+-- Core/Roles/GroupRole: "Set my group role" sets your group role to the one
+-- SuuUI detects (chosen, else talents) when you join a group, and when the
+-- detected role changes while you're in one; never otherwise, out of combat
+-- only, and quietly when the game refuses. A shaman (tests/profiles), whose
+-- third tree heals; the emulator's UnitSetRole sets the role in a group
+-- (and fires GROUP_ROSTER_UPDATE). While SuuUI is about to set the role,
+-- Profiles by role (Core/Roles) doesn't follow the game's default: a join
+-- loads one profile.
+
+import test, expect, beforeEach, afterEach, config from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as roles from "/Core/Roles"
+import * as settings from "/Core/Settings"
+import * as events from "/Core/Events"
+import * as groupRole from "/Core/Roles/GroupRole"
+import internal setRole, assignedRole, record from "/Core/Roles/GroupRole"
+import internal groupRole as setter from "/Core/Roles"
+import expectNoErrors from "../../../helpers"
+
+config({ profile = "shaman" })
+
+const CONFIG = 9002
+
+local profiles = settings.profiles
+
+-- Points in the three trees (by position, as Core/Roles reads them).
+local function points(a: number, b: number, c: number)
+    roles.talentsChanged()
+    local nodes: { [number]: { posX: number, ranksPurchased: number } } = {
+        [1] = { posX = 0, ranksPurchased = a },
+        [2] = { posX = 150, ranksPurchased = b },
+        [3] = { posX = 300, ranksPurchased = c },
+    }
+    mock.fake("C_ClassTalents.GetActiveConfigID", function(): number
+        return CONFIG
+    end)
+    mock.fake("C_Traits.GetConfigInfo", function(_: number): unknown
+        return { treeIDs = { 78 } }
+    end)
+    mock.fake("C_Traits.GetTreeNodes", function(_: number): number[]
+        return { 1, 2, 3 }
+    end)
+    mock.fake("C_Traits.GetNodeInfo", function(_: number, nodeID: number): unknown
+        return nodes[nodeID]
+    end)
+end
+
+local HEALER_TREE = function()
+    points(0, 0, 9)
+end
+local DPS_TREE = function()
+    points(9, 0, 0)
+end
+
+local function noTalents()
+    roles.talentsChanged()
+    mock.fake("C_ClassTalents.GetActiveConfigID", function(): number?
+        return nil
+    end)
+end
+
+local function role(): string
+    return assignedRole()
+end
+
+local joined = 0
+local function join()
+    joined += 1
+    mock.group:add(mock.spawnUnit({ name = "Member" .. joined, player = true, reaction = "friendly" }))
+end
+
+-- Past the burst's settling (and nothing more).
+local function settle()
+    mock.advanceTime(groupRole.SETTLE + 0.1)
+end
+
+local function calls(): number
+    return #groupRole.recentCalls()
+end
+
+-- The game's default on a join: DPS, told by PLAYER_ROLES_ASSIGNED.
+local function gameDefault()
+    UnitSetRole("player", "DAMAGER")
+    mock.fireEvent("PLAYER_ROLES_ASSIGNED")
+end
+
+-- The profiles loaded and the roles announced (Core/Roles).
+local switched: string[] = {}
+local announced: string[] = {}
+events.on(
+    "SUUUI_PROFILE_CHANGED",
+    function(_: string, name: string)
+        switched[#switched + 1] = name
+    end,
+    "GroupRoleTest"
+)
+events.on(
+    "SUUUI_ROLE_CHANGED",
+    function(_: string, r: string)
+        announced[#announced + 1] = r
+    end,
+    "GroupRoleTest"
+)
+
+-- A profile for the healer and the DPS role; in use, the one picked by hand
+-- before, last switched for another role (Tank): the join's role loads its
+-- profile.
+local startProfile: string? = nil
+local function mapProfiles()
+    startProfile = assert(profiles.current())
+    profiles.create("GrHeal")
+    profiles.create("GrDps")
+    profiles.setRoleProfile("HEALER", "GrHeal")
+    profiles.setRoleProfile("DAMAGER", "GrDps")
+    mock.advanceTime(1)
+    profiles.use(startProfile)
+    profiles.setLastRole("TANK")
+    switched, announced = {}, {}
+end
+
+local function unmapProfiles()
+    local start = startProfile
+    if not start then
+        return
+    end
+    startProfile = nil
+    profiles.setRoleProfile("HEALER", nil)
+    profiles.setRoleProfile("DAMAGER", nil)
+    mock.advanceTime(1)
+    profiles.use(start)
+    profiles.delete("GrHeal")
+    profiles.delete("GrDps")
+end
+
+@beforeEach
+local function begin()
+    mock.advanceTime(1)
+    expect(IsInGroup()).toBe(false)
+end
+
+@afterEach
+local function cleanUp()
+    if InCombatLockdown() then
+        mock.player:leaveCombat()
+    end
+    if IsInGroup() then
+        -- the emulator keeps a role across groups: none for the next test
+        if role() ~= "NONE" then
+            UnitSetRole("player", "NONE")
+            expect(role()).toBe("NONE")
+        end
+        mock.group:leave()
+    end
+    profiles.setChosenRole("auto")
+    roles.setSetsGroupRole(true)
+    unmapProfiles()
+    -- past the join window and a reload's grace
+    mock.advanceTime(groupRole.JOIN_WINDOW + groupRole.LOGIN_GRACE + 1)
+end
+
+@test("joining a group with a healer's talents sets Healer; the profile's role follows")
+local function joinsAsHealer()
+    HEALER_TREE()
+    local before = calls()
+    join()
+    expect(role()).toBe("NONE")
+    settle()
+    expect(role()).toBe("HEALER")
+    expect(roles.current()).toBe(roles.Role.Healer)
+    expect(calls()).toBe(before + 1)
+    local last = groupRole.recentCalls()[calls()]
+    expect(last.text).toBe("UnitSetRole(HEALER): ok, now HEALER")
+    -- the calls are copies
+    last.text = "changed"
+    expect(groupRole.recentCalls()[calls()].text).toBe("UnitSetRole(HEALER): ok, now HEALER")
+    expectNoErrors()
+end
+
+@test("the role chosen for the character wins over the talents")
+local function chosenWins()
+    HEALER_TREE()
+    profiles.setChosenRole("TANK")
+    join()
+    settle()
+    expect(role()).toBe("TANK")
+    expectNoErrors()
+end
+
+@test("already in a group at a reload: nothing set; nor for a group arriving just after it")
+local function atReload()
+    HEALER_TREE()
+    mock.group:add(mock.spawnUnit({ name = "Member0", player = true, reaction = "friendly" }), { quiet = true })
+    mock.fireEvent("PLAYER_ENTERING_WORLD", false, true)
+    mock.fireEvent("GROUP_ROSTER_UPDATE")
+    mock.advanceTime(groupRole.JOIN_WINDOW + 1)
+    expect(role()).toBe("NONE")
+    mock.group:leave()
+    mock.advanceTime(1)
+    -- the roster after a login can come after PLAYER_ENTERING_WORLD
+    mock.fireEvent("PLAYER_ENTERING_WORLD", true, false)
+    join()
+    settle()
+    expect(role()).toBe("NONE")
+    -- zoning is no reload
+    mock.fireEvent("PLAYER_ENTERING_WORLD", false, false)
+    mock.advanceTime(1)
+    expect(role()).toBe("NONE")
+    expectNoErrors()
+end
+
+@test("the game's default arriving after the join is put right once; a role picked later stays")
+local function defaultAfterJoin()
+    HEALER_TREE()
+    join()
+    settle()
+    expect(role()).toBe("HEALER")
+    -- the game's default, a moment later
+    UnitSetRole("player", "DAMAGER")
+    mock.fireEvent("PLAYER_ROLES_ASSIGNED")
+    settle()
+    expect(role()).toBe("HEALER")
+    -- once only
+    UnitSetRole("player", "DAMAGER")
+    mock.fireEvent("PLAYER_ROLES_ASSIGNED")
+    settle()
+    expect(role()).toBe("DAMAGER")
+    -- past the window, a role picked by the player (or a role check) stays
+    mock.advanceTime(groupRole.JOIN_WINDOW)
+    UnitSetRole("player", "TANK")
+    mock.fireEvent("PLAYER_ROLES_ASSIGNED")
+    mock.fireEvent("GROUP_ROSTER_UPDATE")
+    mock.fireEvent("TRAIT_CONFIG_UPDATED", CONFIG)
+    mock.advanceTime(2)
+    expect(role()).toBe("TANK")
+    expectNoErrors()
+end
+
+@test("in a group, a talent or role choice change sets the new role; the same one again doesn't")
+local function changes()
+    DPS_TREE()
+    join()
+    settle()
+    expect(role()).toBe("DAMAGER")
+    mock.advanceTime(groupRole.JOIN_WINDOW)
+    HEALER_TREE()
+    mock.fireEvent("TRAIT_CONFIG_UPDATED", CONFIG)
+    settle()
+    expect(role()).toBe("HEALER")
+    profiles.setChosenRole("TANK")
+    settle()
+    expect(role()).toBe("TANK")
+    -- picked by hand: an unchanged role leaves it
+    UnitSetRole("player", "DAMAGER")
+    mock.fireEvent("TRAIT_CONFIG_UPDATED", CONFIG)
+    profiles.setChosenRole("TANK")
+    settle()
+    expect(role()).toBe("DAMAGER")
+    expectNoErrors()
+end
+
+@test("talents reset and spent in another tree while in a group: the new role")
+local function respec()
+    DPS_TREE()
+    join()
+    settle()
+    mock.advanceTime(groupRole.JOIN_WINDOW)
+    expect(role()).toBe("DAMAGER")
+    noTalents()
+    mock.fireEvent("TRAIT_CONFIG_UPDATED", CONFIG)
+    settle()
+    expect(role()).toBe("DAMAGER")
+    HEALER_TREE()
+    mock.fireEvent("TRAIT_CONFIG_UPDATED", CONFIG)
+    settle()
+    expect(role()).toBe("HEALER")
+    expectNoErrors()
+end
+
+@test("a change while not in a group sets nothing (the next join does)")
+local function changeSolo()
+    DPS_TREE()
+    mock.fireEvent("TRAIT_CONFIG_UPDATED", CONFIG)
+    settle()
+    HEALER_TREE()
+    mock.fireEvent("TRAIT_CONFIG_UPDATED", CONFIG)
+    settle()
+    expect(role()).toBe("NONE")
+    join()
+    settle()
+    expect(role()).toBe("HEALER")
+    expectNoErrors()
+end
+
+@test("the option off: nothing set, on joining or on a change; saved for the account")
+local function optionOff()
+    expect(roles.setsGroupRole()).toBe(true)
+    roles.setSetsGroupRole(false)
+    expect(settings.account("setGroupRole")).toBe("off")
+    expect(roles.setsGroupRole()).toBe(false)
+    HEALER_TREE()
+    join()
+    mock.advanceTime(groupRole.JOIN_WINDOW + 1)
+    expect(role()).toBe("NONE")
+    DPS_TREE()
+    mock.fireEvent("TRAIT_CONFIG_UPDATED", CONFIG)
+    settle()
+    expect(role()).toBe("NONE")
+    roles.setSetsGroupRole(true)
+    expect(settings.account("setGroupRole")).toBeNil()
+    expectNoErrors()
+end
+
+@test("no talents spent and no role chosen: nothing set, nor when the first points go in")
+local function noTalentsNothing()
+    noTalents()
+    expect(roles.detected()).toBeNil()
+    -- as in a session that never saw a role (later, a role seen stays known:
+    -- talents reset and spent in another tree are a change)
+    setter:resync()
+    join()
+    mock.advanceTime(groupRole.JOIN_WINDOW + 1)
+    expect(role()).toBe("NONE")
+    HEALER_TREE()
+    mock.fireEvent("CHARACTER_POINTS_CHANGED", -1)
+    settle()
+    expect(role()).toBe("NONE")
+    expectNoErrors()
+end
+
+@test("in combat the role waits for its end, and is the one detected then")
+local function waitsForCombat()
+    DPS_TREE()
+    mock.player:enterCombat()
+    join()
+    mock.advanceTime(2)
+    expect(role()).toBe("NONE")
+    HEALER_TREE()
+    mock.player:leaveCombat()
+    expect(role()).toBe("HEALER")
+    expectNoErrors()
+end
+
+@test("leaving the group in combat: nothing set at its end")
+local function leftInCombat()
+    HEALER_TREE()
+    mock.player:enterCombat()
+    join()
+    settle()
+    mock.group:leave()
+    mock.advanceTime(1)
+    local before = calls()
+    mock.player:leaveCombat()
+    expect(calls()).toBe(before)
+    expectNoErrors()
+end
+
+@test("a join with the game's default DPS loads one profile: the Healer's, never the DPS one")
+local function oneProfile()
+    HEALER_TREE()
+    mapProfiles()
+    join()
+    gameDefault()
+    -- between the default and SuuUI's call, the profile holds
+    expect(setter:holding()).toBe(true)
+    mock.advanceTime(2)
+    expect(role()).toBe("HEALER")
+    expect(switched).toEqual({ "GrHeal" })
+    -- never DAMAGER: the role stays Healer (as solo), nothing to announce
+    expect(announced).toEqual({})
+    expect(setter:holding()).toBe(false)
+    expectNoErrors()
+end
+
+@test("the game's default again inside the join window: put right, still one profile")
+local function lateDefault()
+    HEALER_TREE()
+    mapProfiles()
+    join()
+    gameDefault()
+    mock.advanceTime(1.2)
+    expect(switched).toEqual({ "GrHeal" })
+    gameDefault()
+    expect(setter:holding()).toBe(true)
+    mock.advanceTime(2)
+    expect(role()).toBe("HEALER")
+    expect(switched).toEqual({ "GrHeal" })
+    -- never DAMAGER: the role stays Healer (as solo), nothing to announce
+    expect(announced).toEqual({})
+    expectNoErrors()
+end
+
+@test("a group seen before its roster event (roles assigned first): held already")
+local function rolesFirst()
+    HEALER_TREE()
+    mapProfiles()
+    mock.group:add(mock.spawnUnit({ name = "Member0", player = true, reaction = "friendly" }), { quiet = true })
+    gameDefault()
+    expect(setter:holding()).toBe(true)
+    -- the roster's own event, later than Roles' settle
+    mock.advanceTime(0.6)
+    expect(switched).toEqual({})
+    mock.fireEvent("GROUP_ROSTER_UPDATE")
+    mock.advanceTime(2)
+    expect(role()).toBe("HEALER")
+    expect(switched).toEqual({ "GrHeal" })
+    expectNoErrors()
+end
+
+@test("the option off: the profile follows the game's default DPS, as before")
+local function offFollowsDefault()
+    roles.setSetsGroupRole(false)
+    HEALER_TREE()
+    mapProfiles()
+    join()
+    gameDefault()
+    expect(setter:holding()).toBe(false)
+    mock.advanceTime(2)
+    expect(role()).toBe("DAMAGER")
+    expect(switched).toEqual({ "GrDps" })
+    expect(announced).toEqual({ "DAMAGER" })
+    expectNoErrors()
+end
+
+@test("a join in combat: no profile for the default DPS in the fight, one after it")
+local function combatOneProfile()
+    HEALER_TREE()
+    mapProfiles()
+    mock.player:enterCombat()
+    join()
+    gameDefault()
+    mock.advanceTime(groupRole.JOIN_WINDOW + 2)
+    expect(role()).toBe("DAMAGER")
+    expect(setter:holding()).toBe(true)
+    expect(switched).toEqual({})
+    expect(announced).toEqual({})
+    mock.player:leaveCombat()
+    expect(role()).toBe("HEALER")
+    mock.advanceTime(1)
+    expect(switched).toEqual({ "GrHeal" })
+    -- never DAMAGER: the role stays Healer (as solo), nothing to announce
+    expect(announced).toEqual({})
+    expectNoErrors()
+end
+
+@test("a chosen role never waits")
+local function chosenNoHold()
+    HEALER_TREE()
+    profiles.setChosenRole("TANK")
+    join()
+    gameDefault()
+    mock.advanceTime(0.6)
+    expect(roles.current()).toBe(roles.Role.Tank)
+    mock.advanceTime(1)
+    expect(role()).toBe("TANK")
+    expectNoErrors()
+end
+
+@test("started twice: still one call per join")
+local function startedTwice()
+    setter:start()
+    HEALER_TREE()
+    local before = calls()
+    join()
+    settle()
+    expect(calls()).toBe(before + 1)
+    expectNoErrors()
+end
+
+@test("the calls kept are the last 20")
+local function keptCalls()
+    for i = 1, 25 do
+        record("call " .. i)
+    end
+    local kept = groupRole.recentCalls()
+    expect(#kept).toBe(20)
+    expect(kept[1].text).toBe("call 6")
+    expect(kept[20].text).toBe("call 25")
+end
+
+@test("setRole: ok, false back, an error, the game's block, no such function")
+local function setRoleAnswers()
+    local answer: unknown = true
+    mock.fake("UnitSetRole", function(_: string, _r: string?): boolean
+        if answer == "error" then
+            error("boom")
+        elseif answer == "block" then
+            mock.fireEvent("ADDON_ACTION_BLOCKED", "SuuUI", "UnitSetRole()")
+            return true
+        end
+        return answer == true
+    end)
+    expect({ setRole("HEALER") }).toEqual({ true, "ok" })
+    answer = false
+    expect({ setRole("HEALER") }).toEqual({ false, "refused" })
+    answer = "error"
+    local ok, why = setRole("HEALER")
+    expect(ok).toBe(false)
+    expect(why:find("^error: .*boom") ~= nil).toBe(true)
+    answer = "block"
+    expect({ setRole("HEALER") }).toEqual({ false, "blocked" })
+    mock.setField(_G, "UnitSetRole", nil)
+    expect({ setRole("HEALER") }).toEqual({ false, "no UnitSetRole" })
+    -- the block was expected: not reported
+    expectNoErrors()
+end
+
+@test("the group's role unreadable: none")
+local function unreadable()
+    mock.fake("UnitGroupRolesAssigned", function(_: string?): unknown
+        return mock.secret("TANK")
+    end)
+    expect(assignedRole()).toBe("NONE")
+    mock.setField(_G, "UnitGroupRolesAssigned", nil)
+    expect(assignedRole()).toBe("NONE")
+end
+
+-- (last: a session that gave up stays given up)
+@test("refused: said once per session; false tries again at the next join, an error stops trying")
+local function refused()
+    HEALER_TREE()
+    local answer: unknown = false
+    local tries = 0
+    local function told(): string[]
+        local out: string[] = {}
+        for _, l in ipairs(mock.printed()) do
+            if l:find("Couldn't set your group role", 1, true) then
+                out[#out + 1] = l
+            end
+        end
+        return out
+    end
+    expect(told()).toEqual({})
+    mapProfiles()
+    join()
+    gameDefault()
+    -- (the game refusing SuuUI's calls from here, after its default)
+    mock.fake("UnitSetRole", function(_: string, _r: string?): boolean
+        tries += 1
+        if answer == "error" then
+            error("boom")
+        end
+        return false
+    end)
+    settle()
+    expect(tries).toBe(1)
+    expect(#told()).toBe(1)
+    expect(told()[1]:find("Couldn't set your group role (refused).", 1, true) ~= nil).toBe(true)
+    -- no more calls for this join: the profile follows the group's role
+    expect(setter:holding()).toBe(false)
+    mock.fireEvent("PLAYER_ROLES_ASSIGNED")
+    mock.advanceTime(1)
+    expect(tries).toBe(1)
+    expect(switched).toEqual({ "GrDps" })
+    mock.group:leave()
+    mock.advanceTime(1)
+    answer = "error"
+    join()
+    settle()
+    expect(tries).toBe(2)
+    expect(groupRole.recentCalls()[calls()].text:find("UnitSetRole(HEALER): error: ", 1, true) ~= nil).toBe(true)
+    -- said once
+    expect(#told()).toBe(1)
+    -- given up until the next reload
+    mock.group:leave()
+    mock.advanceTime(1)
+    join()
+    mock.advanceTime(groupRole.JOIN_WINDOW + 1)
+    expect(tries).toBe(2)
+    -- (the fake still answers in the cleanup: out of the group first)
+    mock.group:leave()
+    expectNoErrors()
+end

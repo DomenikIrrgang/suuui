@@ -1,0 +1,220 @@
+-- Diagnostics/RoleProbe.wowlua
+-- "/suu probe role [TANK|HEALER|DAMAGER]": may an addon set your group role?
+-- (asked 2026-12-12: joining a group makes you DPS; "Set my group role",
+-- Core/Roles/GroupRole, calls UnitSetRole, which Forever's API docs mark
+-- HasRestrictions.) Run it in a group. It records:
+--   api       whether UnitSetRole and UnitSetRoleEnum exist, IsInGroup,
+--             InCombatLockdown, your group role before
+--   call      pcall(UnitSetRole, "player", target): ok, what it returned,
+--             the error; the target the role named, else one other than
+--             yours (Healer, or Tank when you're the healer)
+--   after     your role right after, 1 s and 3 s later
+--   restore   your role before put back (the same call), and 1 s later
+--   blocked   any ADDON_ACTION_BLOCKED / _FORBIDDEN while it ran (whose)
+--   detect    what Core/Roles detects: talentRole(), detected(), the spec;
+--             for a druid also each bear talent (Natural Reaction, Lacerate,
+--             Primal Bite): IsPlayerSpell, IsSpellKnown and its ranks as the
+--             node scan finds them ("not found": no node teaches it)
+--   joinLog   from the time SuuUI loaded: GROUP_JOINED, GROUP_ROSTER_UPDATE,
+--             PLAYER_ROLES_ASSIGNED, ROLE_CHANGED_INFORM and GROUP_LEFT
+--             (GetTime, the event's arguments and your role then), with
+--             what "Set my group role" did, the last 40: join a group, then
+--             run the probe, to see when the game's default DPS arrives.
+-- Run it more than 5 s after joining (or with Set my group role off): in
+-- the join window SuuUI puts its role back once (Core/Roles/GroupRole).
+-- A short summary goes to chat; everything is saved in SuuUIProbe.role on
+-- /reload.
+
+import after from "wowlua:timer"
+import * as secret from "wowlua:secret"
+import * as DB from "/Core/DB"
+import * as fault from "/Core/Fault"
+import print from "/Core/Init"
+import recentCalls from "/Core/Roles/GroupRole"
+import * as roles from "/Core/Roles"
+
+const MAX_LOG = 40
+const ROLES: { [string]: boolean } = { TANK = true, HEALER = true, DAMAGER = true }
+
+type Entry = { at: number, text: string }
+type Record = { [string]: unknown }
+
+-- A value as text: secret ones named.
+local function show(v: unknown): string
+    if secret.isSecret(v) then
+        return "secret"
+    end
+    return tostring(v)
+end
+
+local function role(): string
+    if not UnitGroupRolesAssigned then
+        return "no UnitGroupRolesAssigned"
+    end
+    local ok, r = pcall(UnitGroupRolesAssigned, "player")
+    return ok and show(r) or ("error: " .. tostring(r):sub(1, 120))
+end
+
+-- The join log: the group's events since SuuUI loaded.
+local joinLog: Entry[] = {}
+-- the probe's run while it lasts: blocked actions go into it
+local running: Record? = nil
+
+local watch = CreateFrame("Frame")
+for _, e in ipairs({
+    "GROUP_JOINED",
+    "GROUP_ROSTER_UPDATE",
+    "GROUP_LEFT",
+    "PLAYER_ROLES_ASSIGNED",
+    "ROLE_CHANGED_INFORM",
+    "ADDON_ACTION_BLOCKED",
+    "ADDON_ACTION_FORBIDDEN",
+}) do
+    pcall(watch.RegisterEvent, watch, e)
+end
+watch:SetScript("OnEvent", function(_, event: string, ...: unknown)
+    local args: string[] = {}
+    for i = 1, select("#", ...) do
+        args[i] = show((select(i, ...)))
+    end
+    local text = ("%s(%s) role %s"):format(event, table.concat(args, ", "), role())
+    if event == "ADDON_ACTION_BLOCKED" or event == "ADDON_ACTION_FORBIDDEN" then
+        local r = running
+        if r then
+            table.insert(r.blocked :: string[], ("%.2f %s"):format(GetTime(), text))
+        end
+        return
+    end
+    joinLog[#joinLog + 1] = { at = GetTime(), text = text }
+    while #joinLog > MAX_LOG do
+        table.remove(joinLog, 1)
+    end
+end)
+
+-- The join log and the role setter's calls, by time, the last MAX_LOG.
+local function mergedLog(): string[]
+    local all: Entry[] = {}
+    for _, e in ipairs(joinLog) do
+        all[#all + 1] = e
+    end
+    for _, c in ipairs(recentCalls()) do
+        all[#all + 1] = { at = c.at, text = "SuuUI " .. c.text }
+    end
+    table.sort(all, function(a: Entry, b: Entry): boolean
+        return a.at < b.at
+    end)
+    local out: string[] = {}
+    for i = math.max(1, #all - MAX_LOG + 1), #all do
+        out[#out + 1] = ("%.2f %s"):format(all[i].at, all[i].text)
+    end
+    return out
+end
+
+-- A function's answer as text, its error kept short.
+local function try(fn: unknown, ...: unknown): string
+    if type(fn) ~= "function" then
+        return "missing"
+    end
+    local ok, v = pcall(fn :: (...unknown) -> unknown, ...)
+    return ok and show(v) or ("error: " .. tostring(v):sub(1, 120))
+end
+
+-- What Core/Roles detects; for a druid, how each bear talent reads.
+local function detection(): Record
+    local tree, pts = roles.spec()
+    local r: Record = {
+        talentRole = tostring(roles.talentRole()),
+        detected = tostring(roles.detected()),
+        spec = ("%d (%d/%d/%d)"):format(tree, pts[1], pts[2], pts[3]),
+    }
+    local _, class = UnitClass("player")
+    if secret.known(class, "") ~= "DRUID" then
+        r.bearTalents = "not a druid"
+        return r
+    end
+    local ranks = roles.talentRanks(roles.BEAR_TALENTS)
+    local bear: Record = {}
+    for id, name in pairs(roles.BEAR_TALENTS) do
+        local found = ranks[id]
+        bear[name] = ("%d: IsPlayerSpell %s, IsSpellKnown %s, node %s"):format(
+            id,
+            try(IsPlayerSpell, id),
+            try(IsSpellKnown, id),
+            found and ("ranks " .. found) or "not found"
+        )
+    end
+    r.bearTalents = bear
+    return r
+end
+
+-- UnitSetRole("player", r) through pcall (a refusal the game fires during
+-- the call kept from SuuUI's error log: it's what is being found out).
+local function call(r: string): string
+    if type(UnitSetRole) ~= "function" then
+        return "no UnitSetRole"
+    end
+    local ok, refused, result = pcall(fault.expectRefusal, UnitSetRole, "player", r)
+    if not ok then
+        return "error: " .. tostring(refused):sub(1, 160)
+    end
+    return ("ok, returned %s%s"):format(show(result), refused and ", blocked" or "")
+end
+
+export function command(arg: string?)
+    local wanted = (arg or ""):upper()
+    local before = role()
+    local target = ROLES[wanted] and wanted or (before == "HEALER" and "TANK" or "HEALER")
+    local blocked: string[] = {}
+    local out: Record = {
+        at = date("%Y-%m-%d %H:%M:%S"),
+        hasUnitSetRole = type(UnitSetRole) == "function",
+        hasUnitSetRoleEnum = type(UnitSetRoleEnum) == "function",
+        inGroup = IsInGroup(),
+        inCombat = InCombatLockdown(),
+        before = before,
+        target = target,
+        blocked = blocked,
+        detect = detection(),
+    }
+    DB.probe.role = out
+    running = out
+    local t0 = GetTime()
+    out.call = call(target)
+    out.after0 = role()
+    out.joinLog = mergedLog()
+    print(
+        ("Role probe: %s %s; UnitSetRole(%s): %s; now %s. Waiting 3 s…"):format(
+            IsInGroup() and "in a group," or "not in a group (join one for a real test),",
+            "was " .. before,
+            target,
+            tostring(out.call),
+            tostring(out.after0)
+        )
+    )
+    after(1, function()
+        out.after1 = role()
+    end)
+    after(3, function()
+        out.after3 = role()
+        -- your role put back ("NONE" too: what the game makes of it is
+        -- part of the finding)
+        out.restoreTo = before
+        out.restore = call(before)
+        out.restoredNow = role()
+        after(1, function()
+            out.restored1 = role()
+            out.seconds = GetTime() - t0
+            out.joinLog = mergedLog()
+            running = nil
+            print(
+                ("Role probe: after 3 s %s; put back to %s: %s (now %s); %d blocked. /reload to save."):format(
+                    tostring(out.after3),
+                    before,
+                    tostring(out.restore),
+                    tostring(out.restored1),
+                    #blocked
+                )
+            )
+        end)
+    end)
+end

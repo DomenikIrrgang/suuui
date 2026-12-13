@@ -1,0 +1,108 @@
+-- Diagnostics/RoleProbe: "/suu probe role [role]" sets your group role and
+-- puts it back, recording what the game answered and when the group's
+-- events came (with what "Set my group role" did) since SuuUI loaded.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as DB from "/Core/DB"
+import * as settings from "/Core/Settings"
+import * as tbl from "wowlua:table"
+import * as roleProbe from "/Diagnostics/RoleProbe"
+import TOPICS from "/Diagnostics/Probe"
+import expectNoErrors from "../../helpers"
+
+local function saved(): { [string]: unknown }
+    return (DB.probe.role or {}) :: { [string]: unknown }
+end
+
+local function logHas(text: string): boolean
+    for _, l in ipairs(tbl.list(saved().joinLog)) do
+        if type(l) == "string" and l:find(text, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+@afterEach
+local function cleanup()
+    if IsInGroup() then
+        mock.group:leave()
+    end
+    settings.profiles.setChosenRole("auto")
+    mock.advanceTime(10)
+end
+
+@test("the topic is listed; alone: the call recorded as the game answers it")
+local function solo()
+    expect(tContains(TOPICS, "role")).toBe(true)
+    roleProbe.command("")
+    local s = saved()
+    expect(s.inGroup).toBe(false)
+    expect(s.hasUnitSetRole).toBe(true)
+    expect(s.before).toBe("NONE")
+    expect(s.target).toBe("HEALER")
+    expect(s.call).toBe("ok, returned false")
+    -- what Core/Roles detects (the emulator's warrior: Protection)
+    local detect = s.detect :: { [string]: unknown }
+    expect(detect.talentRole).toBe("TANK")
+    expect(detect.bearTalents).toBe("not a druid")
+    mock.advanceTime(5)
+    expect(s.after3).toBe("NONE")
+    expect(s.restored1).toBe("NONE")
+    expectNoErrors()
+end
+
+@test("in a group: the role set, read after 1 and 3 s, put back; the join log with SuuUI's own call")
+local function inGroup()
+    -- SuuUI sets Healer as the group forms (the role chosen)
+    settings.profiles.setChosenRole("HEALER")
+    mock.group:add(mock.spawnUnit({ name = "Member1", player = true, reaction = "friendly" }))
+    -- (past the join window, where SuuUI would put its role back once)
+    mock.advanceTime(6)
+    expect(UnitGroupRolesAssigned("player")).toBe("HEALER")
+    roleProbe.command("tank")
+    local s = saved()
+    expect(s.inGroup).toBe(true)
+    expect(s.inCombat).toBe(false)
+    expect(s.before).toBe("HEALER")
+    expect(s.target).toBe("TANK")
+    expect(s.call).toBe("ok, returned true")
+    expect(s.after0).toBe("TANK")
+    mock.advanceTime(1.1)
+    expect(s.after1).toBe("TANK")
+    mock.advanceTime(2)
+    expect(s.after3).toBe("TANK")
+    expect(s.restoreTo).toBe("HEALER")
+    expect(s.restoredNow).toBe("HEALER")
+    mock.advanceTime(1.1)
+    expect(s.restored1).toBe("HEALER")
+    expect(s.blocked).toEqual({})
+    expect(logHas("GROUP_ROSTER_UPDATE() role HEALER")).toBe(true)
+    expect(logHas("SuuUI UnitSetRole(HEALER): ok, now HEALER")).toBe(true)
+    expectNoErrors()
+end
+
+@test("no role named, as the healer: Tank; a blocked call and an error recorded")
+local function blockedAndError()
+    settings.profiles.setChosenRole("HEALER")
+    mock.group:add(mock.spawnUnit({ name = "Member2", player = true, reaction = "friendly" }))
+    mock.advanceTime(1)
+    local calls = 0
+    mock.fake("UnitSetRole", function(_: string, _r: string?): boolean
+        calls += 1
+        if calls == 1 then
+            mock.fireEvent("ADDON_ACTION_BLOCKED", "SuuUI", "UnitSetRole()")
+            return false
+        end
+        error("nope")
+    end)
+    roleProbe.command("")
+    local s = saved()
+    expect(s.target).toBe("TANK")
+    expect(s.call).toBe("ok, returned false, blocked")
+    expect(#tbl.list(s.blocked)).toBe(1)
+    mock.advanceTime(4.2)
+    expect(tostring(s.restore):find("^error: .*nope") ~= nil).toBe(true)
+    expectNoErrors()
+end

@@ -1,0 +1,318 @@
+-- Core/Roles/GroupRole.wowlua
+-- Setting your group role (asked 2026-12-12). When you join a group, the
+-- game makes you DPS and never changes it by itself, and Profiles by role
+-- follows the group's role (Core/Roles). With "Set my group role" on
+-- (Profiles › By role, on by default), SuuUI sets your group role with
+-- UnitSetRole, the call the group finder's role menu makes, to the role it
+-- detects: the one chosen for the character, else your talents' (nothing
+-- with neither: under level 10, say). It does so only
+--   - when you join a group (not in one before; a login or reload while in
+--     one is no join), and
+--   - while in a group, when the detected role changes (talents, or the
+--     role chosen under By role),
+-- and only when the group's role differs. A role you, the leader or a role
+-- check pick later stays. Out of combat only: in a fight the call waits
+-- (the combat queue's key "groupRole") and sets the role detected then.
+--
+-- The join window: roster events come in bursts, and the game may push its
+-- default role a moment after the join. So a check waits for the burst to
+-- settle (SETTLE), and for JOIN_WINDOW seconds after a join every role
+-- assigned (PLAYER_ROLES_ASSIGNED, a roster update) is checked again: the
+-- game's default arriving after SuuUI's call is put right, once (at most
+-- MAX_JOIN_SETS calls per join; a role you change in those few seconds may
+-- be put back that once).
+--
+-- A group seen within LOGIN_GRACE seconds of a login or reload was there
+-- already: the roster can arrive after PLAYER_ENTERING_WORLD.
+--
+-- One profile on a join (asked 2026-12-13: on an invite the game made the
+-- player DPS, Profiles by role loaded the DPS profile, then the Tank one
+-- once SuuUI set Tank). `holding()` is true while SuuUI is about to set the
+-- role: the group's role differs from the detected one and you just joined
+-- (calls left in the join window; also a group seen before its roster
+-- event), or a call waits for the end of combat. Core/Roles doesn't follow
+-- the group's role while it holds; `done` (Roles' check) is called after
+-- each call (made or refused), when the join window ends, and so on. A
+-- failed call ends the join's calls, so the profile then follows the
+-- group's role as before.
+--
+-- UnitSetRole is restricted on Forever (HasRestrictions): whether an addon
+-- may call it is what "/suu probe role" finds out. A refusal (false, an
+-- error, or the game's blocked action) is said once per session in chat,
+-- quietly otherwise. The calls made are kept (`recentCalls`) for that
+-- probe's join log.
+--
+-- The part gets the detected role and the option through its constructor
+-- (Core/Roles makes the one SuuUI uses and starts it once the settings are
+-- in).
+
+import after from "wowlua:timer"
+import * as secret from "wowlua:secret"
+import print from "../Init"
+import * as events from "../Events"
+import * as combat from "../Combat"
+import * as fault from "../Fault"
+
+-- the burst of events after a join or a change settles first
+export const SETTLE = 0.5
+-- how long after a join a role the game assigns is checked again
+export const JOIN_WINDOW = 5
+-- the calls per join: the join's own, and one to put the game's default right
+export const MAX_JOIN_SETS = 2
+-- a group seen this soon after a login or reload is no join
+export const LOGIN_GRACE = 3
+
+const OWNER = "GroupRole"
+const COMBAT_KEY = "groupRole"
+const MAX_CALLS = 20
+
+-- What the role setter did, for /suu probe role: GetTime() and a line.
+export type Call = { at: number, text: string }
+local calls: Call[] = {}
+
+local function record(text: string)
+    calls[#calls + 1] = { at = GetTime(), text = text }
+    while #calls > MAX_CALLS do
+        table.remove(calls, 1)
+    end
+end
+
+-- The calls made this session, oldest first (copies).
+export function recentCalls(): Call[]
+    local out: Call[] = {}
+    for i, c in ipairs(calls) do
+        out[i] = { at = c.at, text = c.text }
+    end
+    return out
+end
+
+-- The group's role for you now ("NONE" when none, or not readable).
+local function assignedRole(): string
+    if not UnitGroupRolesAssigned then
+        return "NONE"
+    end
+    return secret.known(UnitGroupRolesAssigned("player"), "NONE")
+end
+
+-- Asks the game for `role`: true when it took the call, else false and why
+-- (no such function, an error, the game's blocked action, or false back).
+local function setRole(role: string): (boolean, string)
+    if type(UnitSetRole) ~= "function" then
+        return false, "no UnitSetRole"
+    end
+    local ok, refused, result = pcall(fault.expectRefusal, UnitSetRole, "player", role)
+    if not ok then
+        return false, "error: " .. tostring(refused):sub(1, 120)
+    end
+    if refused then
+        return false, "blocked"
+    end
+    if result == false then
+        return false, "refused"
+    end
+    return true, "ok"
+end
+
+-- Said once per session: the game didn't let SuuUI set the role. Blocked,
+-- an error or no such function: SuuUI stops trying until the next reload (a
+-- plain false may be the moment's, so the next join tries again).
+local told = false
+local gaveUp = false
+local function tell(why: string)
+    if told then
+        return
+    end
+    told = true
+    -- (the error itself is in the probe's join log, not in chat)
+    local short = why:find("^error") and "an error" or why
+    print(
+        ("Couldn't set your group role (%s). Set it in the group's role menu; Settings › Profiles › By role can stop SuuUI trying."):format(
+            short
+        )
+    )
+end
+
+export class GroupRole
+    private started: boolean = false
+    private pending: boolean = false
+    -- in a group as last seen
+    private inGroup: boolean = false
+    -- when you last joined a group (GetTime), and the calls made since
+    private joinedAt: number? = nil
+    private joinSets: number = 0
+    -- the detected role as last seen (a change while grouped sets it)
+    private known: string? = nil
+    -- a group seen before this (GetTime) was there at the login or reload
+    private graceUntil: number = 0
+    -- a call waits for the end of combat
+    private queued: boolean = false
+
+    -- `done`: told when SuuUI stopped holding (Core/Roles checks again)
+    constructor(private detect: () -> string?, private enabled: () -> boolean, private done: () -> ()) end
+
+    -- Listens from now on. The group you're in now is no join.
+    function start()
+        if self.started then
+            return
+        end
+        self.started = true
+        self:resync()
+        local roster: EventName[] = { "GROUP_ROSTER_UPDATE", "GROUP_JOINED", "GROUP_LEFT" }
+        for _, e in ipairs(roster) do
+            events.onGame(
+                e,
+                function()
+                    self:rosterChanged()
+                end,
+                OWNER
+            )
+        end
+        local checks: EventName[] = {
+            "PLAYER_ROLES_ASSIGNED",
+            "TRAIT_CONFIG_UPDATED",
+            "TRAIT_NODE_CHANGED",
+            "PLAYER_TALENT_UPDATE",
+            "CHARACTER_POINTS_CHANGED",
+            "ACTIVE_PLAYER_SPECIALIZATION_CHANGED",
+        }
+        for _, e in ipairs(checks) do
+            events.onGame(
+                e,
+                function()
+                    self:soon()
+                end,
+                OWNER
+            )
+        end
+        -- the role chosen for the character changed (or a role's profile)
+        events.on(
+            "SUUUI_ROLE_PROFILES_CHANGED",
+            function()
+                self:soon()
+            end,
+            OWNER
+        )
+        events.onGame(
+            "PLAYER_ENTERING_WORLD",
+            function(_: string, login: boolean?, reload: boolean?)
+                if login or reload then
+                    self.graceUntil = GetTime() + LOGIN_GRACE
+                    self:resync()
+                end
+            end,
+            OWNER
+        )
+    end
+
+    -- The group and the role as they are now, taken as known: no join, no
+    -- change.
+    function resync()
+        self.inGroup = IsInGroup()
+        self.joinedAt = nil
+        self.known = self.detect()
+    end
+
+    -- A roster event: a join is a group where there was none.
+    private function rosterChanged()
+        local now = IsInGroup()
+        if now and not self.inGroup then
+            if GetTime() >= self.graceUntil then
+                self.joinedAt = GetTime()
+                self.joinSets = 0
+                -- the window over, Roles checks again (nothing may have
+                -- needed a call)
+                after(JOIN_WINDOW + 0.1, self.done)
+            end
+        elseif not now then
+            self.joinedAt = nil
+        end
+        self.inGroup = now
+        self:soon()
+    end
+
+    -- Checks once the burst settled.
+    private function soon()
+        if self.pending then
+            return
+        end
+        self.pending = true
+        after(SETTLE, function()
+            self.pending = false
+            self:check()
+        end)
+    end
+
+    -- Whether you joined a group moments ago, with calls left for it.
+    private function joining(): boolean
+        local at = self.joinedAt
+        return at ~= nil and GetTime() - at <= JOIN_WINDOW and self.joinSets < MAX_JOIN_SETS
+    end
+
+    -- Whether SuuUI is about to set your group role: the group's differs
+    -- from the detected one, and you just joined (the roster event maybe
+    -- still to come) or a call waits for the end of combat.
+    function holding(): boolean
+        if gaveUp or not (self.enabled() and IsInGroup()) then
+            return false
+        end
+        local role = self.detect()
+        if not role or assignedRole() == role then
+            return false
+        end
+        local unseen = not self.inGroup and GetTime() >= self.graceUntil
+        return self.queued or unseen or self:joining()
+    end
+
+    -- Sets the role (out of combat) when you just joined, or when the
+    -- detected role changed while you're in a group.
+    function check()
+        local role = self.detect()
+        local changed = role ~= nil and self.known ~= nil and role ~= self.known
+        if role then
+            self.known = role
+        end
+        if not (role and self.enabled() and IsInGroup()) then
+            return
+        end
+        if not (changed or self:joining()) then
+            return
+        end
+        self.queued = true
+        combat.run(
+            COMBAT_KEY,
+            function()
+                self:apply()
+            end,
+            "Group role"
+        )
+    end
+
+    -- The role as detected now, when the group's differs; then Roles checks.
+    private function apply()
+        self.queued = false
+        self:setIfNeeded()
+        self.done()
+    end
+
+    private function setIfNeeded()
+        if gaveUp or not (self.enabled() and IsInGroup()) then
+            return
+        end
+        local role = self.detect()
+        if not role or assignedRole() == role then
+            return
+        end
+        if self.joinedAt then
+            self.joinSets += 1
+        end
+        local ok, why = setRole(role)
+        record(("UnitSetRole(%s): %s, now %s"):format(role, why, assignedRole()))
+        if not ok then
+            gaveUp = gaveUp or why ~= "refused"
+            -- no more calls for this join: the profile follows the group's
+            -- role
+            self.joinSets = MAX_JOIN_SETS
+            tell(why)
+        end
+    end
+end
