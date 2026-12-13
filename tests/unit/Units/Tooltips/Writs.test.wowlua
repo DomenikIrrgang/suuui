@@ -1,0 +1,212 @@
+-- Units/Tooltips/Writs: a Craftsman's Writ's quest from QuestieDB's data;
+-- on its item tooltip, wherever it shows (an item, a bag slot, a chat link,
+-- an auction house row's key), one line: done by this character (the quest
+-- turned in, through the emulated game's quest giver) or not yet; nothing
+-- on any other item; off by the setting and while the module is off.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import SuuUI from "/Core/API"
+import internal M from "/Units/Tooltips"
+import * as writs from "/Units/Tooltips/Writs"
+import keyTooltip from "/Units/AuctionHouse/Common"
+import expectNoErrors from "../../../helpers"
+import * as frames from "wowlua:frames"
+import * as tbl from "wowlua:table"
+
+local UI = SuuUI.UI
+
+-- "Craftsman's Writ: Lesser Mana Potion" and the quest it starts (Forever's
+-- own IDs: the data maps them); another writ, never turned in here.
+const WRIT = 264013
+const QUEST = 94213
+const OTHER_WRIT = 264012
+const POTION = 990501
+mock.defineItem(WRIT, { name = "Craftsman's Writ: Lesser Mana Potion", quality = 1, icon = 134939 })
+mock.defineItem(OTHER_WRIT, { name = "Craftsman's Writ: Minor Healing Potion", quality = 1, icon = 134939 })
+mock.defineItem(POTION, { name = "Test Potion", quality = 1, icon = 134830 })
+
+-- A tooltip's left lines with their colours.
+type Line = { text: string, fs: FontString }
+local function linesOf(tooltip: GameTooltip): Line[]
+    local out: Line[] = {}
+    local name = assert(tooltip:GetName())
+    for i = 1, tooltip:NumLines() do
+        local fs = frames.asFontString(tbl.field(_G, name .. "TextLeft" .. i))
+        local text = fs and fs:GetText()
+        if fs and type(text) == "string" then
+            out[#out + 1] = { text = text, fs = fs }
+        end
+    end
+    return out
+end
+
+-- The writ line on `tooltip` (nil: none).
+local function writLine(tooltip: GameTooltip): Line?
+    for _, l in ipairs(linesOf(tooltip)) do
+        if l.text == writs.COMPLETED or l.text == writs.NOT_COMPLETED then
+            return l
+        end
+    end
+    return nil
+end
+
+local function hasColor(fs: FontString, token: string): boolean
+    local r, g, b = fs:GetTextColor()
+    local tr, tg, tb = UI.RGBA(token)
+    return math.abs(r - tr) < 0.01 and math.abs(g - tg) < 0.01 and math.abs(b - tb) < 0.01
+end
+
+-- An item's tooltip on GameTooltip: its writ line.
+local function itemLine(itemID: number): Line?
+    GameTooltip:SetOwner(UIParent, "ANCHOR_NONE")
+    GameTooltip:SetItemByID(itemID)
+    return writLine(GameTooltip)
+end
+
+local function settle()
+    mock.advanceTime(0.5)
+    mock.advanceFrames(3)
+end
+
+-- The writ's quest taken from a giver and turned in, as in the game (Auto
+-- quests may take either step itself: each by hand only while it's still
+-- there to take).
+local turnedIn = false
+local function turnIn()
+    if turnedIn then
+        return
+    end
+    turnedIn = true
+    local giver = mock.spawnUnit({ name = "Artisan Tamsin", level = 30, reaction = "friendly", distance = 3 })
+    mock.defineQuest(QUEST, {
+        title = "Lesser Mana Potion",
+        text = "Bring a potion, $N.",
+        objective = "A potion.",
+        giver = giver,
+        level = 20,
+        header = "Crafting",
+        progress = "Have you got it?",
+        completion = "Well made.",
+    })
+    mock.player:interact(giver)
+    settle()
+    AcceptQuest()
+    settle()
+    mock.player:interact(giver)
+    settle()
+    CompleteQuest()
+    settle()
+    GetQuestReward(1)
+    settle()
+    mock.advanceTime(1)
+    mock.advanceFrames(3)
+end
+
+@afterEach
+local function cleanup()
+    GameTooltip:Hide()
+    ItemRefTooltip:Hide()
+    M:ResetAll({ "writs" })
+    mock.advanceFrames(2)
+    expectNoErrors()
+end
+
+@test("a writ's quest from the data; any other item none")
+local function mapping()
+    expect(writs.questOf(WRIT)).toBe(QUEST)
+    expect(writs.questOf(POTION)).toBeNil()
+    -- the old dash writs aren't among them
+    expect(writs.questOf(22619)).toBeNil()
+    expect((writs.lineFor({ id = POTION }))).toBeNil()
+    expect((writs.lineFor({}))).toBeNil()
+    expect((writs.lineFor(nil))).toBeNil()
+end
+
+@test("not turned in: 'not completed yet' in fel; turned in: 'already completed' in ember; another item no line")
+local function completion()
+    expect(writs.isCompleted(QUEST)).toBe(false)
+    local line = assert(itemLine(WRIT), "no writ line")
+    expect(line.text).toBe(writs.NOT_COMPLETED)
+    expect(hasColor(line.fs, "fel")).toBe(true)
+    expect(itemLine(POTION)).toBeNil()
+    turnIn()
+    expect(C_QuestLog.IsQuestFlaggedCompleted(QUEST)).toBe(true)
+    expect(writs.isCompleted(QUEST)).toBe(true)
+    line = assert(itemLine(WRIT), "no writ line")
+    expect(line.text).toBe(writs.COMPLETED)
+    expect(hasColor(line.fs, "ember-text")).toBe(true)
+    -- one line, once
+    local n = 0
+    for _, l in ipairs(linesOf(GameTooltip)) do
+        if l.text == writs.COMPLETED then
+            n = n + 1
+        end
+    end
+    expect(n).toBe(1)
+    -- another writ, not turned in
+    expect(assert(itemLine(OTHER_WRIT)).text).toBe(writs.NOT_COMPLETED)
+end
+
+@test("wherever the writ's tooltip shows: a bag slot, a chat link, an auction house row's key")
+local function everywhere()
+    turnIn()
+    mock.setBag(0, { slots = 12, items = { [1] = { id = WRIT, count = 1 } } })
+    GameTooltip:SetOwner(UIParent, "ANCHOR_NONE")
+    GameTooltip:SetBagItem(0, 1)
+    expect(assert(writLine(GameTooltip), "no line in the bags").text).toBe(writs.COMPLETED)
+    GameTooltip:Hide()
+    mock.setBag(0, { slots = 12, items = {} })
+    -- a link clicked in chat
+    ItemRefTooltip:SetOwner(UIParent, "ANCHOR_PRESERVE")
+    ItemRefTooltip:SetHyperlink("item:" .. WRIT .. "::::::::20:::::")
+    expect(assert(writLine(ItemRefTooltip), "no line on the chat link").text).toBe(writs.COMPLETED)
+    -- the auction house's rows (Buy, Writs, Auctions) show their key's tooltip
+    keyTooltip(UIParent, { itemID = WRIT, itemLevel = 1, itemSuffix = 0, battlePetSpeciesID = 0 })
+    expect(assert(writLine(GameTooltip), "no line on the house's row").text).toBe(writs.COMPLETED)
+end
+
+@test("a hidden tooltip (a scan's) gets the line and stays hidden")
+local function hidden()
+    local tip = CreateFrame("GameTooltip", "SuuUITestWritTip", nil, "GameTooltipTemplate") :: GameTooltip
+    tip:SetOwner(WorldFrame, "ANCHOR_NONE")
+    tip:Hide()
+    expect(writs.addLine(tip, { id = WRIT })).toBe(true)
+    expect(tip:IsShown()).toBe(false)
+    expect(writs.addLine(tip, { id = POTION })).toBe(false)
+end
+
+@test("the game's answer unread: no line (C_QuestLog's, else the older global; secret or failing)")
+local function unanswered()
+    mock.stub(C_QuestLog, "IsQuestFlaggedCompleted", function(_: number): boolean
+        error("not now")
+    end)
+    expect(writs.isCompleted(QUEST)).toBeNil()
+    expect(itemLine(WRIT)).toBeNil()
+    -- no C_QuestLog's: the older global (1 or nil); neither: no answer
+    mock.setField(C_QuestLog, "IsQuestFlaggedCompleted", nil)
+    mock.setField(_G, "IsQuestFlaggedCompleted", function(id: number): number?
+        return id == QUEST and 1 or nil
+    end)
+    expect(writs.isCompleted(QUEST)).toBe(true)
+    expect(writs.isCompleted(94212)).toBe(false)
+    mock.setField(_G, "IsQuestFlaggedCompleted", nil)
+    expect(writs.isCompleted(QUEST)).toBeNil()
+    -- a secret answer: none
+    mock.setField(C_QuestLog, "IsQuestFlaggedCompleted", function(_: number): unknown
+        return mock.secret(true)
+    end)
+    expect(writs.isCompleted(QUEST)).toBeNil()
+end
+
+@test("off by the setting; nothing while the module is off")
+local function off()
+    M:Set("writs", false)
+    expect(itemLine(WRIT)).toBeNil()
+    M:Set("writs", true)
+    expect(itemLine(WRIT)).never.toBeNil()
+    mock.stub(M, "IsEnabled", function(): boolean
+        return false
+    end)
+    expect(itemLine(WRIT)).toBeNil()
+end
