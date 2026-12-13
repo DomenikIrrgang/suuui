@@ -1,0 +1,242 @@
+-- Data/LootTables: the loot browser's data (tools/gen_loot.py), built
+-- through Core/Data on first use: every dungeon and raid with its bosses in
+-- kill order, their loot, what most of them share and the trash's,
+-- Forever's own flagged; every item named anywhere in `items`; crafting,
+-- factions, PvP ranks and item sets.
+
+import test, expect from "wowlua:test"
+import * as data from "/Core/Data"
+import SuuUI from "/Core/API"
+import instanceLevels from "/Data/InstanceLevels"
+import type LootTables, LootInstance, LootBoss, LootSet from "/Data/LootTables"
+import expectNoErrors from "../../helpers"
+
+local function tables(): LootTables
+    return data.lootTables:Get()
+end
+
+local function instanceNamed(name: string): LootInstance?
+    for _, inst in ipairs(tables().instances) do
+        if inst.name == name then
+            return inst
+        end
+    end
+    return nil
+end
+
+local function bossNamed(inst: LootInstance, name: string): LootBoss?
+    for _, b in ipairs(inst.bosses) do
+        if b.name == name then
+            return b
+        end
+    end
+    return nil
+end
+
+-- An item's fields: "name|quality|inventoryType|classID|subclassID|itemLevel|requiredLevel|classMask|raceMask|setID".
+local function fields(s: string?): string[]
+    local out: string[] = {}
+    for f in ((s or "") .. "|"):gmatch("([^|]*)|") do
+        out[#out + 1] = f
+    end
+    return out
+end
+
+local function has(list: number[], id: number): boolean
+    for _, x in ipairs(list) do
+        if x == id then
+            return true
+        end
+    end
+    return false
+end
+
+@test("built on first use through Core/Data, the same handle as SuuUI.Data.LootTables")
+local function builds()
+    expect(SuuUI.Data.LootTables).toBe(data.lootTables)
+    local t = tables()
+    expect(data.lootTables:Ready()).toBe(true)
+    expect(#t.instances > 30).toBe(true)
+    expect(#t.crafting > 0).toBe(true)
+    expect(#t.factions > 0).toBe(true)
+    expect(#t.pvp > 0).toBe(true)
+    expect(next(t.sets) ~= nil).toBe(true)
+    expectNoErrors()
+end
+
+@test("every item named anywhere is in items, with all ten fields and a name")
+local function itemsComplete()
+    local t = tables()
+    local missing: number[] = {}
+    local function check(id: number)
+        local s = t.items[id]
+        if not s then
+            missing[#missing + 1] = id
+            return
+        end
+        local f = fields(s)
+        expect(#f).toBe(10)
+        expect(f[1] ~= "").toBe(true)
+    end
+    for _, inst in ipairs(t.instances) do
+        for _, b in ipairs(inst.bosses) do
+            for _, id in ipairs(b.items) do
+                check(id)
+            end
+        end
+        for _, id in ipairs(inst.shared) do
+            check(id)
+        end
+        for _, id in ipairs(inst.trash) do
+            check(id)
+        end
+    end
+    for _, p in ipairs(t.crafting) do
+        expect(#p.skill).toBe(#p.items)
+        for _, id in ipairs(p.items) do
+            check(id)
+        end
+    end
+    for _, f in ipairs(t.factions) do
+        for _, st in ipairs(f.standings) do
+            for _, id in ipairs(st.items) do
+                check(id)
+            end
+        end
+        for _, npc in ipairs(f.vendors) do
+            expect(t.npc[npc] ~= nil).toBe(true)
+        end
+    end
+    for _, r in ipairs(t.pvp) do
+        expect(r.rank >= 1 and r.rank <= 14).toBe(true)
+        for _, id in ipairs(r.items) do
+            check(id)
+        end
+    end
+    for _, set in pairs(t.sets) do
+        for _, id in ipairs(set.items) do
+            check(id)
+        end
+    end
+    expect(missing).toEqual({})
+end
+
+@test("every dungeon and raid of Data/InstanceLevels is in the book, with bosses that have creatures")
+local function everyInstance()
+    for _, kind in ipairs({ "dungeon", "raid" }) do
+        for name in pairs(instanceLevels[kind] or {}) do
+            local inst = instanceNamed(name)
+            expect(inst ~= nil).toBe(true)
+            if inst then
+                expect(inst.kind).toBe(kind)
+                expect(#inst.bosses > 0).toBe(true)
+            end
+        end
+    end
+    local keys: { [string]: boolean } = {}
+    for _, inst in ipairs(tables().instances) do
+        expect(keys[inst.key]).toBeNil()
+        keys[inst.key] = true
+        expect(inst.map > 0).toBe(true)
+        for _, b in ipairs(inst.bosses) do
+            expect(#b.npcs > 0).toBe(true)
+        end
+    end
+end
+
+@test("Forever's own instances are flagged, the classic ones not")
+local function foreverFlag()
+    local forever = {
+        "The Hall of Thanes",
+        "Ruins of Lordaeron",
+        "Excavation Site: Wetlands",
+        "City of Dalaran",
+        "The Drowned City",
+        "Krol'dok Stronghold",
+        "Alcaz Prison",
+        "Blackmaw Hold",
+        "The Shaper's Terrace",
+        "Hyjal Summit",
+        "Barrow Deeps",
+    }
+    for _, name in ipairs(forever) do
+        local inst = instanceNamed(name)
+        expect(inst and inst.forever).toBe(true)
+    end
+    expect((instanceNamed("The Deadmines") :: LootInstance).forever).toBe(false)
+    expect((instanceNamed("Molten Core") :: LootInstance).forever).toBe(false)
+    expect((instanceNamed("Hyjal Summit") :: LootInstance).kind).toBe("raid")
+end
+
+@test("spot checks: Faldrim Anvilmar's three, The Baron in Ruins of Lordaeron, Edwin VanCleef, Ragnaros' two IDs")
+local function spotChecks()
+    local t = tables()
+    local thanes = instanceNamed("The Hall of Thanes") :: LootInstance
+    local faldrim = bossNamed(thanes, "Faldrim Anvilmar") :: LootBoss
+    expect(thanes.bosses[1]).toBe(faldrim)
+    local names: { [string]: boolean } = {}
+    for _, id in ipairs(faldrim.items) do
+        names[fields(t.items[id])[1]] = true
+    end
+    expect(names["Ephemeral Choker"]).toBe(true)
+    expect(names["Aetherwisp Bracers"]).toBe(true)
+    expect(names["Spiritwraith Drape"]).toBe(true)
+    -- (Forever's own item: its quality, slot and levels from the client's hotfixes)
+    expect(fields(t.items[270227])).toEqual({ "Ephemeral Choker", "3", "2", "4", "0", "18", "13", "", "", "" })
+
+    -- The Baron (250660): a boss of Ruins of Lordaeron, Meathook Slicer his
+    local lordaeron = instanceNamed("Ruins of Lordaeron") :: LootInstance
+    local baron: LootBoss? = nil
+    for _, b in ipairs(lordaeron.bosses) do
+        if has(b.npcs, 250660) then
+            baron = b
+        end
+    end
+    expect(baron ~= nil).toBe(true)
+    expect(has((baron :: LootBoss).items, 271204)).toBe(true)
+
+    local deadmines = instanceNamed("The Deadmines") :: LootInstance
+    local vancleef = bossNamed(deadmines, "Edwin VanCleef") :: LootBoss
+    expect(deadmines.bosses[#deadmines.bosses]).toBe(vancleef)
+    expect(vancleef.encounter).toBe(2747)
+    expect(has(vancleef.npcs, 639)).toBe(true)
+    expect(has(vancleef.items, 5193)).toBe(true) -- Cape of the Brotherhood
+    -- (a pattern most of its bosses drop: once, in shared, on no boss)
+    expect(has(deadmines.shared, 252771)).toBe(true)
+    for _, b in ipairs(deadmines.bosses) do
+        expect(has(b.items, 252771)).toBe(false)
+    end
+
+    local core = instanceNamed("Molten Core") :: LootInstance
+    local ragnaros = bossNamed(core, "Ragnaros") :: LootBoss
+    expect(has(ragnaros.npcs, 11502) and has(ragnaros.npcs, 228438)).toBe(true)
+    -- (an item the client tables lack: no quality, the game tells it)
+    expect(has(ragnaros.items, 17076)).toBe(true)
+    expect(fields(t.items[17076])[2]).toBe("")
+end
+
+@test("wings as Data/InstanceLevels names them; sets say where their pieces come from")
+local function wingsAndSets()
+    local t = tables()
+    for _, inst in ipairs(t.instances) do
+        local levels = (instanceLevels[inst.kind] or {})[inst.name]
+        for _, b in ipairs(inst.bosses) do
+            if b.wing then
+                local found = false
+                for k = 3, #(levels or {}) do
+                    local wing = (levels :: unknown[])[k] :: unknown[]
+                    if wing[1] == b.wing then
+                        found = true
+                    end
+                end
+                expect(found).toBe(true)
+            end
+        end
+    end
+    -- Defias Leather: The Deadmines'
+    local defias = t.sets[161] :: LootSet
+    expect(defias.name).toBe("Defias Leather")
+    expect(defias.from).toEqual({ "deadmines" })
+    expect((t.sets[209] :: LootSet).from).toEqual({ "moltencore" })
+    expectNoErrors()
+end

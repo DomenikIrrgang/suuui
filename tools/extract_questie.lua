@@ -1,8 +1,9 @@
 -- tools/extract_questie.lua
 -- QuestieDB's Forever items, NPCs and objects (github.com/Questie/QuestieDB,
 -- no license stated) with its Forever corrections applied, as the TSV files
--- tools/gen_recipes.py reads: questie_items.tsv, questie_npcs.tsv,
--- questie_objects.tsv. Its files run in an empty sandbox (no io, no os).
+-- tools/gen_recipes.py, gen_collection_sources.py and gen_loot.py read:
+-- questie_items.tsv, questie_npcs.tsv, questie_objects.tsv. Its files run in
+-- an empty sandbox (no io, no os).
 --   lua tools/extract_questie.lua <dir>/questiedb <dir>
 local root, out = arg[1], arg[2]
 
@@ -120,18 +121,31 @@ end
 
 local I = fieldIndex.item
 local f = assert(io.open(out .. "/questie_items.tsv", "w"))
-f:write("id\tname\tnpcDrops\tobjectDrops\titemDrops\tvendors\tquestRewards\tstartQuest\n")
+-- (itemLevel, requiredLevel, class, subClass for tools/gen_loot.py: the
+-- client tables lack many classic items; after the others, as for the NPCs)
+f:write("id\tname\tnpcDrops\tobjectDrops\titemDrops\tvendors\tquestRewards\tstartQuest"
+  .. "\titemLevel\trequiredLevel\tclass\tsubClass\n")
 for id, r in pairs(items) do
   f:write(table.concat({ id, clean(r[I.name]), list(r[I.npcDrops]), list(r[I.objectDrops]), list(r[I.itemDrops]),
-    list(r[I.vendors]), list(r[I.questRewards]), list(r[I.startQuest]) }, "\t"), "\n")
+    list(r[I.vendors]), list(r[I.questRewards]), list(r[I.startQuest]),
+    list(r[I.itemLevel]), list(r[I.requiredLevel]), list(r[I.class]), list(r[I.subClass]) }, "\t"), "\n")
 end
 f:close()
 local N = fieldIndex.npc
 f = assert(io.open(out .. "/questie_npcs.tsv", "w"))
-f:write("id\tname\tsubName\tzoneID\tfriendly\tminLevel\tmaxLevel\n")
+-- (rank and spawnZones, for tools/gen_loot.py: the zones an NPC spawns in,
+-- numbers or constants' names, sorted; after the others, so the readers by
+-- column name see the same columns)
+local function zones(spawns)
+  if type(spawns) ~= "table" then return "" end
+  local t = {} for z in pairs(spawns) do t[#t + 1] = tostring(z) end
+  table.sort(t)
+  return table.concat(t, ",")
+end
+f:write("id\tname\tsubName\tzoneID\tfriendly\tminLevel\tmaxLevel\trank\tspawnZones\n")
 for id, r in pairs(npcs) do
   f:write(table.concat({ id, clean(r[N.name]), clean(r[N.subName]), list(r[N.zoneID]), clean(r[N.friendlyToFaction]),
-    list(r[N.minLevel]), list(r[N.maxLevel]) }, "\t"), "\n")
+    list(r[N.minLevel]), list(r[N.maxLevel]), list(r[N.rank]), zones(r[N.spawns]) }, "\t"), "\n")
 end
 f:close()
 local O = fieldIndex.object
