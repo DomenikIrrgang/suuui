@@ -1,0 +1,209 @@
+-- Units/LootBrowser/Catalog: the loot tables read: an item's facts (and
+-- what the game told since), Usable by me (class and race masks, armour
+-- and weapon kinds), the grid's groups and orders, levels, where items come
+-- from (the reverse index, the few words), the search, the instances with
+-- no loot known.
+
+import test, expect from "wowlua:test"
+import * as catalog from "/Units/LootBrowser/Catalog"
+import * as data from "/Core/Data"
+import SuuUI from "/Core/API"
+import expectNoErrors from "../../../helpers"
+import * as h from "./LootHelpers"
+import type LootInstance from "/Data/LootTables"
+
+local MAGE = { class = "MAGE", classID = 8, raceID = 1 }
+local WARRIOR = { class = "WARRIOR", classID = 1, raceID = 1 }
+
+local function names(list: LootInstance[]): string[]
+    local out: string[] = {}
+    for i, x in ipairs(list) do
+        out[i] = x.name
+    end
+    return out
+end
+
+@test("an item's facts from its packed string; nothing known: only its ID")
+local function facts()
+    local f = catalog.parseItem(h.SWORD, "Test Blade|3|13|2|7|60|55|||1")
+    expect(f).toEqual({
+        id = h.SWORD,
+        name = "Test Blade",
+        quality = 3,
+        invType = 13,
+        classID = 2,
+        subclassID = 7,
+        itemLevel = 60,
+        reqLevel = 55,
+        setID = 1,
+    })
+    expect(catalog.parseItem(5, nil)).toEqual({ id = 5 })
+    expectNoErrors()
+end
+
+@test("what the game tells fills only what the data lacks; Complete once both are known")
+local function learn()
+    local c = h.catalog()
+    expect(c:Complete(h.NAMELESS)).toBe(false)
+    c:Learn(h.NAMELESS, "Test Shard", 2)
+    expect(c:Facts(h.NAMELESS).name).toBe("Test Shard")
+    expect(c:Facts(h.NAMELESS).quality).toBe(2)
+    expect(c:Complete(h.NAMELESS)).toBe(true)
+    c:Learn(h.SWORD, "Other name", 0)
+    expect(c:Facts(h.SWORD).name).toBe("Test Blade")
+    expect(c:Facts(h.SWORD).quality).toBe(3)
+    expectNoErrors()
+end
+
+@test("Usable by me: class mask, armour and weapon kinds; misc armour for everyone; nothing known: yes")
+local function usable()
+    local c = h.catalog()
+    expect(catalog.usable(c:Facts(h.SWORD), MAGE)).toBe(true)
+    expect(catalog.usable(c:Facts(h.PLATE), MAGE)).toBe(false)
+    expect(catalog.usable(c:Facts(h.PLATE), WARRIOR)).toBe(true)
+    expect(catalog.usable(c:Facts(h.CLOTH), WARRIOR)).toBe(true)
+    expect(catalog.usable(c:Facts(h.RING), MAGE)).toBe(true)
+    expect(catalog.usable(c:Facts(h.PALADIN_ONLY), MAGE)).toBe(false)
+    expect(catalog.usable(c:Facts(h.PALADIN_ONLY), { class = "PALADIN", classID = 2, raceID = 1 })).toBe(true)
+    expect(catalog.usable(c:Facts(h.NAMELESS), MAGE)).toBe(true)
+    -- a race mask: only race 2
+    expect(catalog.usable({ id = 1, raceMask = 2 }, MAGE)).toBe(false)
+    expect(catalog.usable({ id = 1, raceMask = 2 }, { class = "MAGE", classID = 8, raceID = 2 })).toBe(true)
+    -- a staff for a mage, a bow not; a wand not for a warrior
+    expect(catalog.usable({ id = 1, classID = 2, subclassID = 10 }, MAGE)).toBe(true)
+    expect(catalog.usable({ id = 1, classID = 2, subclassID = 2 }, MAGE)).toBe(false)
+    expect(catalog.usable({ id = 1, classID = 2, subclassID = 19 }, WARRIOR)).toBe(false)
+    expectNoErrors()
+end
+
+@test("the groups: Forever dungeons and raids, Classic dungeons and raids")
+local function groups()
+    local t = h.tables()
+    expect(catalog.groupOf(t.instances[1])).toBe("cd")
+    expect(catalog.groupOf(t.instances[2])).toBe("fr")
+    expect(catalog.groupOf(t.instances[3])).toBe("fd")
+    expect(#catalog.GROUPS).toBe(4)
+    expectNoErrors()
+end
+
+@test("an instance's items, each once: the bosses' in kill order, the shared, the trash")
+local function items()
+    local t = h.tables()
+    expect(catalog.instanceItems(t.instances[1])).toEqual({ h.SWORD, h.PLATE, h.CLOTH, h.PALADIN_ONLY, h.RING, h.TRASH })
+    expect(catalog.instanceItems(t.instances[2])).toEqual({})
+    expectNoErrors()
+end
+
+@test("levels: from the levels table, as text; a raid with none: nil")
+local function levels()
+    local c = h.catalog()
+    local keep = assert(c:Instance("testkeep"))
+    local a, b = c:Levels(keep)
+    expect({ a, b }).toEqual({ 55, 60 })
+    expect(catalog.levelText(55, 60)).toBe("55\226\128\14760")
+    expect(catalog.levelText(60, 60)).toBe("60")
+    expect(catalog.levelText(nil, nil)).toBeNil()
+    local spire = assert(c:Instance("testspire"))
+    expect(c:Levels(spire)).toBeNil()
+    expect(catalog.plural(1, "boss", "bosses")).toBe("1 boss")
+    expect(catalog.plural(3, "boss", "bosses")).toBe("3 bosses")
+    expectNoErrors()
+end
+
+@test("HasLoot and UsableIn")
+local function hasLoot()
+    local c = h.catalog()
+    expect(c:HasLoot(assert(c:Instance("testkeep")))).toBe(true)
+    expect(c:HasLoot(assert(c:Instance("testspire")))).toBe(false)
+    expect(c:UsableIn(assert(c:Instance("testkeep")), MAGE)).toBe(true)
+    expect(c:UsableIn(assert(c:Instance("testspire")), MAGE)).toBe(false)
+    expectNoErrors()
+end
+
+@test("the orders: level highest or lowest first (none known: last), name, wishlist first")
+local function sorted()
+    local t = h.tables()
+    t.instances[2].kind = "dungeon"
+    t.instances[2].forever = false
+    t.instances[3].forever = false
+    local c = catalog.Catalog.new(t, h.LEVELS)
+    local none = function(): number
+        return 0
+    end
+    expect(names(c:Sorted("cd", "hi", none))).toEqual({ "Test Keep", "Test Hall", "Test Spire" })
+    expect(names(c:Sorted("cd", "lo", none))).toEqual({ "Test Hall", "Test Keep", "Test Spire" })
+    expect(names(c:Sorted("cd", "az", none))).toEqual({ "Test Hall", "Test Keep", "Test Spire" })
+    local wish = function(inst: LootInstance): number
+        return inst.key == "testspire" and 2 or 0
+    end
+    expect(names(c:Sorted("cd", "wish", wish))).toEqual({ "Test Spire", "Test Keep", "Test Hall" })
+    expectNoErrors()
+end
+
+@test("where items come from: the reverse index made once, every kind of source")
+local function sources()
+    local c = h.catalog()
+    expect(c.sources).toBeNil()
+    local cloth = c:Sources(h.CLOTH)
+    expect(#cloth).toBe(2)
+    expect(c.sources ~= nil).toBe(true)
+    expect(cloth[1].kind).toBe("boss")
+    expect(c:Sources(h.FLASK)[1].kind).toBe("craft")
+    expect(c:Sources(h.FLASK)[1].skill).toBe(160)
+    expect(c:Sources(h.CLOAK)[1].standing).toBe(5)
+    expect(c:Sources(h.PVP)[1].rank).toBe(3)
+    expect(c:Sources(h.NOWHERE)).toEqual({})
+    expectNoErrors()
+end
+
+@test("where, in a few words")
+local function where()
+    local c = h.catalog()
+    expect(c:Where(h.SWORD)).toBe("Grimtooth \194\183 Test Keep")
+    expect(c:Where(h.CLOTH)).toBe("2 bosses \194\183 Test Keep")
+    expect(c:Where(h.RING)).toBe("Most bosses \194\183 Test Keep")
+    expect(c:Where(h.TRASH)).toBe("Trash \194\183 Test Keep")
+    expect(c:Where(h.FLASK)).toBe("Alchemy \194\183 skill 160")
+    expect(c:Where(h.CLOAK)).toBe("Test Dawn \194\183 Honored")
+    expect(c:Where(h.PVP)).toBe("PvP rank 3")
+    expect(c:Where(h.NOWHERE)).toBeNil()
+    expectNoErrors()
+end
+
+@test("the search: items by name (any case), the instances by their name, a boss's or an item's; elsewhere counted")
+local function search()
+    local c = h.catalog()
+    local r = c:Search("  test B ")
+    expect(r.items).toEqual({ h.SWORD, h.PLATE, h.RING })
+    expect(names(r.instances)).toEqual({ "Test Keep" })
+    expect(r.counts.testkeep).toBe(3)
+    expect(r.elsewhere).toBe(0)
+    -- a boss's name: its instance, no items
+    r = c:Search("warden")
+    expect(r.items).toEqual({})
+    expect(names(r.instances)).toEqual({ "Test Spire" })
+    expect(r.counts.testspire).toBe(0)
+    -- crafting, factions, PvP: counted as elsewhere
+    r = c:Search("test")
+    expect(r.elsewhere).toBe(3)
+    expect(#c:Search("").items).toBe(0)
+    expectNoErrors()
+end
+
+@test("Forever's instances with no loot known")
+local function unknown()
+    local c = h.catalog()
+    expect(names(c:Unknown())).toEqual({ "Test Spire" })
+    expectNoErrors()
+end
+
+@test("on the real tables: Ragnaros' Bonereaver's Edge, Forever's raids with nothing known")
+local function real()
+    local c = catalog.Catalog.new(data.lootTables:Get(), SuuUI.InstanceLevels() :: catalog.Levels)
+    expect(c:Where(17076)).toBe("Ragnaros \194\183 Molten Core")
+    local unknownNames = names(c:Unknown())
+    expect(table.concat(unknownNames, ",")).toContain("Hyjal Summit")
+    local mc = assert(c:Instance("moltencore"))
+    expect(catalog.groupOf(mc)).toBe("cr")
+    expectNoErrors()
+end

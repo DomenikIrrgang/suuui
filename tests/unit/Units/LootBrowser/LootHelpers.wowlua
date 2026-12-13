@@ -1,0 +1,177 @@
+-- The loot browser's tests' own small loot tables (the shape of
+-- Data/LootTables, made-up items with placeholder names), the view a page
+-- is made from, and a host for the tiles and cards.
+
+import type LootTables from "/Data/LootTables"
+import Catalog from "/Units/LootBrowser/Catalog"
+import type Levels from "/Units/LootBrowser/Catalog"
+import type View from "/Units/LootBrowser/Pages"
+import type BookHost from "/Units/LootBrowser/Book"
+import type ItemTile from "/Units/LootBrowser/Tile"
+import type InstanceCard from "/Units/LootBrowser/Card"
+
+-- the items: name|quality|inventoryType|classID|subclassID|itemLevel|requiredLevel|classMask|raceMask|setID
+export const SWORD = 900001 -- Test Blade, one-handed sword, Grimtooth
+export const PLATE = 900002 -- Test Breastplate, plate, Grimtooth
+export const CLOTH = 900003 -- Test Robe, cloth, Grimtooth and Overseer (both)
+export const RING = 900004 -- Test Band, shared (most bosses)
+export const TRASH = 900005 -- Test Trinket, trash
+export const FLASK = 900006 -- Test Flask, alchemy, skill 160
+export const CLOAK = 900007 -- Test Cloak, faction, Honored
+export const PVP = 900008 -- Test Medal, PvP rank 3
+export const PALADIN_ONLY = 900009 -- Test Libram Helm: paladins only (class mask 2)
+export const NOWHERE = 900010 -- Test Pebble: in a set only
+export const NAMELESS = 900011 -- no name or quality in the data
+
+export function tables(): LootTables
+    return {
+        items = {
+            [SWORD] = "Test Blade|3|13|2|7|60|55|||1",
+            [PLATE] = "Test Breastplate|4|5|4|4|66|60|||1",
+            [CLOTH] = "Test Robe|3|20|4|1|62|58|||",
+            [RING] = "Test Band|3|11|4|0|60|55|||",
+            [TRASH] = "Test Trinket|2|12|4|0|55|50|||",
+            [FLASK] = "Test Flask|1|0|0|3|45|40|||",
+            [CLOAK] = "Test Cloak|3|16|4|1|60|55|||",
+            [PVP] = "Test Medal|3|12|4|0|60|0|||",
+            [PALADIN_ONLY] = "Test Libram Helm|3|1|4|4|60|55|2||",
+            [NOWHERE] = "Test Pebble|0|0|15|0|1|0|||1",
+            [NAMELESS] = "|||||||||",
+        },
+        npc = { [800001] = "Test Quartermaster|Test Vale|AH" },
+        instances = {
+            {
+                key = "testkeep",
+                name = "Test Keep",
+                kind = "dungeon",
+                forever = false,
+                map = 9001,
+                bosses = {
+                    { name = "Grimtooth", npcs = { 1 }, items = { SWORD, PLATE, CLOTH } },
+                    { name = "Overseer", npcs = { 2 }, wing = "Upper", items = { CLOTH, PALADIN_ONLY } },
+                },
+                shared = { RING },
+                trash = { TRASH },
+            },
+            {
+                key = "testspire",
+                name = "Test Spire",
+                kind = "raid",
+                forever = true,
+                map = 9002,
+                bosses = { { name = "Unknown Warden", npcs = { 3 }, items = {} } },
+                shared = {},
+                trash = {},
+            },
+            {
+                key = "testhall",
+                name = "Test Hall",
+                kind = "dungeon",
+                forever = true,
+                map = 9003,
+                bosses = { { name = "Hall Keeper", npcs = { 4 }, items = { NAMELESS } } },
+                shared = {},
+                trash = {},
+            },
+        },
+        crafting = { { name = "Alchemy", skillLine = 171, items = { FLASK }, skill = { 160 } } },
+        factions = {
+            {
+                id = 529,
+                name = "Test Dawn",
+                standings = { { standing = 5, items = { CLOAK } } },
+                vendors = { 800001, 800002 },
+            },
+        },
+        pvp = { { rank = 3, items = { PVP } } },
+        sets = {
+            [1] = { name = "Test Regalia", items = { SWORD, PLATE, NOWHERE }, from = { "testkeep", "crafting:Alchemy", "faction:529", "pvp" } },
+        },
+    }
+end
+
+export const LEVELS: Levels = {
+    dungeon = { ["Test Keep"] = { 55, 60 }, ["Test Hall"] = { 20, 24 } },
+    raid = {},
+}
+
+export function catalog(): Catalog
+    return Catalog.new(tables(), LEVELS)
+end
+
+-- A view of the catalog: `wished` and `owned` the items on the wishlist and
+-- in your bags.
+export function view(c: Catalog, opts: { wished?: number[], owned?: number[], who?: boolean, sort?: string, query?: string }?): View
+    local o = opts or {}
+    local wished: { [number]: boolean } = {}
+    for _, id in ipairs(o.wished or {}) do
+        wished[id] = true
+    end
+    local owned: { [number]: boolean } = {}
+    for _, id in ipairs(o.owned or {}) do
+        owned[id] = true
+    end
+    return {
+        catalog = c,
+        wished = function(id: number): boolean
+            return wished[id] == true
+        end,
+        own = function(id: number): boolean
+            return owned[id] == true
+        end,
+        -- (a mage: cloth, swords, no plate)
+        who = o.who and { class = "MAGE", classID = 8, raceID = 1 } or nil,
+        sort = o.sort or "hi",
+        query = o.query or "",
+        tilesPerRow = 4,
+        cardsPerRow = 5,
+    }
+end
+
+-- A host for tiles, cards and the book: what they told it.
+export class TestHost implements BookHost
+    readonly c: Catalog
+    entered: number[] = {}
+    left: number = 0
+    clicks: string[] = {}
+    stars: number[] = {}
+    asked: number[] = {}
+    cards: string[] = {}
+    opened: string[] = {}
+
+    constructor(c: Catalog)
+        self.c = c
+    end
+
+    function TileEnter(tile: ItemTile)
+        self.entered[#self.entered + 1] = (assert(tile.data)).id
+    end
+
+    function TileLeave(_tile: ItemTile)
+        self.left += 1
+    end
+
+    function TileClick(tile: ItemTile, button: string)
+        self.clicks[#self.clicks + 1] = (assert(tile.data)).id .. ":" .. button
+    end
+
+    function TileStar(tile: ItemTile)
+        self.stars[#self.stars + 1] = (assert(tile.data)).id
+    end
+
+    function TileCatalog(): Catalog
+        return self.c
+    end
+
+    function TileAsk(id: number)
+        self.asked[#self.asked + 1] = id
+    end
+
+    function CardClick(card: InstanceCard)
+        self.cards[#self.cards + 1] = (assert(card.data)).key
+    end
+
+    function BookOpen(key: string)
+        self.opened[#self.opened + 1] = key
+    end
+end

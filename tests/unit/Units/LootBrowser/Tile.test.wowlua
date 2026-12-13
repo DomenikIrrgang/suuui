@@ -1,0 +1,86 @@
+-- Units/LootBrowser/Tile: an item's tile (its slot in its quality, the
+-- name in its colour, the line under it, the wishlist star, the owned
+-- check; an item the game hasn't told of asked for), its hover, clicks and
+-- star; a row of tiles.
+
+import test, expect from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as tile from "/Units/LootBrowser/Tile"
+import ItemTile, TileRow from "/Units/LootBrowser/Tile"
+import expectNoErrors, newParent from "../../../helpers"
+import * as h from "./LootHelpers"
+
+@test("the quality names and colours (common: ink)")
+local function qualities()
+    expect(tile.qualityToken(4)).toBe("quality-epic")
+    expect(tile.qualityToken(1)).toBe("ink")
+    expect(tile.qualityToken(nil)).toBe("ink")
+    expect(tile.QUALITY[0]).toBe("poor")
+    expectNoErrors()
+end
+
+@test("a tile: name, the line under it (or the item's kind), the star only on the wishlist, the check when owned")
+local function draws()
+    local host = h.TestHost.new(h.catalog())
+    local t = ItemTile.new(newParent(), host)
+    t:SetWidth(220)
+    t:SetData({ id = h.SWORD, sub = "Grimtooth", wish = false, own = false })
+    expect(t.name:GetText()).toBe("Test Blade")
+    expect(t.sub:GetText()).toBe("Grimtooth")
+    expect(t.star).never.toBeShown()
+    expect(t.ownGlyph).never.toBeShown()
+    expect(host.asked).toEqual({})
+    t:SetData({ id = h.PLATE, wish = true, own = true })
+    expect(t.star).toBeShown()
+    expect(t.ownGlyph).toBeShown()
+    expectNoErrors()
+end
+
+@test("an item the data has no name for: Item 12345, faint, asked of the game")
+local function asks()
+    local host = h.TestHost.new(h.catalog())
+    local t = ItemTile.new(newParent(), host)
+    t:SetData({ id = h.NAMELESS, wish = false, own = false })
+    expect(t.name:GetText()).toBe("Item " .. h.NAMELESS)
+    expect(host.asked).toEqual({ h.NAMELESS })
+    expectNoErrors()
+end
+
+@test("hover: the tooltip asked of the host, the star there to click; clicks and the star told")
+local function hoverClick()
+    local host = h.TestHost.new(h.catalog())
+    local t = ItemTile.new(newParent(), host)
+    t:SetSize(220, tile.TILE_H)
+    t:SetPoint("CENTER")
+    t:SetData({ id = h.SWORD, wish = false, own = false })
+    mock.hover(t)
+    expect(host.entered).toEqual({ h.SWORD })
+    expect(t.hoverBg).toBeShown()
+    expect(t.star).toBeShown()
+    mock.click(t, "RightButton")
+    mock.click(t, "LeftButton")
+    expect(host.clicks).toEqual({ h.SWORD .. ":RightButton", h.SWORD .. ":LeftButton" })
+    mock.click(t.star)
+    expect(host.stars).toEqual({ h.SWORD })
+    mock.hover(nil)
+    expect(host.left).toBe(1)
+    expect(t.hoverBg).never.toBeShown()
+    expect(t.star).never.toBeShown()
+    expectNoErrors()
+end
+
+@test("a row: as many tiles as given, the rest hidden, side by side across its width")
+local function row()
+    local host = h.TestHost.new(h.catalog())
+    local r = TileRow.new(newParent(800, 300), host, 4)
+    r:SetPoint("TOPLEFT")
+    r:SetWidth(800)
+    r:Lay()
+    r:SetData({ { id = h.SWORD, wish = false, own = false }, { id = h.PLATE, wish = false, own = false } })
+    expect(r.tiles[1]).toBeShown()
+    expect(r.tiles[2]).toBeShown()
+    expect(r.tiles[3]).never.toBeShown()
+    expect(r.tiles[3].data).toBeNil()
+    expect(math.floor(r.tiles[1]:GetWidth() + 0.5)).toBe(math.floor((800 - 3 * 8) / 4 + 0.5))
+    expectNoErrors()
+end

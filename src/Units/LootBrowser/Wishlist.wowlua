@@ -1,0 +1,189 @@
+-- Units/LootBrowser/Wishlist.wowlua
+-- The wishlist and what you have (design board "Loot browser · B", the
+-- shared board's wishlist mark). The wishlist is a set of item IDs, kept
+-- per character (the module's character data: `wish`) or, with Settings ›
+-- Loot browser › One wishlist on All characters, one list for the account
+-- (the module's account data: `wish`); each list stays when the setting
+-- changes. Another character's list can be read (the Wishlist tab's
+-- picker), never changed from here.
+--
+-- What you have: worn (the equipped slots, read again when your equipment
+-- changes), in your bags (the game's count) or in your bank as SuuUI last
+-- saw it (SuuUI.Holdings' "bank", kept by the bags module at a banker).
+
+-- Where the lists live: this character's and the account's tables (made on
+-- first use), every character's, the setting.
+export type WishStores = {
+    char: () -> { [string]: unknown },
+    account: () -> { [string]: unknown },
+    all: () -> { [string]: { [string]: unknown } },
+    mode: () -> string,
+    me: () -> string?,
+}
+
+-- A character with a list: its key and name ("Name - Realm" → "Name").
+export type WishOwner = { key: string, name: string, count: number }
+
+local function listOf(t: { [string]: unknown }, make: boolean): { [number]: boolean }?
+    local v = t.wish
+    if type(v) == "table" then
+        return v :: { [number]: boolean }
+    end
+    if not make then
+        return nil
+    end
+    local list: { [number]: boolean } = {}
+    t.wish = list
+    return list
+end
+
+local function countOf(list: { [number]: boolean }?): number
+    local n = 0
+    for _, on in pairs(list or {}) do
+        if on then
+            n += 1
+        end
+    end
+    return n
+end
+
+export class Wishlist
+    readonly stores: WishStores
+    -- told after each change (the module's SUUUI_LOOT_BROWSER_CHANGED)
+    onChange?: () -> ()
+
+    constructor(stores: WishStores)
+        self.stores = stores
+    end
+
+    -- Whether the list is the account's ("all") or this character's.
+    function Shared(): boolean
+        return self.stores.mode() == "all"
+    end
+
+    -- The list in use (made on first change).
+    function List(make: boolean?): { [number]: boolean }?
+        local t = self:Shared() and self.stores.account() or self.stores.char()
+        return listOf(t, make == true)
+    end
+
+    function Has(id: number): boolean
+        local list = self:List()
+        return list ~= nil and list[id] == true
+    end
+
+    function Set(id: number, on: boolean)
+        if on == self:Has(id) then
+            return
+        end
+        local list = assert(self:List(true))
+        list[id] = on and true or nil
+        local fn = self.onChange
+        if fn then
+            fn()
+        end
+    end
+
+    -- On the list now?
+    function Toggle(id: number): boolean
+        local on = not self:Has(id)
+        self:Set(id, on)
+        return on
+    end
+
+    function Count(): number
+        return countOf(self:List())
+    end
+
+    -- The items on a list (this one; `key`: another character's), by ID.
+    function Items(key: string?): number[]
+        local list: { [number]: boolean }? = nil
+        if key and not self:Shared() then
+            local t = self.stores.all()[key]
+            list = t and listOf(t, false) or nil
+        else
+            list = self:List()
+        end
+        local out: number[] = {}
+        for id, on in pairs(list or {}) do
+            if on then
+                out[#out + 1] = id
+            end
+        end
+        table.sort(out)
+        return out
+    end
+
+    -- The other characters with a list (per-character lists only), by name.
+    function Others(): WishOwner[]
+        local out: WishOwner[] = {}
+        if self:Shared() then
+            return out
+        end
+        local me = self.stores.me()
+        for key, t in pairs(self.stores.all()) do
+            local n = countOf(listOf(t, false))
+            if key ~= me and n > 0 then
+                out[#out + 1] = { key = key, name = key:match("^(.-) %- ") or key, count = n }
+            end
+        end
+        table.sort(out, function(a: WishOwner, b: WishOwner): boolean
+            return a.key < b.key
+        end)
+        return out
+    end
+end
+
+--------------------------------------------------------------------------------
+-- What you have
+--------------------------------------------------------------------------------
+
+-- The equipped slots (1 head … 19 tabard).
+local SLOTS = 19
+
+-- Where what you have is read: the game's bag count, an equipped slot's
+-- item, your bank as last saved (item → count; nil: never seen).
+export type OwnedReaders = {
+    bags: (id: number) -> number,
+    slot: (slot: number) -> number?,
+    bank: () -> { [number]: number }?,
+}
+
+export class Owned
+    readonly read: OwnedReaders
+    -- the equipped items (nil: read on the next ask)
+    worn: { [number]: boolean }? = nil
+
+    constructor(read: OwnedReaders)
+        self.read = read
+    end
+
+    -- Your equipment changed: read again on the next ask.
+    function Changed()
+        self.worn = nil
+    end
+
+    function Worn(): { [number]: boolean }
+        local worn = self.worn
+        if not worn then
+            worn = {}
+            for slot = 1, SLOTS do
+                local id = self.read.slot(slot)
+                if id then
+                    worn[id] = true
+                end
+            end
+            self.worn = worn
+        end
+        return worn
+    end
+
+    -- Whether you have it: worn, in your bags, in your bank.
+    function Has(id: number): boolean
+        if self:Worn()[id] or self.read.bags(id) > 0 then
+            return true
+        end
+        local bank = self.read.bank()
+        return bank ~= nil and (bank[id] or 0) > 0
+    end
+end

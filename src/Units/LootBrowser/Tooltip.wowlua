@@ -1,0 +1,186 @@
+-- Units/LootBrowser/Tooltip.wowlua
+-- The item tooltip's source line (design board "Loot browser · shared
+-- parts"): under the game's own lines, after a blank line, where the item
+-- comes from, in gilt with its glyph, and under it, muted, the instance or
+-- what it asks; then the set it belongs to, and the gilt star when it is on
+-- your wishlist. Never a drop chance (there is none in the data, and the
+-- user wants none).
+--
+--   Drops from Ragnaros               (the skull)
+--     Molten Core · raid
+--   Drops from 2 bosses               (several places: each)
+--     Lucifron · Molten Core
+--     Shazzrah · Molten Core
+--   Made by Leatherworking            (the profession's glyph, else the anvil)
+--     Skill 285
+--   Sold by Argent Dawn  ·  At Honored     PvP rank 8
+--   Part of The Earthfury (8 pieces)
+--   On your wishlist                  (the star)
+--
+-- Settings › Loot browser › Item tooltips › Where it drops turns the source
+-- lines on and off; the wishlist's line comes with it. Item tooltips
+-- everywhere (TooltipDataProcessor's post-call for items, as the auction
+-- house's block): the hook can't be taken off, so it does nothing while
+-- the module is off or the setting is. The loot tables are built (a few
+-- steps a frame) the first time a tooltip asks; that tooltip shows no line.
+
+import SuuUI from "/Core/API"
+import * as secret from "wowlua:secret"
+import * as errors from "wowlua:errors"
+import * as tbl from "wowlua:table"
+import type LootSet from "/Data/LootTables"
+import Catalog from "./Catalog"
+import type Source from "./Catalog"
+import * as catalog from "./Catalog"
+
+local UI = SuuUI.UI
+local DOT = catalog.DOT
+
+-- A line: its text, the colour token, and the glyph before it (nil: none,
+-- indented under the line before).
+export type TipLine = { text: string, color: string, glyph?: string }
+
+-- places listed under "Drops from N bosses" at most
+export const MAX_PLACES = 4
+
+-- The professions' own glyphs (the others: the anvil).
+local PROF_GLYPH: { [string]: string } = {
+    Alchemy = "profAlchemy",
+    Blacksmithing = "profBlacksmithing",
+    Cooking = "profCooking",
+    Enchanting = "profEnchanting",
+    ["First Aid"] = "profFirstAid",
+    Fishing = "profFishing",
+    Leatherworking = "profLeatherworking",
+    Tailoring = "profTailoring",
+}
+
+-- "Molten Core · raid", "The Hall of Thanes · dungeon · Forever".
+local function placeLine(s: Source): string
+    local inst = assert(s.inst)
+    return inst.name .. DOT .. inst.kind .. (inst.forever and (DOT .. "Forever") or "")
+end
+
+-- Who it drops from at a place: the boss, "Most bosses", "Trash".
+local function who(s: Source): string
+    if s.kind == "boss" and s.boss then
+        return s.boss.name
+    end
+    return s.kind == "shared" and "Most bosses" or "Trash"
+end
+
+-- The lines for an item: where it comes from, its set, the wishlist.
+export function lines(c: Catalog, id: number, wished: boolean): TipLine[]
+    local out: TipLine[] = {}
+    local function add(text: string, color: string, glyph: string?)
+        out[#out + 1] = { text = text, color = color, glyph = glyph }
+    end
+    local places: Source[] = {}
+    local others: Source[] = {}
+    for _, s in ipairs(c:Sources(id)) do
+        if s.inst then
+            places[#places + 1] = s
+        else
+            others[#others + 1] = s
+        end
+    end
+    if #places == 1 then
+        local s = places[1]
+        if s.kind == "boss" then
+            add("Drops from " .. who(s), "gilt-text", "skull")
+        elseif s.kind == "shared" then
+            add("Drops from most bosses", "gilt-text", "skull")
+        else
+            add("Drops from trash", "gilt-text", "skull")
+        end
+        add(placeLine(s), "ink-muted")
+    elseif #places > 1 then
+        local bosses = true
+        for _, s in ipairs(places) do
+            bosses = bosses and s.kind == "boss"
+        end
+        add(
+            "Drops from " .. (bosses and catalog.plural(#places, "boss", "bosses") or catalog.plural(#places, "place", "places")),
+            "gilt-text",
+            "skull"
+        )
+        for i, s in ipairs(places) do
+            if i > MAX_PLACES then
+                add("and " .. (#places - MAX_PLACES) .. " more", "ink-muted")
+                break
+            end
+            add(who(s) .. DOT .. assert(s.inst).name, "ink-muted")
+        end
+    end
+    for _, s in ipairs(others) do
+        if s.kind == "craft" and s.prof then
+            add("Made by " .. s.prof.name, "gilt-text", PROF_GLYPH[s.prof.name] or "anvil")
+            add("Skill " .. tostring(s.skill or 1), "ink-muted")
+        elseif s.kind == "faction" and s.faction then
+            add("Sold by " .. s.faction.name, "gilt-text", "tabard")
+            add("At " .. (catalog.STANDINGS[s.standing or 4] or "Friendly"), "ink-muted")
+        elseif s.kind == "pvp" then
+            add("PvP rank " .. tostring(s.rank or 1), "gilt-text", "swords")
+        end
+    end
+    local f = c:Facts(id)
+    local setID = f.setID
+    local set: LootSet? = setID and c.t.sets[setID] or nil
+    if set then
+        add("Part of " .. set.name .. " (" .. catalog.plural(#set.items, "piece", "pieces") .. ")", "ink-muted")
+    end
+    if wished then
+        add("On your wishlist", "gilt-text", "star")
+    end
+    return out
+end
+
+-- A glyph as text, as tall as the line, in a colour token now.
+export function inlineGlyph(name: string, color: string): string
+    local r, g, b = UI.RGBA(color)
+    return ("|T%s:0:0:0:0:64:64:0:64:0:64:%d:%d:%d|t "):format(
+        UI.GlyphFile(name),
+        math.floor(r * 255 + 0.5),
+        math.floor(g * 255 + 0.5),
+        math.floor(b * 255 + 0.5)
+    )
+end
+
+-- The lines added to a tooltip (a blank line first).
+export function addLines(tip: GameTooltip, list: TipLine[])
+    if #list == 0 then
+        return
+    end
+    tip:AddLine(" ")
+    for _, l in ipairs(list) do
+        local r, g, b = UI.RGBA(l.color)
+        local glyph = l.glyph
+        local text = glyph and (inlineGlyph(glyph, l.color) .. l.text) or ("    " .. l.text)
+        tip:AddLine(text, r, g, b)
+    end
+end
+
+-- Who answers the hook: the lines for an item now (nil: none: the module
+-- off, the setting off, the tables not built yet).
+export type LinesFor = (id: number) -> TipLine[]?
+
+-- The hook on every item tooltip (once).
+local hooked = false
+export function hook(linesFor: LinesFor)
+    local add = tbl.field(_G, "TooltipDataProcessor", "AddTooltipPostCall")
+    local itemType = tbl.field(Enum, "TooltipDataType", "Item")
+    if hooked or not (add and itemType) then
+        return
+    end
+    hooked = true
+    errors.try(add, itemType, function(tip: GameTooltip, data: unknown)
+        local id = secret.asNumber(tbl.field(data, "id"))
+        if not id then
+            return
+        end
+        local list = linesFor(id)
+        if list then
+            addLines(tip, list)
+        end
+    end)
+end

@@ -1,0 +1,82 @@
+-- Units/LootBrowser/Book: a page drawn: its entries in one scrolling list,
+-- the index at the side for a page with one (marked where you read, a
+-- click scrolls there), none for the grid; the same page again keeps its
+-- scroll; a wishlist instance head opens its page.
+
+import test, expect from "wowlua:test"
+import * as mock from "wowlua:mock"
+import Book, HeadRow, IndexRow from "/Units/LootBrowser/Book"
+import * as pages from "/Units/LootBrowser/Pages"
+import expectNoErrors, newParent from "../../../helpers"
+import * as h from "./LootHelpers"
+
+local function book(): (Book, h.TestHost)
+    local c = h.catalog()
+    local host = h.TestHost.new(c)
+    local b = Book.new(newParent(900, 300), host)
+    b:SetAllPoints()
+    return b, host
+end
+
+@test("the grid: no index, the cards")
+local function grid()
+    local b, host = book()
+    b:SetPage(pages.grid(h.view(host.c)))
+    mock.advanceFrames(1)
+    expect(b.indexPane).never.toBeShown()
+    expect(#b.list.items > 0).toBe(true)
+    expectNoErrors()
+end
+
+@test("an instance: the index (a line per section, the first marked), a click jumps there and marks it")
+local function index()
+    local b, host = book()
+    b:SetPage(pages.instance(h.view(host.c), assert(host.c:Instance("testkeep"))))
+    mock.advanceFrames(1)
+    expect(b.indexPane).toBeShown()
+    expect(b.current).toBe("boss:1")
+    local trash = assert((assert(b.page)).index)[4]
+    b:Jump(trash)
+    expect(b.current).toBe("trash")
+    -- the index's own rows
+    local row = IndexRow.new(newParent(), b)
+    row:SetData(trash, true)
+    expect(row.bg).toBeShown()
+    expect(row.label:GetText()).toBe("Trash")
+    mock.click(row)
+    expect(b.current).toBe("trash")
+    expectNoErrors()
+end
+
+@test("the same page again keeps its scroll; another page starts at the top")
+local function keepsScroll()
+    local b, host = book()
+    local v = h.view(host.c)
+    local page = pages.sets(v)
+    b:SetPage(page)
+    b:SetPage(pages.instance(v, assert(host.c:Instance("testkeep"))))
+    mock.advanceFrames(1)
+    b.list.scroll:SetVerticalScroll(20)
+    b:SetPage(pages.instance(v, assert(host.c:Instance("testkeep"))))
+    expect(b.list.scroll:GetVerticalScroll()).toBe(20)
+    b:SetPage(page)
+    expect(b.list.scroll:GetVerticalScroll()).toBe(0)
+    expectNoErrors()
+end
+
+@test("a wishlist instance's head: gilt, a click opens its page; a boss's head takes no click")
+local function heads()
+    local b, host = book()
+    local head = HeadRow.new(newParent(), b)
+    head:SetSize(400, 28)
+    head:SetPoint("CENTER")
+    head:SetData({ kind = "head", key = "inst:testkeep", text = "Test Keep", line = "2", open = "testkeep" })
+    expect(head:IsMouseEnabled()).toBe(true)
+    mock.hover(head)
+    mock.hover(nil)
+    mock.click(head)
+    expect(host.opened).toEqual({ "testkeep" })
+    head:SetData({ kind = "head", key = "boss:1", text = "Grimtooth" })
+    expect(head:IsMouseEnabled()).toBe(false)
+    expectNoErrors()
+end

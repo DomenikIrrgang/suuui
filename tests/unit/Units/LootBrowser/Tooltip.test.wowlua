@@ -1,0 +1,97 @@
+-- Units/LootBrowser/Tooltip: the item tooltip's source lines: one place
+-- (a boss, most bosses, trash) with the instance under it; several (each,
+-- a few at most); made by a profession, sold by a faction, a PvP rank; the
+-- set; the wishlist star. Added after a blank line, the glyph inline;
+-- nothing for an item from nowhere.
+
+import test, expect from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as tip from "/Units/LootBrowser/Tooltip"
+import type TipLine from "/Units/LootBrowser/Tooltip"
+import Catalog from "/Units/LootBrowser/Catalog"
+import expectNoErrors from "../../../helpers"
+import * as h from "./LootHelpers"
+
+local DOT = " \194\183 "
+
+local function texts(list: TipLine[]): string[]
+    local out: string[] = {}
+    for i, l in ipairs(list) do
+        out[i] = l.text
+    end
+    return out
+end
+
+@test("one boss: Drops from it, the instance under it; the set; the wishlist")
+local function oneBoss()
+    local c = h.catalog()
+    local lines = tip.lines(c, h.SWORD, true)
+    expect(texts(lines)).toEqual({
+        "Drops from Grimtooth",
+        "Test Keep" .. DOT .. "dungeon",
+        "Part of Test Regalia (3 pieces)",
+        "On your wishlist",
+    })
+    expect(lines[1].glyph).toBe("skull")
+    expect(lines[1].color).toBe("gilt-text")
+    expect(lines[2].glyph).toBeNil()
+    expect(lines[4].glyph).toBe("star")
+    expectNoErrors()
+end
+
+@test("several bosses: each with its instance; most bosses, trash")
+local function several()
+    local c = h.catalog()
+    expect(texts(tip.lines(c, h.CLOTH, false))).toEqual({
+        "Drops from 2 bosses",
+        "Grimtooth" .. DOT .. "Test Keep",
+        "Overseer" .. DOT .. "Test Keep",
+    })
+    expect(texts(tip.lines(c, h.RING, false))[1]).toBe("Drops from most bosses")
+    expect(texts(tip.lines(c, h.TRASH, false))[1]).toBe("Drops from trash")
+    expectNoErrors()
+end
+
+@test("more places than shown: and N more")
+local function many()
+    local t = h.tables()
+    local keep = t.instances[1]
+    for i = 1, 4 do
+        keep.bosses[#keep.bosses + 1] = { name = "Extra " .. i, npcs = { 10 + i }, items = { h.CLOTH } }
+    end
+    local c = Catalog.new(t, h.LEVELS)
+    local lines = texts(tip.lines(c, h.CLOTH, false))
+    expect(lines[1]).toBe("Drops from 6 bosses")
+    expect(#lines).toBe(2 + tip.MAX_PLACES)
+    expect(lines[#lines]).toBe("and 2 more")
+    expectNoErrors()
+end
+
+@test("made by, sold by, PvP rank")
+local function others()
+    local c = h.catalog()
+    local flask = tip.lines(c, h.FLASK, false)
+    expect(texts(flask)).toEqual({ "Made by Alchemy", "Skill 160" })
+    expect(flask[1].glyph).toBe("profAlchemy")
+    expect(texts(tip.lines(c, h.CLOAK, false))).toEqual({ "Sold by Test Dawn", "At Honored" })
+    expect(texts(tip.lines(c, h.PVP, false))).toEqual({ "PvP rank 3" })
+    expect(tip.lines(c, 123456, false)).toEqual({})
+    expectNoErrors()
+end
+
+@test("added to a tooltip: a blank line, then each line, the glyph inline; none: nothing added")
+local function adds()
+    GameTooltip:SetOwner(UIParent, "ANCHOR_NONE")
+    GameTooltip:AddLine("Test Item")
+    tip.addLines(GameTooltip, {})
+    expect(#mock.tooltipLines(GameTooltip)).toBe(1)
+    tip.addLines(GameTooltip, { { text = "Drops from Grimtooth", color = "gilt-text", glyph = "skull" }, { text = "Test Keep", color = "ink-muted" } })
+    local lines = mock.tooltipLines(GameTooltip)
+    expect(#lines).toBe(4)
+    expect(lines[2]).toBe(" ")
+    expect(lines[3]).toContain("|T")
+    expect(lines[3]).toContain("Drops from Grimtooth")
+    expect(lines[4]).toBe("    Test Keep")
+    GameTooltip:Hide()
+    expectNoErrors()
+end

@@ -1,0 +1,238 @@
+-- Units/LootBrowser: the loot browser module: its service (the window
+-- opened, toggled, on an instance's page; the wishlist asked), the loading
+-- mark until the loot tables are in, the grid's view kept per character,
+-- the wishlist per character or for the account, the note and the micro
+-- menu alert on entering an instance where wishlist items drop, the item
+-- tooltip's lines, the module off.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import SuuUI from "/Core/API"
+import type LootBrowserService from "/Core/API"
+import internal M from "/Units/LootBrowser"
+import * as settings from "/Core/Settings"
+import * as data from "/Core/Data"
+import * as events from "/Core/Events"
+import expectNoErrors from "../../helpers"
+
+local LOOT_BROWSER = SuuUI.Services.LOOT_BROWSER
+
+-- Molten Core's map, Ragnaros' Bonereaver's Edge
+local MC_MAP = 409
+local EDGE = 17076
+
+-- (the service as the module provides it: every function there)
+type Service = {
+    Open: (key: string?) -> (),
+    Toggle: () -> (),
+    IsShown: () -> boolean,
+    IsWished: (id: number) -> boolean,
+    RollMark: (id: number) -> boolean,
+    Alert: () -> string?,
+}
+
+local function svc(): Service
+    local s: LootBrowserService = assert(SuuUI.UseService(LOOT_BROWSER))
+    return s :: any :: Service
+end
+
+local function ready()
+    data.lootTables:Get()
+end
+
+@afterEach
+local function cleanup()
+    local w = M.window
+    if w then
+        w.frame:Hide()
+        w.inst = nil
+        w.query = ""
+        w.tab = "instances"
+    end
+    for _, id in ipairs(M.wishlist:Items()) do
+        M.wishlist:Set(id, false)
+    end
+    settings.set("lootbrowser", "wishFor", "char")
+    settings.set("lootbrowser", "enterNote", true)
+    settings.set("lootbrowser", "rollMark", true)
+    settings.set("lootbrowser", "tipSource", true)
+    M:SetAlert(nil)
+    M.lastMap = nil
+    expectNoErrors()
+end
+
+@test("the service opens the window, toggles it and says whether it shows")
+local function opens()
+    ready()
+    svc().Open()
+    local w = assert(M.window)
+    expect(w.frame).toBeShown()
+    expect(w.frame:GetName()).toBe("SuuUILootBrowser")
+    expect(svc().IsShown()).toBe(true)
+    svc().Toggle()
+    expect(w.frame).never.toBeShown()
+    expect(svc().IsShown()).toBe(false)
+    svc().Toggle()
+    expect(w.frame).toBeShown()
+end
+
+@test("Open on an instance's key shows its page; an unknown key the grid")
+local function opensOnInstance()
+    ready()
+    svc().Open("moltencore")
+    local w = assert(M.window)
+    expect(w.inst).toBe("moltencore")
+    expect((assert(w.page)).id).toBe("inst:moltencore")
+    w.frame:Hide()
+    w.inst = nil
+    svc().Open("nowhere")
+    expect(w.inst).toBeNil()
+    expect((assert(w.page)).id).toBe("grid")
+end
+
+@test("the grid's view (sort, usable) is kept per character")
+local function view()
+    M:SetView("sort", "az")
+    expect(M:View("sort")).toBe("az")
+    M:SetView("usable", true)
+    expect(M:View("usable")).toBe(true)
+    local data2 = M:CharData() :: { [string]: unknown }
+    expect((data2.view :: { [string]: unknown }).sort).toBe("az")
+    M:SetView("sort", nil)
+    M:SetView("usable", nil)
+end
+
+@test("who Usable by me is for: the player's class and race")
+local function who()
+    local w = M:Who()
+    expect(w.class ~= "").toBe(true)
+    expect(w.classID > 0).toBe(true)
+    expect(w.raceID > 0).toBe(true)
+end
+
+@test("the wishlist: IsWished and RollMark through the service; RollMark only with its setting")
+local function wishService()
+    M.wishlist:Set(EDGE, true)
+    expect(svc().IsWished(EDGE)).toBe(true)
+    expect(svc().RollMark(EDGE)).toBe(true)
+    settings.set("lootbrowser", "rollMark", false)
+    expect(svc().RollMark(EDGE)).toBe(false)
+    M.wishlist:Set(EDGE, false)
+    expect(svc().IsWished(EDGE)).toBe(false)
+end
+
+@test("a wishlist change tells others (SUUUI_LOOT_BROWSER_CHANGED wishlist)")
+local function wishMessage()
+    local heard: unknown[] = {}
+    local owner = { name = "Loot browser test" }
+    events.on("SUUUI_LOOT_BROWSER_CHANGED", function(_, what)
+        heard[#heard + 1] = what
+    end, owner)
+    M.wishlist:Set(EDGE, true)
+    M.wishlist:Set(EDGE, false)
+    events.off("SUUUI_LOOT_BROWSER_CHANGED", owner)
+    expect(heard).toEqual({ "wishlist", "wishlist" })
+end
+
+@test("One wishlist for all characters: the account's list, kept apart from this character's")
+local function accountWishlist()
+    M.wishlist:Set(EDGE, true)
+    settings.set("lootbrowser", "wishFor", "all")
+    expect(M.wishlist:Has(EDGE)).toBe(false)
+    M.wishlist:Set(EDGE + 1, true)
+    expect(M.wishlist:Has(EDGE + 1)).toBe(true)
+    M.wishlist:Set(EDGE + 1, false)
+    settings.set("lootbrowser", "wishFor", "char")
+    expect(M.wishlist:Has(EDGE)).toBe(true)
+end
+
+@test("until the tables are in: the loading mark, then the page")
+local function loading()
+    local w = M:Window()
+    if not data.lootTables:Ready() then
+        M:Open()
+        expect(w.loading).toBeShown()
+        expect(w.book).never.toBeShown()
+        for _ = 1, 400 do
+            if data.lootTables:Ready() then
+                break
+            end
+            mock.advanceFrames(1)
+        end
+        mock.advanceFrames(2)
+    else
+        M:Open()
+    end
+    expect(data.lootTables:Ready()).toBe(true)
+    expect(w.loading).never.toBeShown()
+    expect(w.book).toBeShown()
+end
+
+@test("entering an instance where wishlist items drop: a note and the micro menu alert, once a visit")
+local function entering()
+    ready()
+    M.wishlist:Set(EDGE, true)
+    local notes: { [string]: unknown }[] = {}
+    mock.stub(SuuUI, "Notify", function(def: { [string]: unknown }): string?
+        notes[#notes + 1] = def
+        return nil
+    end)
+    mock.enterInstance("raid", { name = "Molten Core", instanceID = MC_MAP, maxPlayers = 40 })
+    mock.fireEvent("PLAYER_ENTERING_WORLD", false, true)
+    expect(#notes).toBe(1)
+    local alert = svc().Alert()
+    expect(alert).toBe("1 item on your wishlist drops here: Molten Core")
+    -- (the same visit: once)
+    mock.fireEvent("ZONE_CHANGED_NEW_AREA")
+    expect(#notes).toBe(1)
+    -- opening the window: seen
+    M:Open()
+    expect(svc().Alert()).toBeNil()
+    mock.leaveInstance()
+    mock.fireEvent("PLAYER_ENTERING_WORLD", false, true)
+    expect(svc().Alert()).toBeNil()
+end
+
+@test("no note with Note on entering off, or nothing wished there")
+local function noNote()
+    ready()
+    local notes: { [string]: unknown }[] = {}
+    mock.stub(SuuUI, "Notify", function(def: { [string]: unknown }): string?
+        notes[#notes + 1] = def
+        return nil
+    end)
+    mock.enterInstance("raid", { name = "Molten Core", instanceID = MC_MAP, maxPlayers = 40 })
+    mock.fireEvent("PLAYER_ENTERING_WORLD", false, true)
+    expect(#notes).toBe(0)
+    M.lastMap = nil
+    M.wishlist:Set(EDGE, true)
+    settings.set("lootbrowser", "enterNote", false)
+    mock.fireEvent("PLAYER_ENTERING_WORLD", false, true)
+    expect(#notes).toBe(0)
+    mock.leaveInstance()
+end
+
+@test("the tooltip's lines: where an item comes from, nothing with the setting off")
+local function tipLines()
+    ready()
+    local lines = assert(M:TipLines(EDGE))
+    expect(#lines > 0).toBe(true)
+    expect(lines[1].text).toContain("Drops from Ragnaros")
+    settings.set("lootbrowser", "tipSource", false)
+    expect(M:TipLines(EDGE)).toBeNil()
+end
+
+@test("the module off: the window closes, the service goes, nothing opens")
+local function off()
+    ready()
+    M:Open()
+    local w = assert(M.window)
+    settings.set("lootbrowser", "enabled", false)
+    expect(w.frame).never.toBeShown()
+    expect(SuuUI.UseService(LOOT_BROWSER)).toBeNil()
+    M:Open()
+    expect(w.frame).never.toBeShown()
+    expect(M:TipLines(EDGE)).toBeNil()
+    settings.set("lootbrowser", "enabled", true)
+    expect(SuuUI.UseService(LOOT_BROWSER) ~= nil).toBe(true)
+end

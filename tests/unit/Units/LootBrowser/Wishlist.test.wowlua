@@ -1,0 +1,120 @@
+-- Units/LootBrowser/Wishlist: the wishlist (this character's or the
+-- account's; the other characters' lists to look at), told after each
+-- change; what you have (worn, in your bags, in your bank as last seen).
+
+import test, expect from "wowlua:test"
+import Wishlist, Owned from "/Units/LootBrowser/Wishlist"
+import expectNoErrors from "../../../helpers"
+
+type Stores = {
+    char: { [string]: unknown },
+    account: { [string]: unknown },
+    all: { [string]: { [string]: unknown } },
+    mode: string,
+}
+
+local function lists(): (Wishlist, Stores)
+    local s: Stores = { char = {}, account = {}, all = {}, mode = "char" }
+    s.all["Testchar - Normal"] = s.char
+    local w = Wishlist.new({
+        char = function(): { [string]: unknown }
+            return s.char
+        end,
+        account = function(): { [string]: unknown }
+            return s.account
+        end,
+        all = function(): { [string]: { [string]: unknown } }
+            return s.all
+        end,
+        mode = function(): string
+            return s.mode
+        end,
+        me = function(): string?
+            return "Testchar - Normal"
+        end,
+    })
+    return w, s
+end
+
+@test("Set, Has, Toggle, Count, Items (by ID); told once per change")
+local function basics()
+    local w, s = lists()
+    local told = 0
+    w.onChange = function()
+        told += 1
+    end
+    expect(w:Has(10)).toBe(false)
+    expect(s.char.wish).toBeNil()
+    w:Set(20, true)
+    w:Set(10, true)
+    w:Set(10, true)
+    expect(told).toBe(2)
+    expect(w:Has(10)).toBe(true)
+    expect(w:Count()).toBe(2)
+    expect(w:Items()).toEqual({ 10, 20 })
+    expect(w:Toggle(10)).toBe(false)
+    expect(w:Has(10)).toBe(false)
+    expect(w:Toggle(10)).toBe(true)
+    expect(told).toBe(4)
+    expect((s.char.wish :: { [number]: boolean })[10]).toBe(true)
+    expectNoErrors()
+end
+
+@test("One wishlist for all characters: the account's own list")
+local function shared()
+    local w, s = lists()
+    w:Set(10, true)
+    s.mode = "all"
+    expect(w:Shared()).toBe(true)
+    expect(w:Has(10)).toBe(false)
+    w:Set(30, true)
+    expect((s.account.wish :: { [number]: boolean })[30]).toBe(true)
+    expect(w:Others()).toEqual({})
+    s.mode = "char"
+    expect(w:Items()).toEqual({ 10 })
+    expectNoErrors()
+end
+
+@test("the other characters' lists: by key, with their names and counts; yours not among them")
+local function others()
+    local w, s = lists()
+    w:Set(10, true)
+    s.all["Othertest - PvP"] = { wish = { [5] = true, [6] = true } }
+    s.all["Emptytest - Normal"] = { wish = {} }
+    expect(w:Others()).toEqual({ { key = "Othertest - PvP", name = "Othertest", count = 2 } })
+    expect(w:Items("Othertest - PvP")).toEqual({ 5, 6 })
+    expect(w:Items("Nobody - Normal")).toEqual({})
+    expectNoErrors()
+end
+
+@test("what you have: worn (read once until it changes), bags, the bank as last seen")
+local function owned()
+    local worn: { [number]: number } = { [5] = 100 }
+    local bags: { [number]: number } = { [200] = 1 }
+    local bank: { [number]: number }? = nil
+    local reads = 0
+    local o = Owned.new({
+        bags = function(id: number): number
+            return bags[id] or 0
+        end,
+        slot = function(slot: number): number?
+            reads += 1
+            return worn[slot]
+        end,
+        bank = function(): { [number]: number }?
+            return bank
+        end,
+    })
+    expect(o:Has(100)).toBe(true)
+    expect(o:Has(200)).toBe(true)
+    expect(o:Has(300)).toBe(false)
+    expect(reads).toBe(19)
+    bank = { [300] = 2 }
+    expect(o:Has(300)).toBe(true)
+    worn[5] = nil
+    expect(o:Has(100)).toBe(true)
+    o:Changed()
+    expect(o:Has(100)).toBe(false)
+    expect(reads).toBe(38)
+    expectNoErrors()
+end

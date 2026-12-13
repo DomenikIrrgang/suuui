@@ -1,0 +1,507 @@
+-- Units/LootBrowser/Window.wowlua
+-- The loot browser's window (design board "Loot browser · B", the instance
+-- book): SuuUI's own window, 1040 × 700, the chest and "Loot browser", in
+-- the window row under the micro menu. Tabs: Instances · Crafting ·
+-- Factions · PvP · Sets · Wishlist. Instances starts as the grid of
+-- instance cards with the toolbar over it (the search: item, boss or
+-- instance; Usable by me; how many; the order); a card opens its instance
+-- as one scrolling page (the head: Back, the name, the Forever chip, the
+-- line; then each boss, the shared loot, the trash; the index at the side).
+-- Esc on a page goes back to the grid, the next Esc closes the window. The
+-- other tabs are pages in the same style; the Wishlist's head can show
+-- another of your characters' lists. The foot says what the clicks do.
+--
+-- Until the loot tables are built (Core/Data, a few steps a frame, the
+-- first time it opens) the body shows the loading mark. An item the game
+-- hasn't told the name or quality of yet shows "Item 12345" until it does.
+--
+-- On a tile: hover, the item's tooltip (with the source line, Tooltip);
+-- Ctrl-click tries it on, Shift-click links it in chat (the game's own
+-- handling of a modified click on an item, as a bag slot's); the star adds
+-- or removes it; right-click, the actions (Actions).
+
+import SuuUI from "/Core/API"
+import type WindowFrame, Text, TextField, Checkbox, Select, SuuButton, LoadingMark, SelectOption from "/Core/API"
+import Book from "./Book"
+import * as book from "./Book"
+import type BookHost from "./Book"
+import type ItemTile from "./Tile"
+import type InstanceCard from "./Card"
+import type Catalog from "./Catalog"
+import * as catalog from "./Catalog"
+import * as pages from "./Pages"
+import type BookPage, View from "./Pages"
+import * as actions from "./Actions"
+import type LootBrowserModule from "../LootBrowser"
+
+local UI, T = SuuUI.UI, SuuUI.Tokens
+local S = T.space
+
+export const WIDTH = 1040
+export const HEIGHT = 700
+local TOOL_H = 30
+local HEAD_H = 44
+
+export const TABS: { key: string, label: string }[] = {
+    { key = "instances", label = "Instances" },
+    { key = "crafting", label = "Crafting" },
+    { key = "factions", label = "Factions" },
+    { key = "pvp", label = "PvP" },
+    { key = "sets", label = "Sets" },
+    { key = "wishlist", label = "Wishlist" },
+}
+
+export const HINT = "Ctrl-click: try on \194\183 Shift-click: link in chat \194\183 the star: wishlist \194\183 right-click: more"
+
+export class LootWindow implements BookHost
+    readonly m: LootBrowserModule
+    readonly frame: WindowFrame
+    readonly toolbar: Frame
+    readonly search: TextField
+    readonly usable: Checkbox
+    readonly count: Text
+    readonly sort: Select<string>
+    readonly head: Frame
+    readonly back: SuuButton
+    readonly title: Text
+    readonly chip: Frame
+    readonly line: Text
+    readonly whose: Select<string>
+    readonly book: Book
+    readonly loading: LoadingMark
+    readonly loadingText: Text
+    readonly hint: Text
+    -- shown while an instance's page is: Esc goes back (UI.Dismissable)
+    readonly escape: Frame
+    -- the tab, the instance whose page shows (nil: the grid), the search,
+    -- the wishlist shown (nil: yours)
+    tab: string = "instances"
+    inst: string? = nil
+    query: string = ""
+    owner: string? = nil
+    -- what it shows changed while hidden, or a redraw waits
+    dirty: boolean = true
+    queued: boolean = false
+    refreshQueued: boolean = false
+    -- (SetTab from Go: the tab's own onTab leaves the page alone)
+    going: boolean = false
+    -- the page drawn last
+    page?: BookPage
+
+    constructor(m: LootBrowserModule)
+        self.m = m
+        local w = UI.WindowFrame(SuuUI.Root, {
+            name = "SuuUILootBrowser",
+            title = "Loot browser",
+            glyph = "chest",
+            width = WIDTH,
+            height = HEIGHT,
+            footer = true,
+            -- (0.52) in the window row under the micro menu, as the
+            -- Collections' place; centred when the micro menu is off
+            under = "microMenu",
+            onClose = function(win: Frame)
+                win:Hide()
+            end,
+            tabs = TABS,
+            onTab = function(key: string)
+                if not self.going then
+                    self:Go(key)
+                end
+            end,
+        })
+        self.frame = w
+        w:SetPoint("CENTER", UIParent, "CENTER", 0, 30)
+        w:Hide()
+        w.scroll:Hide()
+        w:HookScript("OnShow", function()
+            self.m:WindowShown()
+            if self.dirty then
+                self:Draw()
+            end
+        end)
+        w:HookScript("OnHide", function()
+            GameTooltip:Hide()
+        end)
+        local body = w.body
+
+        -- the toolbar (the grid's)
+        local tools = CreateFrame("Frame", nil, body)
+        self.toolbar = tools
+        tools:SetHeight(TOOL_H)
+        tools:SetPoint("TOPLEFT")
+        tools:SetPoint("TOPRIGHT")
+        self.search = UI.TextField(tools, {
+            width = 300,
+            placeholder = "Item, boss or instance",
+            onTextChanged = function(text: string)
+                self:Search(text)
+            end,
+            onChange = function(text: string)
+                self:Search(text)
+            end,
+        })
+        self.search:SetPoint("LEFT")
+        self.usable = UI.Checkbox(tools, {
+            label = "Usable by me",
+            value = m:View("usable") == true,
+            onChange = function(on: boolean)
+                m:SetView("usable", on)
+                self:Changed()
+            end,
+        })
+        self.usable:SetPoint("LEFT", self.search, "RIGHT", S["space-5"], 0)
+        self.sort = UI.Select(tools, {
+            options = catalog.SORTS :: SelectOption<string>[],
+            value = tostring(m:View("sort") or "hi"),
+            width = 176,
+            onChange = function(v: string)
+                m:SetView("sort", v)
+                self:Changed()
+            end,
+        })
+        self.sort:SetPoint("RIGHT")
+        self.count = UI.Text(tools, "caption", "ink-muted")
+        self.count:SetPoint("RIGHT", self.sort, "LEFT", -S["space-5"], 0)
+
+        -- a page's head: Back, the title and the Forever chip, the line
+        local head = CreateFrame("Frame", nil, body)
+        self.head = head
+        head:SetHeight(HEAD_H)
+        head:SetPoint("TOPLEFT")
+        head:SetPoint("TOPRIGHT")
+        local rule = UI.Fill(head, "gilt-faint", "ARTWORK")
+        rule:SetHeight(1)
+        rule:SetPoint("BOTTOMLEFT")
+        rule:SetPoint("BOTTOMRIGHT")
+        self.back = UI.Button(head, {
+            text = "All instances",
+            icon = "chevronLeft",
+            onClick = function()
+                self:Back()
+            end,
+        })
+        self.back:SetPoint("LEFT", 0, 2)
+        self.title = UI.Text(head, "unit-name-lg", "ink")
+        self.title:SetJustifyH("LEFT")
+        self.title:SetWordWrap(false)
+        local chip = CreateFrame("Frame", nil, head)
+        self.chip = chip
+        chip:SetHeight(16)
+        chip:SetPoint("LEFT", self.title, "RIGHT", S["space-4"], 0)
+        UI.Fill(chip, "surface-raised", "BACKGROUND"):SetAllPoints()
+        UI.Border(chip, "gilt")
+        local chipText = UI.Text(chip, "micro", "gilt-text")
+        chipText:SetPoint("CENTER")
+        chipText:SetValue("Forever")
+        chip:SetWidth(math.ceil(chipText:GetUnboundedStringWidth()) + S["space-3"] * 2)
+        self.line = UI.Text(head, "caption", "ink-muted")
+        self.line:SetJustifyH("LEFT")
+        self.line:SetWordWrap(false)
+        self.whose = UI.Select(head, {
+            options = {},
+            width = 196,
+            onChange = function(v: string)
+                self.owner = v ~= "" and v or nil
+                self:Changed()
+            end,
+        })
+        self.whose:SetPoint("RIGHT", 0, 2)
+
+        -- the book, and the loading mark in its place until the tables are in
+        self.book = Book.new(body, self)
+        self.loading = UI.LoadingMark(body, { size = 40, wings = true })
+        self.loading:SetPoint("CENTER", body, "CENTER", 0, 20)
+        self.loading:Hide()
+        self.loadingText = UI.Text(body, "caption", "ink-muted")
+        self.loadingText:SetPoint("TOP", self.loading, "BOTTOM", 0, -S["space-4"])
+        self.loadingText:SetValue("Reading the loot tables\226\128\166")
+        self.loadingText:Hide()
+
+        -- Esc on an instance's page: back to the grid
+        local escape = CreateFrame("Frame", nil, w)
+        self.escape = escape
+        escape:SetSize(1, 1)
+        escape:SetPoint("TOPLEFT")
+        escape:Hide()
+        UI.Dismissable(escape, {
+            close = function()
+                self:Back()
+            end,
+        })
+
+        local footer = assert(w.footer)
+        self.hint = UI.Text(footer, "caption", "ink-muted")
+        self.hint:SetPoint("LEFT")
+        self.hint:SetValue(HINT)
+        w:SetTab("instances")
+    end
+
+    ----------------------------------------------------------------------------
+    -- Where it is
+    ----------------------------------------------------------------------------
+
+    -- Opens it: on an instance's page (`key`), else where it was.
+    function Open(key: string?)
+        local f = self.frame
+        if key and self.m:Catalog() and not (self.m:Catalog() :: Catalog):Instance(key) then
+            key = nil
+        end
+        if key then
+            self.inst = key
+            self:SetTab("instances")
+        end
+        self.dirty = true
+        f:Show()
+        f:Raise()
+        self:Draw()
+    end
+
+    function SetTab(key: string)
+        self.tab = key
+        if self.frame.tab ~= key then
+            self.going = true
+            self.frame:SetTab(key)
+            self.going = false
+        end
+    end
+
+    -- A tab chosen: its page (Instances: the grid, or the page it showed).
+    function Go(key: string)
+        self.tab = key
+        self:Draw()
+    end
+
+    -- An instance's page.
+    function OpenInstance(key: string)
+        self.inst = key
+        self:SetTab("instances")
+        self:Draw()
+    end
+
+    -- Back to the grid.
+    function Back()
+        self.inst = nil
+        self:SetTab("instances")
+        self:Draw()
+    end
+
+    -- The search typed (drawn a moment after the last key).
+    function Search(text: string)
+        if text == self.query then
+            return
+        end
+        self.query = text
+        self.inst = nil
+        self:Changed(0.15)
+    end
+
+    ----------------------------------------------------------------------------
+    -- Drawing
+    ----------------------------------------------------------------------------
+
+    -- Something it shows changed: drawn again (next frame, or `delay` s
+    -- later, once) while it shows, else when it opens.
+    function Changed(delay: number?)
+        self.dirty = true
+        if not self.frame:IsShown() or self.queued then
+            return
+        end
+        self.queued = true
+        self.m:After(delay or 0, function()
+            self.queued = false
+            if self.frame:IsShown() and self.dirty then
+                self:Draw()
+            end
+        end)
+    end
+
+    -- An item's name came from the game: the rows in sight drawn again
+    -- (next frame, once).
+    function ItemLoaded()
+        if not self.frame:IsShown() or self.refreshQueued then
+            return
+        end
+        self.refreshQueued = true
+        self.m:After(0.1, function()
+            self.refreshQueued = false
+            if self.frame:IsShown() then
+                self.book:Refresh()
+            end
+        end)
+    end
+
+    -- What a page is made from now.
+    function ViewOf(c: Catalog): View
+        local m = self.m
+        return {
+            catalog = c,
+            wished = function(id: number): boolean
+                return m.wishlist:Has(id)
+            end,
+            own = function(id: number): boolean
+                return m.owned:Has(id)
+            end,
+            who = m:View("usable") == true and m:Who() or nil,
+            sort = tostring(m:View("sort") or "hi"),
+            query = self.query,
+            tilesPerRow = book.TILES,
+            cardsPerRow = book.CARDS,
+        }
+    end
+
+    -- The page to show now.
+    function PageOf(v: View): BookPage
+        local tab = self.tab
+        if tab == "crafting" then
+            return pages.crafting(v)
+        elseif tab == "factions" then
+            return pages.factions(v)
+        elseif tab == "pvp" then
+            return pages.pvp(v)
+        elseif tab == "sets" then
+            return pages.sets(v)
+        elseif tab == "wishlist" then
+            local wl = self.m.wishlist
+            local whose: string? = nil
+            local owner = self.owner
+            if owner then
+                for _, o in ipairs(wl:Others()) do
+                    if o.key == owner then
+                        whose = o.name
+                    end
+                end
+                if not whose then
+                    self.owner = nil
+                end
+            end
+            return pages.wishlist(v, wl:Items(self.owner), whose)
+        end
+        local key = self.inst
+        local inst = key and v.catalog:Instance(key)
+        if inst then
+            return pages.instance(v, inst)
+        end
+        self.inst = nil
+        return pages.grid(v)
+    end
+
+    -- The head over a page, or the toolbar over the grid.
+    function DrawHead(page: BookPage)
+        local grid = page.id == "grid"
+        self.toolbar:SetShown(grid)
+        self.head:SetShown(not grid)
+        self.count:SetValue(page.count or "")
+        self.back:SetShown(page.back == true)
+        self.title:ClearAllPoints()
+        if page.back then
+            self.title:SetPoint("TOPLEFT", self.back, "TOPRIGHT", S["space-5"], 2)
+        else
+            self.title:SetPoint("TOPLEFT", self.head, "TOPLEFT", 0, -2)
+        end
+        self.title:SetValue(page.title or "")
+        self.chip:SetShown(page.forever == true)
+        self.line:ClearAllPoints()
+        self.line:SetPoint("TOPLEFT", self.title, "BOTTOMLEFT", 0, -2)
+        self.line:SetPoint("RIGHT", self.head, "RIGHT", -210, 0)
+        self.line:SetValue(page.line or "")
+        -- the wishlist of another of your characters
+        local others = self.tab == "wishlist" and self.m.wishlist:Others() or {}
+        self.whose:SetShown(#others > 0)
+        if #others > 0 then
+            local options: SelectOption<string>[] = { { value = "", label = "Yours (this character)" } }
+            for _, o in ipairs(others) do
+                options[#options + 1] = { value = o.key, label = o.name .. " (" .. o.count .. ")" }
+            end
+            self.whose:SetOptions(options)
+            self.whose:SetValue(self.owner or "")
+        end
+        self.book:ClearAllPoints()
+        self.book:SetPoint("TOPLEFT", 0, -((grid and TOOL_H or HEAD_H) + S["space-5"]))
+        self.book:SetPoint("BOTTOMRIGHT")
+        self.escape:SetShown(page.back == true)
+    end
+
+    -- Draws what shows (the loading mark until the tables are in).
+    function Draw()
+        self.dirty = false
+        local c = self.m:Catalog()
+        if not c then
+            self.toolbar:Hide()
+            self.head:Hide()
+            self.book:Hide()
+            self.escape:Hide()
+            if not self.loading:IsShown() then
+                self.loading:Start()
+            end
+            self.loadingText:Show()
+            self.m:Prepare()
+            return
+        end
+        if self.loading:IsShown() then
+            self.loading:Stop()
+        end
+        self.loadingText:Hide()
+        self.book:Show()
+        local page = self:PageOf(self:ViewOf(c))
+        self.page = page
+        self:DrawHead(page)
+        self.book:SetPage(page)
+        local n = self.m.wishlist:Count()
+        self.frame:SetTabCount("wishlist", n > 0 and tostring(n) or nil)
+    end
+
+    ----------------------------------------------------------------------------
+    -- The tiles and cards (Book's host)
+    ----------------------------------------------------------------------------
+
+    function TileCatalog(): Catalog
+        return assert(self.m:Catalog())
+    end
+
+    function TileAsk(id: number)
+        self.m:AskItem(id)
+    end
+
+    function TileEnter(tile: ItemTile)
+        local d = tile.data
+        if d then
+            actions.tooltip(tile, d.id)
+        end
+    end
+
+    function TileLeave(_tile: ItemTile)
+        GameTooltip:Hide()
+    end
+
+    function TileClick(tile: ItemTile, button: string)
+        local d = tile.data
+        if not d then
+            return
+        end
+        if button == "RightButton" then
+            actions.menu(self.m, tile, d.id)
+        elseif IsModifiedClick() then
+            actions.modifiedClick(self.m, d.id)
+        end
+    end
+
+    function TileStar(tile: ItemTile)
+        local d = tile.data
+        if d then
+            self.m.wishlist:Toggle(d.id)
+        end
+    end
+
+    function CardClick(card: InstanceCard)
+        local d = card.data
+        if d then
+            UI.HideTooltip()
+            self:OpenInstance(d.key)
+        end
+    end
+
+    function BookOpen(key: string)
+        self:OpenInstance(key)
+    end
+end

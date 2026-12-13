@@ -1,0 +1,438 @@
+-- Units/LootBrowser.wowlua
+-- The loot browser (asked 2026-12-12; design boards "Loot browser · B",
+-- the instance book, picked 2026-12-13, and "· shared parts"): what drops
+-- where in every dungeon and raid of Forever, what the professions make,
+-- what factions and PvP ranks sell, the item sets, and your wishlist. A
+-- built-in module written against the public API only; turned off, none of
+-- it is there (no window, no micro menu button, no tooltip line, no roll
+-- mark, no note).
+--
+-- The data is SuuUI's own (Data/LootTables, SuuUI.Data.LootTables: the
+-- game's client tables and QuestieDB's Forever data; no drop chances, and
+-- none are shown anywhere), built on first use a few steps a frame (the
+-- window shows the loading mark meanwhile). Where nothing is known (two of
+-- Forever's raids, some bosses) the book says so: "No data yet", "No loot
+-- known yet". Nothing is recorded in game (the user decided against it).
+--
+-- The parts:
+--   LootBrowser/Catalog   the data read: items' facts, groups, levels,
+--                         order, "Usable by me", where items come from, the
+--                         search
+--   LootBrowser/Pages     what each page shows (the grid, an instance, the
+--                         tabs, the wishlist) as entries
+--   LootBrowser/Book, Tile, Card   the pages drawn
+--   LootBrowser/Window    the window: tabs, toolbar, head, loading
+--   LootBrowser/Actions   the tooltip, modified clicks, the right-click menu
+--   LootBrowser/Wishlist  the wishlist (per character or the account's) and
+--                         what you have (worn, bags, bank as last seen)
+--   LootBrowser/Tooltip   the source line on every item tooltip
+--   LootBrowser/Settings  Settings › Loot browser
+--   LootBrowser/Keys      the key binding and /suu loot
+--
+-- What it keeps: per character (M:CharData()) its wishlist (`wish`, item
+-- → true) and the grid's view (`view`: sort, usable); the account's
+-- wishlist (SuuUI.AccountData("lootbrowser").wish) when One wishlist is on
+-- All characters.
+--
+-- Other modules reach it through the lootbrowser service (SuuUI.Services.
+-- LOOT_BROWSER): the micro menu's button (Open, Toggle, IsShown, Alert),
+-- the loot rolls' wishlist mark (RollMark). SUUUI_LOOT_BROWSER_CHANGED
+-- tells them when to look again.
+
+import SuuUI, Module from "/Core/API"
+import * as secret from "wowlua:secret"
+import * as itemData from "wowlua:item"
+import type LootInstance from "/Data/LootTables"
+import Catalog from "./LootBrowser/Catalog"
+import type Who, Levels from "./LootBrowser/Catalog"
+import * as catalog from "./LootBrowser/Catalog"
+import Wishlist, Owned from "./LootBrowser/Wishlist"
+import LootWindow from "./LootBrowser/Window"
+import * as tooltip from "./LootBrowser/Tooltip"
+import type TipLine from "./LootBrowser/Tooltip"
+import * as settingsPart from "./LootBrowser/Settings"
+import * as keys from "./LootBrowser/Keys"
+
+local LOOT_BROWSER = SuuUI.Services.LOOT_BROWSER
+
+export const DEFAULTS = {
+    -- the item tooltips' source line (and the wishlist star there)
+    tipSource = true,
+    -- one wishlist per character ("char") or for the account ("all")
+    wishFor = "char",
+    -- the mark on loot rolls of wishlist items
+    rollMark = true,
+    -- a note on entering an instance where wishlist items drop
+    enterNote = true,
+}
+
+-- wishlist items named in the note on entering an instance at most
+local NOTE_NAMES = 3
+
+export class LootBrowserModule extends Module<typeof(DEFAULTS)>
+    catalogObj?: Catalog
+    wishlist: Wishlist
+    owned: Owned
+    window?: LootWindow
+    -- items asked of the game (their names, their qualities)
+    asked: { [number]: boolean } = {}
+    -- the micro menu button's alert (nil: none), and the instance it's for
+    alert?: string
+    lastMap?: number
+
+    constructor()
+        super({
+            id = "lootbrowser",
+            name = "Loot browser",
+            description = "What drops in every dungeon and raid, what the professions make and factions sell, the item sets; your wishlist, the source line on item tooltips.",
+            api = "0.52",
+            defaults = DEFAULTS,
+        })
+        self.wishlist = Wishlist.new({
+            char = function(): { [string]: unknown }
+                return self:CharData() :: { [string]: unknown }
+            end,
+            account = function(): { [string]: unknown }
+                return SuuUI.AccountData("lootbrowser") :: { [string]: unknown }
+            end,
+            all = function(): { [string]: { [string]: unknown } }
+                return self:AllCharData() :: { [string]: { [string]: unknown } }
+            end,
+            mode = function(): string
+                return self:Get("wishFor")
+            end,
+            me = function(): string?
+                return self:CharKey()
+            end,
+        })
+        self.wishlist.onChange = function()
+            self:WishlistChanged()
+        end
+        self.owned = Owned.new({
+            bags = function(id: number): number
+                return secret.asNumber(C_Item.GetItemCount(id)) or 0
+            end,
+            slot = function(slot: number): number?
+                return secret.asNumber(GetInventoryItemID("player", slot))
+            end,
+            bank = function(): { [number]: number }?
+                local key = self:CharKey()
+                local h = key and SuuUI.Holdings.Of(key, "bank")
+                return h and h.items or nil
+            end,
+        })
+    end
+
+    ----------------------------------------------------------------------------
+    -- The data
+    ----------------------------------------------------------------------------
+
+    -- The catalog, once the loot tables are built (nil: not yet).
+    function Catalog(): Catalog?
+        local c = self.catalogObj
+        if c then
+            return c
+        end
+        local d = SuuUI.Data.LootTables
+        if not d:Ready() then
+            return nil
+        end
+        c = Catalog.new(d:Get(), SuuUI.InstanceLevels() :: Levels)
+        self.catalogObj = c
+        return c
+    end
+
+    -- The tables built a few steps a frame, then the window drawn again.
+    function Prepare()
+        SuuUI.Data.LootTables:Prepare(function()
+            if self:IsEnabled() then
+                self:DataReady()
+            end
+        end, "lootbrowser")
+    end
+
+    function DataReady()
+        local w = self.window
+        if w then
+            w:Changed()
+        end
+        self:Arrived()
+    end
+
+    -- An item's name and quality asked of the game (once each).
+    function AskItem(id: number)
+        if self.asked[id] then
+            return
+        end
+        self.asked[id] = true
+        itemData.load(id, function(data)
+            local c = self.catalogObj
+            if not (data and c and self:IsEnabled()) then
+                return
+            end
+            c:Learn(id, data.name, data.quality)
+            local w = self.window
+            if w then
+                w:ItemLoaded()
+            end
+        end)
+    end
+
+    -- Who "Usable by me" is for.
+    function Who(): Who
+        local _, class, classID = UnitClass("player")
+        local _, _, raceID = UnitRace("player")
+        return {
+            class = secret.asString(class) or "",
+            classID = secret.asNumber(classID) or 0,
+            raceID = secret.asNumber(raceID) or 0,
+        }
+    end
+
+    -- The grid's view (sort, usable), kept per character.
+    function View(key: string): unknown
+        local data = self:CharData() :: { [string]: unknown }
+        local view = data.view
+        return type(view) == "table" and (view :: { [string]: unknown })[key] or nil
+    end
+
+    function SetView(key: string, value: unknown)
+        local data = self:CharData() :: { [string]: unknown }
+        local view = data.view
+        if type(view) ~= "table" then
+            view = {}
+            data.view = view
+        end
+        (view :: any :: { [string]: unknown })[key] = value
+    end
+
+    ----------------------------------------------------------------------------
+    -- The window
+    ----------------------------------------------------------------------------
+
+    function Window(): LootWindow
+        local w = self.window
+        if not w then
+            w = LootWindow.new(self)
+            self.window = w
+        end
+        return w
+    end
+
+    function Shown(): boolean
+        local w = self.window
+        return w ~= nil and w.frame:IsShown()
+    end
+
+    -- Opens it (on an instance's page: its key).
+    function Open(key: string?)
+        if not self:IsEnabled() then
+            return
+        end
+        self:Window():Open(key)
+    end
+
+    function Toggle()
+        if self:Shown() then
+            self:Window().frame:Hide()
+            return
+        end
+        self:Open()
+    end
+
+    -- The window opened: the alert has been seen.
+    function WindowShown()
+        self:SetAlert(nil)
+    end
+
+    -- Something the window shows changed (drawn while it shows, else when
+    -- it opens).
+    function Changed()
+        local w = self.window
+        if w then
+            w:Changed()
+        end
+    end
+
+    function WishlistChanged()
+        self:Changed()
+        self:Emit("SUUUI_LOOT_BROWSER_CHANGED", "wishlist")
+    end
+
+    ----------------------------------------------------------------------------
+    -- The tooltip line, the note on entering an instance
+    ----------------------------------------------------------------------------
+
+    -- The source lines for an item's tooltip (nil: none now).
+    function TipLines(id: number): TipLine[]?
+        if not (self:IsEnabled() and self:Get("tipSource")) then
+            return nil
+        end
+        local c = self:Catalog()
+        if not c then
+            self:Prepare()
+            return nil
+        end
+        return tooltip.lines(c, id, self.wishlist:Has(id))
+    end
+
+    function SetAlert(text: string?)
+        if self.alert == text then
+            return
+        end
+        self.alert = text
+        self:Emit("SUUUI_LOOT_BROWSER_CHANGED", "alert")
+    end
+
+    -- The instance a map is (nil: none of the book's).
+    function InstanceOf(map: number): LootInstance?
+        local c = self:Catalog()
+        if not c then
+            return nil
+        end
+        for _, inst in ipairs(c.t.instances) do
+            if inst.map == map then
+                return inst
+            end
+        end
+        return nil
+    end
+
+    -- You entered somewhere: inside an instance where wishlist items drop, a
+    -- note and the micro menu button's alert (once per visit); outside, the
+    -- alert goes.
+    function Arrived()
+        local _, kind, _, _, _, _, _, map = GetInstanceInfo()
+        local inside = (kind == "party" or kind == "raid") and type(map) == "number"
+        if not inside then
+            self.lastMap = nil
+            self:SetAlert(nil)
+            return
+        end
+        if not self:Get("enterNote") or self.lastMap == map or self.wishlist:Count() == 0 then
+            return
+        end
+        if not self:Catalog() then
+            self:Prepare()
+            return
+        end
+        self.lastMap = map
+        local inst = self:InstanceOf(map)
+        if not inst then
+            return
+        end
+        local c = assert(self:Catalog())
+        local wished: number[] = {}
+        for _, id in ipairs(catalog.instanceItems(inst)) do
+            if self.wishlist:Has(id) then
+                wished[#wished + 1] = id
+            end
+        end
+        if #wished == 0 then
+            return
+        end
+        local names: string[] = {}
+        for i = 1, math.min(NOTE_NAMES, #wished) do
+            names[i] = c:Facts(wished[i]).name or ("Item " .. wished[i])
+        end
+        local more = #wished > NOTE_NAMES and (" and " .. (#wished - NOTE_NAMES) .. " more") or ""
+        local title = #wished == 1 and "1 item on your wishlist drops here"
+            or (#wished .. " items on your wishlist drop here")
+        self:SetAlert(title .. ": " .. inst.name)
+        local key = inst.key
+        SuuUI.Notify({
+            id = "suu:lootbrowser:enter:" .. key,
+            kind = "timed",
+            category = "Wishlist",
+            icon = { glyph = "star", color = "gilt-text" },
+            title = title,
+            body = inst.name .. ": " .. table.concat(names, ", ") .. more .. ".",
+            actions = {
+                {
+                    label = "Show",
+                    variant = "primary",
+                    onClick = function()
+                        self:Open(key)
+                    end,
+                },
+            },
+        })
+    end
+
+    ----------------------------------------------------------------------------
+    -- On and off
+    ----------------------------------------------------------------------------
+
+    override function OnEnable()
+        self:RegisterSettings(settingsPart.section(self))
+        keys.enable(self)
+        self:ProvideService(LOOT_BROWSER, {
+            Open = function(key: string?)
+                self:Open(key)
+            end,
+            Toggle = function()
+                self:Toggle()
+            end,
+            IsShown = function(): boolean
+                return self:Shown()
+            end,
+            IsWished = function(id: number): boolean
+                return self.wishlist:Has(id)
+            end,
+            RollMark = function(id: number): boolean
+                return self:Get("rollMark") and self.wishlist:Has(id)
+            end,
+            Alert = function(): string?
+                return self.alert
+            end,
+        })
+        tooltip.hook(function(id: number): TipLine[]?
+            return self:TipLines(id)
+        end)
+        self:Watch("wishFor", function()
+            self:WishlistChanged()
+        end)
+        self:Watch("rollMark", function()
+            self:Emit("SUUUI_LOOT_BROWSER_CHANGED", "rollmark")
+        end)
+        self:Watch("enterNote", function(on)
+            if not on then
+                self:SetAlert(nil)
+            end
+        end)
+        -- what you have changed: the checks drawn again
+        self:OnGameEvent("PLAYER_EQUIPMENT_CHANGED", function()
+            self.owned:Changed()
+            self:Changed()
+        end)
+        self:OnGameEvent("BAG_UPDATE_DELAYED", function()
+            if self:Shown() then
+                self:Changed()
+            end
+        end)
+        self:On("SUUUI_HOLDINGS_CHANGED", function(_, place)
+            if place == "bank" then
+                self:Changed()
+            end
+        end)
+        self:On("SUUUI_THEME_CHANGED", function()
+            self:Changed()
+        end)
+        for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA" }) do
+            self:OnGameEvent(e, function()
+                self:Arrived()
+            end)
+        end
+    end
+
+    override function OnDisable()
+        local w = self.window
+        if w then
+            w.frame:Hide()
+        end
+        self.alert = nil
+        self.lastMap = nil
+    end
+end
+
+export local M = SuuUI.AddModule(LootBrowserModule.new())

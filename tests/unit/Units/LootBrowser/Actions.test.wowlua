@@ -1,0 +1,127 @@
+-- Units/LootBrowser/Actions: an item's tooltip (with the source line), a
+-- click with a modifier handed to the game (Ctrl tries it on, Shift links
+-- it), the right-click menu (the wishlist, Try on for what can be worn,
+-- Link in chat while a chat line is open), the menu's id and context.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import internal M from "/Units/LootBrowser"
+import * as actions from "/Units/LootBrowser/Actions"
+import * as data from "/Core/Data"
+import SuuUI from "/Core/API"
+import type MenuOptions from "/UI/ContextMenu"
+import expectNoErrors from "../../../helpers"
+
+-- The menu's buttons by label (a disabled one left out), its id and context.
+type Shown = { items: { [string]: () -> () }, id?: string, context?: unknown, title?: string }
+local function captureMenu(): Shown
+    local shown: Shown = { items = {} }
+    mock.stub(SuuUI.UI, "ContextMenu", function(_: Region?, opts: MenuOptions?): unknown
+        shown.items = {}
+        local o = assert(opts)
+        shown.id, shown.context, shown.title = o.id, o.context, o.title
+        for _, item in ipairs(o.items or {}) do
+            local label, fn = item.label, item.onClick
+            if label and fn and not item.disabled then
+                shown.items[label] = fn
+            end
+        end
+        return nil
+    end)
+    return shown
+end
+
+-- Ragnaros' Bonereaver's Edge (a two-handed sword in the tables), given a
+-- placeholder name here; an item the tables don't have
+local EDGE = 17076
+local STONE = 990801
+mock.defineItem(EDGE, { name = "Test Edge", quality = 4, icon = 135349, equipLoc = "INVTYPE_2HWEAPON" }, { cached = true })
+mock.defineItem(STONE, { name = "Test Stone", quality = 1, icon = 134400 }, { cached = true })
+
+@afterEach
+local function cleanup()
+    mock.setModifiers({})
+    M.wishlist:Set(EDGE, false)
+    GameTooltip:Hide()
+    expectNoErrors()
+end
+
+@test("an item's link once the game told it")
+local function link()
+    expect(actions.linkOf(EDGE)).toContain("Test Edge")
+    expectNoErrors()
+end
+
+@test("its tooltip: the game's lines, then where it drops")
+local function tooltip()
+    data.lootTables:Get()
+    actions.tooltip(UIParent, EDGE)
+    expect(GameTooltip).toBeShown()
+    local text = table.concat(mock.tooltipLines(GameTooltip), "\n")
+    expect(text).toContain("Test Edge")
+    expect(text).toContain("Drops from Ragnaros")
+end
+
+@test("what can be worn: a weapon yes, a thing with no slot no")
+local function wearable()
+    data.lootTables:Get()
+    expect(actions.wearable(M, EDGE)).toBe(true)
+    expect(actions.wearable(M, STONE)).toBe(false)
+end
+
+@test("Ctrl-click: the game's handler tries it on")
+local function ctrlClick()
+    local dressed: string[] = {}
+    mock.stub(_G, "DressUpItemLink", function(l: string): boolean
+        dressed[#dressed + 1] = l
+        return true
+    end)
+    mock.setModifiers({ ctrl = true })
+    actions.modifiedClick(M, EDGE)
+    expect(#dressed).toBe(1)
+    expect(dressed[1]).toContain("Test Edge")
+    -- Try on, from the menu
+    expect(actions.tryOn(EDGE)).toBe(true)
+    expect(#dressed).toBe(2)
+end
+
+@test("Link in chat: into an open chat line; none opened when it isn't")
+local function linkInChat()
+    local inserted: string[] = {}
+    mock.stub(ChatFrameUtil, "InsertLink", function(l: string): boolean
+        inserted[#inserted + 1] = l
+        return false
+    end)
+    local opened = mock.stub(ChatFrameUtil, "OpenChat", function() end)
+    expect(actions.linkInChat(EDGE)).toBe(false)
+    expect(#inserted).toBe(1)
+    expect(opened).never.toHaveBeenCalled()
+end
+
+@test("the right-click menu: Add to wishlist, Try on; Link in chat only with a chat line open; its id and context")
+local function menu()
+    data.lootTables:Get()
+    local shown = captureMenu()
+    actions.menu(M, UIParent, EDGE)
+    expect(shown.id).toBe("lootItem")
+    expect(shown.context).toEqual({ itemID = EDGE })
+    local items = shown.items
+    expect(items["Add to wishlist"] ~= nil).toBe(true)
+    expect(items["Try on"] ~= nil).toBe(true)
+    expect(items["Link in chat"]).toBeNil()
+    assert(items["Add to wishlist"])()
+    expect(M.wishlist:Has(EDGE)).toBe(true)
+    actions.menu(M, UIParent, EDGE)
+    assert(shown.items["Remove from wishlist"])()
+    expect(M.wishlist:Has(EDGE)).toBe(false)
+    -- a chat line open
+    mock.stub(ChatFrameUtil, "GetActiveWindow", function(): Frame
+        return UIParent
+    end)
+    actions.menu(M, UIParent, EDGE)
+    expect(shown.items["Link in chat"] ~= nil).toBe(true)
+    -- nothing to wear: no Try on
+    actions.menu(M, UIParent, STONE)
+    expect(shown.items["Try on"]).toBeNil()
+    expect(shown.title).toBe("Item " .. STONE)
+end

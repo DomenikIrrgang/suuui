@@ -1,0 +1,188 @@
+-- Units/LootBrowser/Window: the loot browser's window: 1040 x 700, the
+-- chest and its title, the tabs; the grid with its toolbar (search, Usable
+-- by me, the count, the order); a card opens its instance's page (the
+-- head: Back, the name, the Forever chip, the line); Back and Esc go back;
+-- the other tabs; the wishlist's count on its tab and another character's
+-- list; tiles' clicks; drawn again on a change only while it shows.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import internal M from "/Units/LootBrowser"
+import LootWindow from "/Units/LootBrowser/Window"
+import * as settings from "/Core/Settings"
+import * as data from "/Core/Data"
+import expectNoErrors from "../../../helpers"
+
+local EDGE = 17076
+
+local function open(key: string?): LootWindow
+    data.lootTables:Get()
+    M:Open(key)
+    return assert(M.window)
+end
+
+@afterEach
+local function cleanup()
+    local w = M.window
+    if w then
+        w.frame:Hide()
+        w.search:SetValue("")
+        w.search.edit:ClearFocus()
+        w.query = ""
+        w.inst = nil
+        w:SetTab("instances")
+        w.tab = "instances"
+        w.owner = nil
+    end
+    for _, id in ipairs(M.wishlist:Items()) do
+        M.wishlist:Set(id, false)
+    end
+    M:SetView("usable", nil)
+    M:SetView("sort", nil)
+    mock.setModifiers({})
+    expectNoErrors()
+end
+
+@test("the window: its size, title and tabs; the grid with the toolbar, the count")
+local function window()
+    local w = open()
+    local f = w.frame
+    expect(f).toBeShown()
+    expect(f).toHaveSize(1040, 700)
+    expect(assert(f.title):GetText()).toBe("Loot browser")
+    expect(#assert(f.tabButtons)).toBe(6)
+    expect(w.toolbar).toBeShown()
+    expect(w.head).never.toBeShown()
+    expect(assert(w.page).id).toBe("grid")
+    expect(w.count:GetText()).toContain("instances")
+    expect(w.hint:GetText()).toContain("Ctrl-click: try on")
+end
+
+@test("a card opens its page: the head (Back, name, line); Back and Esc go back to the grid")
+local function instancePage()
+    local w = open()
+    w:CardClick({ data = { key = "moltencore" } } :: any)
+    expect(w.inst).toBe("moltencore")
+    expect(w.head).toBeShown()
+    expect(w.toolbar).never.toBeShown()
+    expect(w.title:GetText()).toBe("Molten Core")
+    expect(w.back).toBeShown()
+    expect(w.line:GetText()).toContain("Raid")
+    expect(w.chip).never.toBeShown()
+    expect(w.escape).toBeShown()
+    mock.click(w.back)
+    expect(w.inst).toBeNil()
+    expect(assert(w.page).id).toBe("grid")
+    expect(w.escape).never.toBeShown()
+    -- a Forever instance: the chip; Esc goes back, the window stays
+    w:OpenInstance("hallofthanes")
+    expect(w.chip).toBeShown()
+    mock.pressKey("ESCAPE")
+    expect(w.inst).toBeNil()
+    expect(w.frame).toBeShown()
+    -- the next Esc closes the window
+    mock.pressKey("ESCAPE")
+    expect(w.frame).never.toBeShown()
+end
+
+@test("the search: typed, drawn a moment later, the results and their count")
+local function search()
+    local w = open()
+    mock.typeText(w.search.edit, "bonereaver")
+    mock.advanceTime(0.2)
+    mock.advanceFrames(1)
+    expect(w.count:GetText()).toBe("1 item in 1 instance")
+    w:Search("")
+    mock.advanceTime(0.2)
+    mock.advanceFrames(1)
+    expect(w.count:GetText()).toContain("instances")
+end
+
+@test("Usable by me and the order are kept, and draw the grid again")
+local function toolbar()
+    local w = open()
+    local all = w.count:GetText()
+    w.usable:SetValue(true)
+    assert(w.usable.onChange)(true)
+    expect(M:View("usable")).toBe(true)
+    mock.advanceFrames(2)
+    expect(w.count:GetText() ~= nil).toBe(true)
+    w.usable:SetValue(false)
+    assert(w.usable.onChange)(false)
+    mock.advanceFrames(2)
+    expect(w.count:GetText()).toBe(all)
+    M:SetView("sort", "az")
+    w:Changed()
+    mock.advanceFrames(2)
+    expect(w.sort ~= nil).toBe(true)
+end
+
+@test("the tabs: Crafting, Factions, PvP, Sets, Wishlist; the wishlist's count on its tab")
+local function tabs()
+    local w = open()
+    for _, tab in ipairs({ "crafting", "factions", "pvp", "sets", "wishlist" }) do
+        w.frame:SetTab(tab)
+        expect(w.tab).toBe(tab)
+        expect(assert(w.page).id).toBe(tab)
+        expect(w.head).toBeShown()
+        expect(w.back).never.toBeShown()
+    end
+    M.wishlist:Set(EDGE, true)
+    mock.advanceFrames(2)
+    expect(assert(w.page).id).toBe("wishlist")
+    expect(w.title:GetText()).toBe("Wishlist")
+    expect(assert(w.page).line).toContain("1 item for you")
+    -- the instances tab: the grid again
+    w.frame:SetTab("instances")
+    expect(assert(w.page).id).toBe("grid")
+end
+
+@test("another character's wishlist: the Select over the Wishlist")
+local function otherWishlist()
+    local w = open()
+    local charData = (SuuUIDB :: any).charData :: { [string]: unknown }
+    charData["Othertest - PvP"] = { lootbrowser = { wish = { [EDGE] = true } } }
+    w.frame:SetTab("wishlist")
+    expect(w.whose).toBeShown()
+    assert(w.whose.onChange)("Othertest - PvP")
+    mock.advanceFrames(2)
+    expect(w.owner).toBe("Othertest - PvP")
+    expect(assert(w.page).line).toContain("1 item for Othertest")
+    charData["Othertest - PvP"] = nil
+end
+
+@test("a tile: hover shows the item's tooltip, the star toggles it on the wishlist")
+local function tiles()
+    local w = open("moltencore")
+    local tile = { data = { id = EDGE, wish = false, own = false } } :: any
+    w:TileEnter(tile)
+    w:TileLeave(tile)
+    w:TileStar(tile)
+    expect(M.wishlist:Has(EDGE)).toBe(true)
+    w:TileStar(tile)
+    expect(M.wishlist:Has(EDGE)).toBe(false)
+end
+
+@test("a change while hidden is drawn when it opens; while shown, on the next frame")
+local function redraw()
+    local w = open()
+    w.frame:Hide()
+    M.wishlist:Set(EDGE, true)
+    expect(w.dirty).toBe(true)
+    w.frame:Show()
+    expect(w.dirty).toBe(false)
+    M.wishlist:Set(EDGE, false)
+    expect(w.dirty).toBe(true)
+    mock.advanceFrames(2)
+    expect(w.dirty).toBe(false)
+end
+
+@test("the module off: closed; on again, it opens")
+local function off()
+    local w = open()
+    settings.set("lootbrowser", "enabled", false)
+    expect(w.frame).never.toBeShown()
+    settings.set("lootbrowser", "enabled", true)
+    M:Open()
+    expect(w.frame).toBeShown()
+end
