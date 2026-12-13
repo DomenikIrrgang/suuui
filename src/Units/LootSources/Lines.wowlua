@@ -1,5 +1,5 @@
--- Units/LootBrowser/Tooltip.wowlua
--- The item tooltip's source line (design board "Loot browser · shared
+-- Units/LootSources/Lines.wowlua
+-- The item tooltip's source lines (design board "Loot browser · shared
 -- parts"): under the game's own lines, after a blank line, where the item
 -- comes from, in gilt with its glyph, and under it, muted, the instance or
 -- what it asks; then the set it belongs to, and the gilt star when it is on
@@ -17,24 +17,24 @@
 --   Part of The Earthfury (8 pieces)
 --   On your wishlist                  (the star)
 --
--- Settings › Loot browser › Item tooltips › Where it drops turns the source
--- lines on and off; the wishlist's line comes with it. Item tooltips
--- everywhere (TooltipDataProcessor's post-call for items, as the auction
--- house's block): the hook can't be taken off, so it does nothing while
--- the module is off or the setting is. The loot tables are built (a few
--- steps a frame) the first time a tooltip asks; that tooltip shows no line.
+-- Read from the loot catalog (SuuUI.Loot); which lines show is the module's
+-- settings' (Settings › Loot sources). Item tooltips everywhere
+-- (TooltipDataProcessor's post-call for items, as the auction house's
+-- block): the hook can't be taken off, so it does nothing while the module
+-- is off. The catalog is built (a few steps a frame) the first time a
+-- tooltip asks; that tooltip shows no line.
 
 import SuuUI from "/Core/API"
 import * as secret from "wowlua:secret"
 import * as errors from "wowlua:errors"
 import * as tbl from "wowlua:table"
-import type LootSet from "/Data/LootTables"
-import Catalog from "./Catalog"
-import type Source from "./Catalog"
-import * as catalog from "./Catalog"
+import type LootCatalog, LootSource from "/Core/API"
 
 local UI = SuuUI.UI
-local DOT = catalog.DOT
+local DOT = " \194\183 "
+
+-- Which lines: where it comes from, its set, the wishlist's star.
+export type LineOptions = { where: boolean, set: boolean, wished: boolean }
 
 -- A line: its text, the colour token, and the glyph before it (nil: none,
 -- indented under the line before).
@@ -55,14 +55,19 @@ local PROF_GLYPH: { [string]: string } = {
     Tailoring = "profTailoring",
 }
 
+-- "2 bosses", "1 piece".
+export function plural(n: number, one: string, many: string): string
+    return n .. " " .. (n == 1 and one or many)
+end
+
 -- "Onyxia's Lair · raid", "The Hall of Thanes · dungeon · Forever".
-local function placeLine(s: Source): string
+local function placeLine(s: LootSource): string
     local inst = assert(s.inst)
     return inst.name .. DOT .. inst.kind .. (inst.forever and (DOT .. "Forever") or "")
 end
 
 -- Who it drops from at a place: the boss, "Most bosses", "Trash".
-local function who(s: Source): string
+local function who(s: LootSource): string
     if s.kind == "boss" and s.boss then
         return s.boss.name
     end
@@ -70,14 +75,14 @@ local function who(s: Source): string
 end
 
 -- The lines for an item: where it comes from, its set, the wishlist.
-export function lines(c: Catalog, id: number, wished: boolean): TipLine[]
+export function lines(c: LootCatalog, id: number, opts: LineOptions): TipLine[]
     local out: TipLine[] = {}
     local function add(text: string, color: string, glyph: string?)
         out[#out + 1] = { text = text, color = color, glyph = glyph }
     end
-    local places: Source[] = {}
-    local others: Source[] = {}
-    for _, s in ipairs(c:Sources(id)) do
+    local places: LootSource[] = {}
+    local others: LootSource[] = {}
+    for _, s in ipairs(opts.where and c:Sources(id) or {}) do
         if s.inst then
             places[#places + 1] = s
         else
@@ -100,7 +105,7 @@ export function lines(c: Catalog, id: number, wished: boolean): TipLine[]
             bosses = bosses and s.kind == "boss"
         end
         add(
-            "Drops from " .. (bosses and catalog.plural(#places, "boss", "bosses") or catalog.plural(#places, "place", "places")),
+            "Drops from " .. (bosses and plural(#places, "boss", "bosses") or plural(#places, "place", "places")),
             "gilt-text",
             "skull"
         )
@@ -118,18 +123,17 @@ export function lines(c: Catalog, id: number, wished: boolean): TipLine[]
             add("Skill " .. tostring(s.skill or 1), "ink-muted")
         elseif s.kind == "faction" and s.faction then
             add("Sold by " .. s.faction.name, "gilt-text", "tabard")
-            add("At " .. (catalog.STANDINGS[s.standing or 4] or "Friendly"), "ink-muted")
+            add("At " .. (SuuUI.Loot.STANDINGS[s.standing or 4] or "Friendly"), "ink-muted")
         elseif s.kind == "pvp" then
             add("PvP rank " .. tostring(s.rank or 1), "gilt-text", "swords")
         end
     end
-    local f = c:Facts(id)
-    local setID = f.setID
-    local set: LootSet? = setID and c.t.sets[setID] or nil
+    local setID = c:Item(id).setID
+    local set = opts.set and setID and c:Set(setID) or nil
     if set then
-        add("Part of " .. set.name .. " (" .. catalog.plural(#set.items, "piece", "pieces") .. ")", "ink-muted")
+        add("Part of " .. set.name .. " (" .. plural(#set.items, "piece", "pieces") .. ")", "ink-muted")
     end
-    if wished then
+    if opts.wished then
         add("On your wishlist", "gilt-text", "star")
     end
     return out
@@ -161,7 +165,7 @@ export function addLines(tip: GameTooltip, list: TipLine[])
 end
 
 -- Who answers the hook: the lines for an item now (nil: none: the module
--- off, the setting off, the tables not built yet).
+-- off, the catalog not built yet).
 export type LinesFor = (id: number) -> TipLine[]?
 
 -- The hook on every item tooltip (once).

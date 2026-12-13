@@ -21,14 +21,13 @@
 -- or removes it; right-click, the actions (Actions).
 
 import SuuUI from "/Core/API"
-import type WindowFrame, Text, TextField, Checkbox, Select, SuuButton, LoadingMark, SelectOption from "/Core/API"
+import type WindowFrame, Text, TextField, Checkbox, Select, SuuButton, LoadingMark, SelectOption, LootCatalog, WindowTab from "/Core/API"
 import Book from "./Book"
 import * as book from "./Book"
 import type BookHost from "./Book"
 import type ItemTile from "./Tile"
 import type InstanceCard from "./Card"
-import type Catalog from "./Catalog"
-import * as catalog from "./Catalog"
+import * as order from "./Order"
 import * as pages from "./Pages"
 import type BookPage, View from "./Pages"
 import * as actions from "./Actions"
@@ -42,14 +41,29 @@ export const HEIGHT = 700
 local TOOL_H = 30
 local HEAD_H = 44
 
-export const TABS: { key: string, label: string }[] = {
+export const TABS: WindowTab[] = {
     { key = "instances", label = "Instances" },
     { key = "crafting", label = "Crafting" },
     { key = "factions", label = "Factions" },
     { key = "pvp", label = "PvP" },
     { key = "sets", label = "Sets" },
-    { key = "wishlist", label = "Wishlist" },
+    -- (the Wishlist module's: dimmed while it is off)
+    { key = "wishlist", label = "Wishlist", reason = "The Wishlist module is off: turn it on in Settings \226\128\186 Modules." },
 }
+
+-- The tabs, the Wishlist's dimmed while that module is off.
+local function tabsFor(m: LootBrowserModule): WindowTab[]
+    local out: WindowTab[] = {}
+    for i, t in ipairs(TABS) do
+        out[i] = { key = t.key, label = t.label, reason = t.reason }
+        if t.key == "wishlist" then
+            out[i].disabled = function(): boolean
+                return not m:CanWish()
+            end
+        end
+    end
+    return out
+end
 
 export const HINT = "Ctrl-click: try on \194\183 Shift-click: link in chat \194\183 the star: wishlist \194\183 right-click: more"
 
@@ -103,7 +117,7 @@ export class LootWindow implements BookHost
             onClose = function(win: Frame)
                 win:Hide()
             end,
-            tabs = TABS,
+            tabs = tabsFor(m),
             onTab = function(key: string)
                 if not self.going then
                     self:Go(key)
@@ -152,7 +166,7 @@ export class LootWindow implements BookHost
         })
         self.usable:SetPoint("LEFT", self.search, "RIGHT", S["space-5"], 0)
         self.sort = UI.Select(tools, {
-            options = catalog.SORTS :: SelectOption<string>[],
+            options = order.SORTS :: SelectOption<string>[],
             value = tostring(m:View("sort") or "hi"),
             width = 176,
             onChange = function(v: string)
@@ -244,7 +258,7 @@ export class LootWindow implements BookHost
     -- Opens it: on an instance's page (`key`), else where it was.
     function Open(key: string?)
         local f = self.frame
-        if key and self.m:Catalog() and not (self.m:Catalog() :: Catalog):Instance(key) then
+        if key and self.m:Catalog() and not (self.m:Catalog() :: LootCatalog):Instance(key) then
             key = nil
         end
         if key then
@@ -332,15 +346,16 @@ export class LootWindow implements BookHost
     end
 
     -- What a page is made from now.
-    function ViewOf(c: Catalog): View
+    function ViewOf(c: LootCatalog): View
         local m = self.m
         return {
             catalog = c,
+            canWish = m:CanWish(),
             wished = function(id: number): boolean
-                return m.wishlist:Has(id)
+                return m:Wished(id)
             end,
             own = function(id: number): boolean
-                return m.owned:Has(id)
+                return m:Owns(id)
             end,
             who = m:View("usable") == true and m:Who() or nil,
             sort = tostring(m:View("sort") or "hi"),
@@ -361,12 +376,11 @@ export class LootWindow implements BookHost
             return pages.pvp(v)
         elseif tab == "sets" then
             return pages.sets(v)
-        elseif tab == "wishlist" then
-            local wl = self.m.wishlist
+        elseif tab == "wishlist" and self.m:CanWish() then
             local whose: string? = nil
             local owner = self.owner
             if owner then
-                for _, o in ipairs(wl:Others()) do
+                for _, o in ipairs(self.m:WishOthers()) do
                     if o.key == owner then
                         whose = o.name
                     end
@@ -375,7 +389,7 @@ export class LootWindow implements BookHost
                     self.owner = nil
                 end
             end
-            return pages.wishlist(v, wl:Items(self.owner), whose)
+            return pages.wishlist(v, self.m:WishItems(self.owner), whose)
         end
         local key = self.inst
         local inst = key and v.catalog:Instance(key)
@@ -406,7 +420,7 @@ export class LootWindow implements BookHost
         self.line:SetPoint("RIGHT", self.head, "RIGHT", -210, 0)
         self.line:SetValue(page.line or "")
         -- the wishlist of another of your characters
-        local others = self.tab == "wishlist" and self.m.wishlist:Others() or {}
+        local others = self.tab == "wishlist" and self.m:WishOthers() or {}
         self.whose:SetShown(#others > 0)
         if #others > 0 then
             local options: SelectOption<string>[] = { { value = "", label = "Yours (this character)" } }
@@ -425,6 +439,10 @@ export class LootWindow implements BookHost
     -- Draws what shows (the loading mark until the tables are in).
     function Draw()
         self.dirty = false
+        -- (the Wishlist module turned off on its tab: back to the instances)
+        if self.tab == "wishlist" and not self.m:CanWish() then
+            self:SetTab("instances")
+        end
         local c = self.m:Catalog()
         if not c then
             self.toolbar:Hide()
@@ -447,15 +465,16 @@ export class LootWindow implements BookHost
         self.page = page
         self:DrawHead(page)
         self.book:SetPage(page)
-        local n = self.m.wishlist:Count()
+        local n = self.m:WishCount()
         self.frame:SetTabCount("wishlist", n > 0 and tostring(n) or nil)
+        self.frame:DrawTabs()
     end
 
     ----------------------------------------------------------------------------
     -- The tiles and cards (Book's host)
     ----------------------------------------------------------------------------
 
-    function TileCatalog(): Catalog
+    function TileCatalog(): LootCatalog
         return assert(self.m:Catalog())
     end
 
@@ -489,7 +508,7 @@ export class LootWindow implements BookHost
     function TileStar(tile: ItemTile)
         local d = tile.data
         if d then
-            self.m.wishlist:Toggle(d.id)
+            self.m:ToggleWish(d.id)
         end
     end
 

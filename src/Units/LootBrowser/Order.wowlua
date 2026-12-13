@@ -1,0 +1,115 @@
+-- Units/LootBrowser/Order.wowlua
+-- How the loot browser arranges the loot catalog (SuuUI.Loot): the grid's
+-- four groups (Forever dungeons, Forever raids, Classic dungeons, Classic
+-- raids) and the orders it sorts an instance group in, a profession's skill
+-- bands, and the few words it writes ("Level 58–60", "2 bosses"). What
+-- drops where, an item's facts and "can use" are the catalog's.
+
+import type LootCatalog from "/Core/API"
+import type LootInstance from "/Data/LootTables"
+
+-- "Level 58–60", "Onyxia · Onyxia's Lair"
+export const DOT = " \194\183 "
+export const DASH = "\226\128\147"
+
+-- The grid's groups, in their order.
+export type Group = { key: string, label: string }
+export const GROUPS: Group[] = {
+    { key = "fd", label = "Forever dungeons" },
+    { key = "fr", label = "Forever raids" },
+    { key = "cd", label = "Classic dungeons" },
+    { key = "cr", label = "Classic raids" },
+}
+
+-- The grid's orders (the toolbar's Sort).
+export const SORTS: { value: string, label: string }[] = {
+    { value = "hi", label = "Level, highest first" },
+    { value = "lo", label = "Level, lowest first" },
+    { value = "az", label = "Name" },
+    { value = "wish", label = "Wishlist first" },
+}
+
+-- A profession's skill bands (the trainers' ranks).
+export const BANDS: { from: number, to: number, label: string }[] = {
+    { from = 1, to = 74, label = "Apprentice" },
+    { from = 75, to = 149, label = "Journeyman" },
+    { from = 150, to = 224, label = "Expert" },
+    { from = 225, to = 300, label = "Artisan" },
+}
+
+-- An instance's group: "fd", "fr", "cd" or "cr".
+export function groupOf(inst: LootInstance): string
+    local raid = inst.kind == "raid"
+    if inst.forever then
+        return raid and "fr" or "fd"
+    end
+    return raid and "cr" or "cd"
+end
+
+-- "58–60", "60" (nil: no levels known).
+export function levelText(min: number?, max: number?): string?
+    if not min then
+        return nil
+    end
+    if not max or max == min then
+        return tostring(min)
+    end
+    return min .. DASH .. max
+end
+
+-- How many: "1 boss", "13 bosses".
+export function plural(n: number, one: string, many: string): string
+    return n .. " " .. (n == 1 and one or many)
+end
+
+-- The instances of a group in an order ("hi", "lo", "az", "wish";
+-- `wish(inst)`: how many wishlist items drop there). No level known: last
+-- in a level order.
+export function sorted(c: LootCatalog, group: string, how: string, wish: (inst: LootInstance) -> number): LootInstance[]
+    local list: LootInstance[] = {}
+    for _, inst in ipairs(c:Instances()) do
+        if groupOf(inst) == group then
+            list[#list + 1] = inst
+        end
+    end
+    local mins: { [LootInstance]: number } = {}
+    local maxs: { [LootInstance]: number } = {}
+    local wishes: { [LootInstance]: number } = {}
+    for _, inst in ipairs(list) do
+        local min, max = c:Levels(inst)
+        mins[inst] = min or -1
+        maxs[inst] = max or min or -1
+        wishes[inst] = how == "wish" and wish(inst) or 0
+    end
+    local function byLevel(a: LootInstance, b: LootInstance, high: boolean): boolean
+        local ka, kb = maxs[a] or -1, maxs[b] or -1
+        if ka ~= kb then
+            if ka < 0 or kb < 0 then
+                return kb < 0
+            end
+            if high then
+                return ka > kb
+            end
+            return ka < kb
+        end
+        local ma, mb = mins[a] or -1, mins[b] or -1
+        if ma ~= mb then
+            if high then
+                return ma > mb
+            end
+            return ma < mb
+        end
+        return a.name < b.name
+    end
+    table.sort(list, function(a: LootInstance, b: LootInstance): boolean
+        if how == "az" then
+            return a.name < b.name
+        elseif how == "lo" then
+            return byLevel(a, b, false)
+        elseif how == "wish" and (wishes[a] or 0) ~= (wishes[b] or 0) then
+            return (wishes[a] or 0) > (wishes[b] or 0)
+        end
+        return byLevel(a, b, true)
+    end)
+    return list
+end

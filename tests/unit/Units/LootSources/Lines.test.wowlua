@@ -1,18 +1,20 @@
--- Units/LootBrowser/Tooltip: the item tooltip's source lines: one place
+-- Units/LootSources/Lines: the item tooltip's source lines: one place
 -- (a boss, most bosses, trash) with the instance under it; several (each,
 -- a few at most); made by a profession, sold by a faction, a PvP rank; the
--- set; the wishlist star. Added after a blank line, the glyph inline;
--- nothing for an item from nowhere.
+-- set; the wishlist star; each kind only when asked. Added after a blank
+-- line, the glyph inline; nothing for an item from nowhere.
 
 import test, expect from "wowlua:test"
 import * as mock from "wowlua:mock"
-import * as tip from "/Units/LootBrowser/Tooltip"
-import type TipLine from "/Units/LootBrowser/Tooltip"
-import Catalog from "/Units/LootBrowser/Catalog"
+import * as tip from "/Units/LootSources/Lines"
+import type TipLine from "/Units/LootSources/Lines"
+import LootCatalog from "/Core/Loot/Catalog"
 import expectNoErrors from "../../../helpers"
-import * as h from "./LootHelpers"
+import * as h from "../../Core/Loot/LootHelpers"
 
 local DOT = " \194\183 "
+local ALL = { where = true, set = true, wished = false }
+local WISHED = { where = true, set = true, wished = true }
 
 local function texts(list: TipLine[]): string[]
     local out: string[] = {}
@@ -25,7 +27,7 @@ end
 @test("one boss: Drops from it, the instance under it; the set; the wishlist")
 local function oneBoss()
     local c = h.catalog()
-    local lines = tip.lines(c, h.SWORD, true)
+    local lines = tip.lines(c, h.SWORD, WISHED)
     expect(texts(lines)).toEqual({
         "Drops from Grimtooth",
         "Test Keep" .. DOT .. "dungeon",
@@ -42,13 +44,13 @@ end
 @test("several bosses: each with its instance; most bosses, trash")
 local function several()
     local c = h.catalog()
-    expect(texts(tip.lines(c, h.CLOTH, false))).toEqual({
+    expect(texts(tip.lines(c, h.CLOTH, ALL))).toEqual({
         "Drops from 2 bosses",
         "Grimtooth" .. DOT .. "Test Keep",
         "Overseer" .. DOT .. "Test Keep",
     })
-    expect(texts(tip.lines(c, h.RING, false))[1]).toBe("Drops from most bosses")
-    expect(texts(tip.lines(c, h.TRASH, false))[1]).toBe("Drops from trash")
+    expect(texts(tip.lines(c, h.RING, ALL))[1]).toBe("Drops from most bosses")
+    expect(texts(tip.lines(c, h.TRASH, ALL))[1]).toBe("Drops from trash")
     expectNoErrors()
 end
 
@@ -59,8 +61,8 @@ local function many()
     for i = 1, 4 do
         keep.bosses[#keep.bosses + 1] = { name = "Extra " .. i, npcs = { 10 + i }, items = { h.CLOTH } }
     end
-    local c = Catalog.new(t, h.LEVELS)
-    local lines = texts(tip.lines(c, h.CLOTH, false))
+    local c = LootCatalog.new(t, h.LEVELS)
+    local lines = texts(tip.lines(c, h.CLOTH, ALL))
     expect(lines[1]).toBe("Drops from 6 bosses")
     expect(#lines).toBe(2 + tip.MAX_PLACES)
     expect(lines[#lines]).toBe("and 2 more")
@@ -70,12 +72,27 @@ end
 @test("made by, sold by, PvP rank")
 local function others()
     local c = h.catalog()
-    local flask = tip.lines(c, h.FLASK, false)
+    local flask = tip.lines(c, h.FLASK, ALL)
     expect(texts(flask)).toEqual({ "Made by Alchemy", "Skill 160" })
     expect(flask[1].glyph).toBe("profAlchemy")
-    expect(texts(tip.lines(c, h.CLOAK, false))).toEqual({ "Sold by Test Dawn", "At Honored" })
-    expect(texts(tip.lines(c, h.PVP, false))).toEqual({ "PvP rank 3" })
-    expect(tip.lines(c, 123456, false)).toEqual({})
+    expect(texts(tip.lines(c, h.CLOAK, ALL))).toEqual({ "Sold by Test Dawn", "At Honored" })
+    expect(texts(tip.lines(c, h.PVP, ALL))).toEqual({ "PvP rank 3" })
+    expect(tip.lines(c, 123456, ALL)).toEqual({})
+    expectNoErrors()
+end
+
+@test("each kind only when asked: no where, no set, no star")
+local function asked()
+    local c = h.catalog()
+    expect(texts(tip.lines(c, h.SWORD, { where = false, set = true, wished = true }))).toEqual({
+        "Part of Test Regalia (3 pieces)",
+        "On your wishlist",
+    })
+    expect(texts(tip.lines(c, h.SWORD, { where = true, set = false, wished = false }))).toEqual({
+        "Drops from Grimtooth",
+        "Test Keep" .. DOT .. "dungeon",
+    })
+    expect(tip.lines(c, h.SWORD, { where = false, set = false, wished = false })).toEqual({})
     expectNoErrors()
 end
 

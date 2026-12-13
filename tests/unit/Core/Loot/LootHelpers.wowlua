@@ -1,14 +1,9 @@
--- The loot browser's tests' own small loot tables (the shape of
--- Data/LootTables, made-up items with placeholder names), the view a page
--- is made from, and a host for the tiles and cards.
+-- The loot tests' own small loot tables (the shape of Data/LootTables,
+-- made-up items with placeholder names) and a catalog of them.
 
 import type LootTables from "/Data/LootTables"
-import Catalog from "/Units/LootBrowser/Catalog"
-import type Levels from "/Units/LootBrowser/Catalog"
-import type View from "/Units/LootBrowser/Pages"
-import type BookHost from "/Units/LootBrowser/Book"
-import type ItemTile from "/Units/LootBrowser/Tile"
-import type InstanceCard from "/Units/LootBrowser/Card"
+import LootCatalog from "/Core/Loot/Catalog"
+import type LootLevels from "/Core/Loot/Catalog"
 
 -- the items: name|quality|inventoryType|classID|subclassID|itemLevel|requiredLevel|classMask|raceMask|setID
 export const SWORD = 900001 -- Test Blade, one-handed sword, Grimtooth
@@ -90,88 +85,11 @@ export function tables(): LootTables
     }
 end
 
-export const LEVELS: Levels = {
+export const LEVELS: LootLevels = {
     dungeon = { ["Test Keep"] = { 55, 60 }, ["Test Hall"] = { 20, 24 } },
     raid = {},
 }
 
-export function catalog(): Catalog
-    return Catalog.new(tables(), LEVELS)
-end
-
--- A view of the catalog: `wished` and `owned` the items on the wishlist and
--- in your bags.
-export function view(c: Catalog, opts: { wished?: number[], owned?: number[], who?: boolean, sort?: string, query?: string }?): View
-    local o = opts or {}
-    local wished: { [number]: boolean } = {}
-    for _, id in ipairs(o.wished or {}) do
-        wished[id] = true
-    end
-    local owned: { [number]: boolean } = {}
-    for _, id in ipairs(o.owned or {}) do
-        owned[id] = true
-    end
-    return {
-        catalog = c,
-        wished = function(id: number): boolean
-            return wished[id] == true
-        end,
-        own = function(id: number): boolean
-            return owned[id] == true
-        end,
-        -- (a mage: cloth, swords, no plate)
-        who = o.who and { class = "MAGE", classID = 8, raceID = 1 } or nil,
-        sort = o.sort or "hi",
-        query = o.query or "",
-        tilesPerRow = 4,
-        cardsPerRow = 5,
-    }
-end
-
--- A host for tiles, cards and the book: what they told it.
-export class TestHost implements BookHost
-    readonly c: Catalog
-    entered: number[] = {}
-    left: number = 0
-    clicks: string[] = {}
-    stars: number[] = {}
-    asked: number[] = {}
-    cards: string[] = {}
-    opened: string[] = {}
-
-    constructor(c: Catalog)
-        self.c = c
-    end
-
-    function TileEnter(tile: ItemTile)
-        self.entered[#self.entered + 1] = (assert(tile.data)).id
-    end
-
-    function TileLeave(_tile: ItemTile)
-        self.left += 1
-    end
-
-    function TileClick(tile: ItemTile, button: string)
-        self.clicks[#self.clicks + 1] = (assert(tile.data)).id .. ":" .. button
-    end
-
-    function TileStar(tile: ItemTile)
-        self.stars[#self.stars + 1] = (assert(tile.data)).id
-    end
-
-    function TileCatalog(): Catalog
-        return self.c
-    end
-
-    function TileAsk(id: number)
-        self.asked[#self.asked + 1] = id
-    end
-
-    function CardClick(card: InstanceCard)
-        self.cards[#self.cards + 1] = (assert(card.data)).key
-    end
-
-    function BookOpen(key: string)
-        self.opened[#self.opened + 1] = key
-    end
+export function catalog(): LootCatalog
+    return LootCatalog.new(tables(), LEVELS)
 end

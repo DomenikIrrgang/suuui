@@ -1,24 +1,24 @@
 -- Units/LootBrowser: the loot browser module: its service (the window
--- opened, toggled, on an instance's page; the wishlist asked), the loading
--- mark until the loot tables are in, the grid's view kept per character,
--- the wishlist per character or for the account, the note and the micro
--- menu alert on entering an instance where wishlist items drop, the item
--- tooltip's lines, the module off.
+-- opened, toggled, on an instance's page), the loading mark until the loot
+-- catalog is built, the grid's view kept per character, the wishlist read
+-- through the Wishlist module's service (and nothing of it while that is
+-- off), the alert seen when the window opens, the module off (the catalog
+-- and the other loot modules stay).
 
 import test, expect, afterEach from "wowlua:test"
 import * as mock from "wowlua:mock"
 import SuuUI from "/Core/API"
 import type LootBrowserService from "/Core/API"
 import internal M from "/Units/LootBrowser"
+import internal M as W from "/Units/Wishlist"
+import internal M as S from "/Units/LootSources"
 import * as settings from "/Core/Settings"
 import * as data from "/Core/Data"
-import * as events from "/Core/Events"
 import expectNoErrors from "../../helpers"
 
 local LOOT_BROWSER = SuuUI.Services.LOOT_BROWSER
 
--- Onyxia's Lair's map, Onyxia's Deathbringer
-local ONY_MAP = 249
+-- Onyxia's Deathbringer
 local EDGE = 17068
 
 -- (the service as the module provides it: every function there)
@@ -26,9 +26,6 @@ type Service = {
     Open: (key: string?) -> (),
     Toggle: () -> (),
     IsShown: () -> boolean,
-    IsWished: (id: number) -> boolean,
-    RollMark: (id: number) -> boolean,
-    Alert: () -> string?,
 }
 
 local function svc(): Service
@@ -42,6 +39,8 @@ end
 
 @afterEach
 local function cleanup()
+    settings.set("lootbrowser", "enabled", true)
+    settings.set("wishlist", "enabled", true)
     local w = M.window
     if w then
         w.frame:Hide()
@@ -49,15 +48,10 @@ local function cleanup()
         w.query = ""
         w.tab = "instances"
     end
-    for _, id in ipairs(M.wishlist:Items()) do
-        M.wishlist:Set(id, false)
+    for _, id in ipairs(W.list:Items()) do
+        W.list:Set(id, false)
     end
-    settings.set("lootbrowser", "wishFor", "char")
-    settings.set("lootbrowser", "enterNote", true)
-    settings.set("lootbrowser", "rollMark", true)
-    settings.set("lootbrowser", "tipSource", true)
-    M:SetAlert(nil)
-    M.lastMap = nil
+    W:SetAlert(nil)
     expectNoErrors()
 end
 
@@ -110,43 +104,49 @@ local function who()
     expect(w.raceID > 0).toBe(true)
 end
 
-@test("the wishlist: IsWished and RollMark through the service; RollMark only with its setting")
-local function wishService()
-    M.wishlist:Set(EDGE, true)
-    expect(svc().IsWished(EDGE)).toBe(true)
-    expect(svc().RollMark(EDGE)).toBe(true)
-    settings.set("lootbrowser", "rollMark", false)
-    expect(svc().RollMark(EDGE)).toBe(false)
-    M.wishlist:Set(EDGE, false)
-    expect(svc().IsWished(EDGE)).toBe(false)
+@test("the wishlist through the Wishlist module's service: wished, toggled, counted, listed")
+local function wishlist()
+    expect(M:CanWish()).toBe(true)
+    M:ToggleWish(EDGE)
+    expect(W.list:Has(EDGE)).toBe(true)
+    expect(M:Wished(EDGE)).toBe(true)
+    expect(M:WishCount()).toBe(1)
+    expect(M:WishItems(nil)).toEqual({ EDGE })
+    expect(M:WishOthers()).toEqual({})
+    expect(M:Owns(EDGE)).toBe(false)
+    M:ToggleWish(EDGE)
+    expect(W.list:Has(EDGE)).toBe(false)
 end
 
-@test("a wishlist change tells others (SUUUI_LOOT_BROWSER_CHANGED wishlist)")
-local function wishMessage()
-    local heard: unknown[] = {}
-    local owner = { name = "Loot browser test" }
-    events.on("SUUUI_LOOT_BROWSER_CHANGED", function(_, what)
-        heard[#heard + 1] = what
-    end, owner)
-    M.wishlist:Set(EDGE, true)
-    M.wishlist:Set(EDGE, false)
-    events.off("SUUUI_LOOT_BROWSER_CHANGED", owner)
-    expect(heard).toEqual({ "wishlist", "wishlist" })
+@test("the Wishlist module off: nothing wished, nothing counted, a star does nothing")
+local function noWishlist()
+    W.list:Set(EDGE, true)
+    settings.set("wishlist", "enabled", false)
+    expect(M:CanWish()).toBe(false)
+    expect(M:Wished(EDGE)).toBe(false)
+    expect(M:Owns(EDGE)).toBe(false)
+    expect(M:WishCount()).toBe(0)
+    expect(M:WishItems(nil)).toEqual({})
+    expect(M:WishOthers()).toEqual({})
+    M:ToggleWish(EDGE + 1)
+    -- the window opens and draws without it
+    ready()
+    M:Open()
+    expect(assert(M.window).frame).toBeShown()
+    settings.set("wishlist", "enabled", true)
+    expect(W.list:Has(EDGE + 1)).toBe(false)
+    expect(M:Wished(EDGE)).toBe(true)
 end
 
-@test("One wishlist for all characters: the account's list, kept apart from this character's")
-local function accountWishlist()
-    M.wishlist:Set(EDGE, true)
-    settings.set("lootbrowser", "wishFor", "all")
-    expect(M.wishlist:Has(EDGE)).toBe(false)
-    M.wishlist:Set(EDGE + 1, true)
-    expect(M.wishlist:Has(EDGE + 1)).toBe(true)
-    M.wishlist:Set(EDGE + 1, false)
-    settings.set("lootbrowser", "wishFor", "char")
-    expect(M.wishlist:Has(EDGE)).toBe(true)
+@test("the window opened: the wishlist's alert seen")
+local function seen()
+    ready()
+    W:SetAlert("1 item on your wishlist drops here: Onyxia's Lair")
+    M:Open()
+    expect(W.alert).toBeNil()
 end
 
-@test("until the tables are in: the loading mark, then the page")
+@test("until the catalog is built: the loading mark, then the page")
 local function loading()
     local w = M:Window()
     if not data.lootTables:Ready() then
@@ -168,61 +168,7 @@ local function loading()
     expect(w.book).toBeShown()
 end
 
-@test("entering an instance where wishlist items drop: a note and the micro menu alert, once a visit")
-local function entering()
-    ready()
-    M.wishlist:Set(EDGE, true)
-    local notes: { [string]: unknown }[] = {}
-    mock.stub(SuuUI, "Notify", function(def: { [string]: unknown }): string?
-        notes[#notes + 1] = def
-        return nil
-    end)
-    mock.enterInstance("raid", { name = "Onyxia's Lair", instanceID = ONY_MAP, maxPlayers = 40 })
-    mock.fireEvent("PLAYER_ENTERING_WORLD", false, true)
-    expect(#notes).toBe(1)
-    local alert = svc().Alert()
-    expect(alert).toBe("1 item on your wishlist drops here: Onyxia's Lair")
-    -- (the same visit: once)
-    mock.fireEvent("ZONE_CHANGED_NEW_AREA")
-    expect(#notes).toBe(1)
-    -- opening the window: seen
-    M:Open()
-    expect(svc().Alert()).toBeNil()
-    mock.leaveInstance()
-    mock.fireEvent("PLAYER_ENTERING_WORLD", false, true)
-    expect(svc().Alert()).toBeNil()
-end
-
-@test("no note with Note on entering off, or nothing wished there")
-local function noNote()
-    ready()
-    local notes: { [string]: unknown }[] = {}
-    mock.stub(SuuUI, "Notify", function(def: { [string]: unknown }): string?
-        notes[#notes + 1] = def
-        return nil
-    end)
-    mock.enterInstance("raid", { name = "Onyxia's Lair", instanceID = ONY_MAP, maxPlayers = 40 })
-    mock.fireEvent("PLAYER_ENTERING_WORLD", false, true)
-    expect(#notes).toBe(0)
-    M.lastMap = nil
-    M.wishlist:Set(EDGE, true)
-    settings.set("lootbrowser", "enterNote", false)
-    mock.fireEvent("PLAYER_ENTERING_WORLD", false, true)
-    expect(#notes).toBe(0)
-    mock.leaveInstance()
-end
-
-@test("the tooltip's lines: where an item comes from, nothing with the setting off")
-local function tipLines()
-    ready()
-    local lines = assert(M:TipLines(EDGE))
-    expect(#lines > 0).toBe(true)
-    expect(lines[1].text).toContain("Drops from Onyxia")
-    settings.set("lootbrowser", "tipSource", false)
-    expect(M:TipLines(EDGE)).toBeNil()
-end
-
-@test("the module off: the window closes, the service goes, nothing opens")
+@test("the module off: the window closes, the service goes, nothing opens; the catalog, the wishlist and the tooltip line stay")
 local function off()
     ready()
     M:Open()
@@ -232,7 +178,9 @@ local function off()
     expect(SuuUI.UseService(LOOT_BROWSER)).toBeNil()
     M:Open()
     expect(w.frame).never.toBeShown()
-    expect(M:TipLines(EDGE)).toBeNil()
+    expect(SuuUI.Loot.Where(EDGE)).toBe("Onyxia \194\183 Onyxia's Lair")
+    expect(SuuUI.UseService(SuuUI.Services.WISHLIST) ~= nil).toBe(true)
+    expect(assert(S:TipLines(EDGE))[1].text).toBe("Drops from Onyxia")
     settings.set("lootbrowser", "enabled", true)
     expect(SuuUI.UseService(LOOT_BROWSER) ~= nil).toBe(true)
 end

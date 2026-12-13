@@ -1,9 +1,8 @@
--- Units/LootBrowser/Wishlist: the wishlist (this character's or the
--- account's; the other characters' lists to look at), told after each
--- change; what you have (worn, in your bags, in your bank as last seen).
+-- Units/Wishlist/List: the wishlist (this character's or the account's;
+-- the other characters' lists to look at), told after each change.
 
 import test, expect from "wowlua:test"
-import Wishlist, Owned from "/Units/LootBrowser/Wishlist"
+import Wishlist from "/Units/Wishlist/List"
 import expectNoErrors from "../../../helpers"
 
 type Stores = {
@@ -44,7 +43,7 @@ local function basics()
         told += 1
     end
     expect(w:Has(10)).toBe(false)
-    expect(s.char.wish).toBeNil()
+    expect(s.char.items).toBeNil()
     w:Set(20, true)
     w:Set(10, true)
     w:Set(10, true)
@@ -56,7 +55,7 @@ local function basics()
     expect(w:Has(10)).toBe(false)
     expect(w:Toggle(10)).toBe(true)
     expect(told).toBe(4)
-    expect((s.char.wish :: { [number]: boolean })[10]).toBe(true)
+    expect((s.char.items :: { [number]: boolean })[10]).toBe(true)
     expectNoErrors()
 end
 
@@ -68,7 +67,7 @@ local function shared()
     expect(w:Shared()).toBe(true)
     expect(w:Has(10)).toBe(false)
     w:Set(30, true)
-    expect((s.account.wish :: { [number]: boolean })[30]).toBe(true)
+    expect((s.account.items :: { [number]: boolean })[30]).toBe(true)
     expect(w:Others()).toEqual({})
     s.mode = "char"
     expect(w:Items()).toEqual({ 10 })
@@ -79,42 +78,10 @@ end
 local function others()
     local w, s = lists()
     w:Set(10, true)
-    s.all["Othertest - PvP"] = { wish = { [5] = true, [6] = true } }
-    s.all["Emptytest - Normal"] = { wish = {} }
+    s.all["Othertest - PvP"] = { items = { [5] = true, [6] = true } }
+    s.all["Emptytest - Normal"] = { items = {} }
     expect(w:Others()).toEqual({ { key = "Othertest - PvP", name = "Othertest", count = 2 } })
     expect(w:Items("Othertest - PvP")).toEqual({ 5, 6 })
     expect(w:Items("Nobody - Normal")).toEqual({})
-    expectNoErrors()
-end
-
-@test("what you have: worn (read once until it changes), bags, the bank as last seen")
-local function owned()
-    local worn: { [number]: number } = { [5] = 100 }
-    local bags: { [number]: number } = { [200] = 1 }
-    local bank: { [number]: number }? = nil
-    local reads = 0
-    local o = Owned.new({
-        bags = function(id: number): number
-            return bags[id] or 0
-        end,
-        slot = function(slot: number): number?
-            reads += 1
-            return worn[slot]
-        end,
-        bank = function(): { [number]: number }?
-            return bank
-        end,
-    })
-    expect(o:Has(100)).toBe(true)
-    expect(o:Has(200)).toBe(true)
-    expect(o:Has(300)).toBe(false)
-    expect(reads).toBe(19)
-    bank = { [300] = 2 }
-    expect(o:Has(300)).toBe(true)
-    worn[5] = nil
-    expect(o:Has(100)).toBe(true)
-    o:Changed()
-    expect(o:Has(100)).toBe(false)
-    expect(reads).toBe(38)
     expectNoErrors()
 end

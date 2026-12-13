@@ -3,11 +3,13 @@
 -- by me, the count, the order); a card opens its instance's page (the
 -- head: Back, the name, the Forever chip, the line); Back and Esc go back;
 -- the other tabs; the wishlist's count on its tab and another character's
--- list; tiles' clicks; drawn again on a change only while it shows.
+-- list (while the Wishlist module is on; off: no stars, its tab off);
+-- tiles' clicks; drawn again on a change only while it shows.
 
 import test, expect, afterEach from "wowlua:test"
 import * as mock from "wowlua:mock"
 import internal M from "/Units/LootBrowser"
+import internal M as W from "/Units/Wishlist"
 import LootWindow from "/Units/LootBrowser/Window"
 import * as settings from "/Core/Settings"
 import * as data from "/Core/Data"
@@ -35,8 +37,9 @@ local function cleanup()
         w.tab = "instances"
         w.owner = nil
     end
-    for _, id in ipairs(M.wishlist:Items()) do
-        M.wishlist:Set(id, false)
+    settings.set("wishlist", "enabled", true)
+    for _, id in ipairs(W.list:Items()) do
+        W.list:Set(id, false)
     end
     M:SetView("usable", nil)
     M:SetView("sort", nil)
@@ -128,7 +131,7 @@ local function tabs()
         expect(w.head).toBeShown()
         expect(w.back).never.toBeShown()
     end
-    M.wishlist:Set(EDGE, true)
+    W.list:Set(EDGE, true)
     mock.advanceFrames(2)
     expect(assert(w.page).id).toBe("wishlist")
     expect(w.title:GetText()).toBe("Wishlist")
@@ -142,7 +145,7 @@ end
 local function otherWishlist()
     local w = open()
     local charData = (SuuUIDB :: any).charData :: { [string]: unknown }
-    charData["Othertest - PvP"] = { lootbrowser = { wish = { [EDGE] = true } } }
+    charData["Othertest - PvP"] = { wishlist = { items = { [EDGE] = true } } }
     w.frame:SetTab("wishlist")
     expect(w.whose).toBeShown()
     assert(w.whose.onChange)("Othertest - PvP")
@@ -159,23 +162,56 @@ local function tiles()
     w:TileEnter(tile)
     w:TileLeave(tile)
     w:TileStar(tile)
-    expect(M.wishlist:Has(EDGE)).toBe(true)
+    expect(W.list:Has(EDGE)).toBe(true)
     w:TileStar(tile)
-    expect(M.wishlist:Has(EDGE)).toBe(false)
+    expect(W.list:Has(EDGE)).toBe(false)
 end
 
 @test("a change while hidden is drawn when it opens; while shown, on the next frame")
 local function redraw()
     local w = open()
     w.frame:Hide()
-    M.wishlist:Set(EDGE, true)
+    W.list:Set(EDGE, true)
     expect(w.dirty).toBe(true)
     w.frame:Show()
     expect(w.dirty).toBe(false)
-    M.wishlist:Set(EDGE, false)
+    W.list:Set(EDGE, false)
     expect(w.dirty).toBe(true)
     mock.advanceFrames(2)
     expect(w.dirty).toBe(false)
+end
+
+@test("the Wishlist module off: no stars, its tab off and why, its page left; on again, all back")
+local function noWishlist()
+    local w = open()
+    w.frame:SetTab("wishlist")
+    expect(w.tab).toBe("wishlist")
+    W.list:Set(EDGE, true)
+    settings.set("wishlist", "enabled", false)
+    mock.advanceFrames(2)
+    expect(M:CanWish()).toBe(false)
+    expect(w.tab).toBe("instances")
+    local c = assert(M:Catalog())
+    local v = w:ViewOf(c)
+    expect(v.canWish).toBe(false)
+    expect(v.wished(EDGE)).toBe(false)
+    local wishTab: any = nil
+    for _, b in ipairs(assert(w.frame.tabButtons)) do
+        if b.key == "wishlist" then
+            wishTab = b
+        end
+    end
+    expect(assert(wishTab):IsOff()).toBe(true)
+    w.frame:SetTab("wishlist")
+    expect(w.tab ~= "wishlist").toBe(true)
+    -- a star clicked meanwhile does nothing
+    w:TileStar({ data = { id = EDGE + 1, wish = false, own = false } } :: any)
+    settings.set("wishlist", "enabled", true)
+    mock.advanceFrames(2)
+    expect(W.list:Has(EDGE + 1)).toBe(false)
+    expect(W.list:Has(EDGE)).toBe(true)
+    expect(assert(wishTab):IsOff()).toBe(false)
+    expect(w:ViewOf(c).canWish).toBe(true)
 end
 
 @test("the module off: closed; on again, it opens")

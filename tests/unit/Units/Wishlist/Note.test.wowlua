@@ -1,0 +1,72 @@
+-- Units/Wishlist/Note: the note's words (a few items named, "and N more"),
+-- and when it comes: inside an instance with wishlist items, once a visit;
+-- the catalog built first when it isn't; outside, the alert goes.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import SuuUI from "/Core/API"
+import * as note from "/Units/Wishlist/Note"
+import EnterNote from "/Units/Wishlist/Note"
+import * as data from "/Core/Data"
+import * as h from "../../Core/Loot/LootHelpers"
+import expectNoErrors from "../../../helpers"
+
+local ONY_MAP = 249
+local EDGE = 17068
+
+@afterEach
+local function cleanup()
+    mock.leaveInstance()
+    expectNoErrors()
+end
+
+@test("the words: one item, several, more than named")
+local function words()
+    local inst = h.tables().instances[1]
+    local nameOf = function(id: number): string
+        return "Test Item " .. id
+    end
+    local title, body = note.text(inst, { 1 }, nameOf)
+    expect(title).toBe("1 item on your wishlist drops here")
+    expect(body).toBe("Test Keep: Test Item 1.")
+    title, body = note.text(inst, { 1, 2, 3, 4, 5 }, nameOf)
+    expect(title).toBe("5 items on your wishlist drop here")
+    expect(body).toBe("Test Keep: Test Item 1, Test Item 2, Test Item 3 and 2 more.")
+    expectNoErrors()
+end
+
+@test("Arrived: inside with a wished item, the note and the alert once; outside, the alert goes")
+local function arrived()
+    data.lootTables:Get()
+    local alerts: unknown[] = {}
+    local later = 0
+    local n = EnterNote.new({
+        wanted = function(): boolean
+            return true
+        end,
+        has = function(id: number): boolean
+            return id == EDGE
+        end,
+        count = function(): number
+            return 1
+        end,
+        setAlert = function(text: string?)
+            alerts[#alerts + 1] = text or "none"
+        end,
+        later = function()
+            later += 1
+        end,
+    })
+    local shown = mock.stub(SuuUI, "Notify", function(): string?
+        return nil
+    end)
+    mock.enterInstance("raid", { name = "Onyxia's Lair", instanceID = ONY_MAP, maxPlayers = 40 })
+    n:Arrived()
+    n:Arrived()
+    expect(shown).toHaveBeenCalledTimes(1)
+    expect(alerts).toEqual({ "1 item on your wishlist drops here: Onyxia's Lair" })
+    mock.leaveInstance()
+    n:Arrived()
+    expect(alerts[2]).toBe("none")
+    expect(later).toBe(0)
+end

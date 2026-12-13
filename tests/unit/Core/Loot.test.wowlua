@@ -1,0 +1,132 @@
+-- Core/Loot: the loot catalog, SuuUI.Loot, owned by no module: nothing
+-- until it is built (Prepare, a few steps a frame), then its queries; an
+-- item's name and quality asked of the game once; "can use" for you or
+-- another; all of it with every loot module off.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import SuuUI from "/Core/API"
+import * as loot from "/Core/Loot"
+import * as data from "/Core/Data"
+import * as settings from "/Core/Settings"
+import expectNoErrors from "../../helpers"
+
+-- Onyxia's Lair's map, Onyxia (the creature), her Deathbringer
+local ONY_MAP = 249
+local ONYXIA = 10184
+local EDGE = 17068
+
+local MODULES = { "lootbrowser", "wishlist", "lootsources" }
+
+@afterEach
+local function cleanup()
+    for _, id in ipairs(MODULES) do
+        settings.set(id, "enabled", true)
+    end
+    expectNoErrors()
+end
+
+local function allOff()
+    for _, id in ipairs(MODULES) do
+        settings.set(id, "enabled", false)
+    end
+end
+
+@test("before it is built: Ready false, every query nothing; Prepare builds it a few steps a frame, then done")
+local function prepare()
+    allOff()
+    if not SuuUI.Loot.Ready() then
+        expect(SuuUI.Loot.Catalog()).toBeNil()
+        expect(SuuUI.Loot.Item(EDGE)).toBeNil()
+        expect(SuuUI.Loot.Sources(EDGE)).toEqual({})
+        expect(SuuUI.Loot.Where(EDGE)).toBeNil()
+        expect(SuuUI.Loot.Instances()).toEqual({})
+        expect(SuuUI.Loot.InstanceAt(ONY_MAP)).toBeNil()
+        expect(SuuUI.Loot.Search("deathbringer").items).toEqual({})
+        expect(SuuUI.Loot.Usable(EDGE)).toBe(true)
+        expect(SuuUI.Loot.Ask(EDGE)).toBe(false)
+    end
+    local done = 0
+    SuuUI.Loot.Prepare(function()
+        done += 1
+    end, "test")
+    for _ = 1, 400 do
+        if done > 0 then
+            break
+        end
+        mock.advanceFrames(1)
+    end
+    expect(done).toBe(1)
+    expect(SuuUI.Loot.Ready()).toBe(true)
+    expect(SuuUI.Loot.Catalog() ~= nil).toBe(true)
+    -- (built once: the same catalog after)
+    expect(SuuUI.Loot.Catalog()).toBe(loot.catalog())
+end
+
+@test("its queries with every loot module off: the item, where it drops, the instance by map, the boss, the search")
+local function queries()
+    allOff()
+    data.lootTables:Get()
+    local f = assert(SuuUI.Loot.Item(EDGE))
+    expect(f.id).toBe(EDGE)
+    expect(SuuUI.Loot.Where(EDGE)).toBe("Onyxia \194\183 Onyxia's Lair")
+    local src = SuuUI.Loot.Sources(EDGE)
+    expect(src[1].kind).toBe("boss")
+    expect(assert(src[1].inst).key).toBe("onyxia")
+    local inst = assert(SuuUI.Loot.InstanceAt(ONY_MAP))
+    expect(inst.key).toBe("onyxia")
+    expect(assert(SuuUI.Loot.Instance("onyxia")).name).toBe("Onyxia's Lair")
+    local boss, at = SuuUI.Loot.BossOf(ONYXIA)
+    expect(assert(boss).name).toBe("Onyxia")
+    expect(assert(at).key).toBe("onyxia")
+    local items = SuuUI.Loot.InstanceItems(inst)
+    local has = false
+    for _, id in ipairs(items) do
+        has = has or id == EDGE
+    end
+    expect(has).toBe(true)
+    expect(#SuuUI.Loot.Instances() > 10).toBe(true)
+    expect(SuuUI.Loot.Search("deathbringer").items).toEqual({ EDGE })
+    expect(#SuuUI.Loot.Professions() > 0).toBe(true)
+    expect(SuuUI.Loot.STANDINGS[7]).toBe("Exalted")
+end
+
+@test("can use: for you by default, for anyone given")
+local function usable()
+    data.lootTables:Get()
+    local me = SuuUI.Loot.Player()
+    expect(me.class ~= "").toBe(true)
+    -- a one-handed axe: a warrior yes, a mage no
+    expect(SuuUI.Loot.Usable(EDGE, { class = "WARRIOR", classID = 1, raceID = 1 })).toBe(true)
+    expect(SuuUI.Loot.Usable(EDGE, { class = "MAGE", classID = 8, raceID = 1 })).toBe(false)
+    expect(SuuUI.Loot.Usable(EDGE)).toBe(SuuUI.Loot.Usable(EDGE, me))
+end
+
+@test("an item's name asked of the game once; each who asked told when it came")
+local function ask()
+    data.lootTables:Get()
+    local c = assert(SuuUI.Loot.Catalog())
+    -- an item the tables don't have
+    local STONE = 990802
+    mock.defineItem(STONE, { name = "Test Pebblestone", quality = 1, icon = 134400 })
+    local told: number[] = {}
+    local first = SuuUI.Loot.Ask(STONE, function(id: number)
+        told[#told + 1] = id
+    end)
+    -- (the game may answer at once: the second asks a known item then)
+    local second = SuuUI.Loot.Ask(STONE, function(id: number)
+        told[#told + 1] = id
+    end)
+    expect(first).toBe(false)
+    local want = second and 1 or 2
+    for _ = 1, 20 do
+        if #told == want then
+            break
+        end
+        mock.advanceFrames(1)
+    end
+    expect(#told).toBe(want)
+    expect(told[1]).toBe(STONE)
+    expect(c:Item(STONE).name).toBe("Test Pebblestone")
+    expect(SuuUI.Loot.Ask(STONE)).toBe(true)
+end

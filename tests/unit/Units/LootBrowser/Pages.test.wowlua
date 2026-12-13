@@ -8,7 +8,8 @@ import test, expect from "wowlua:test"
 import * as pages from "/Units/LootBrowser/Pages"
 import type BookEntry, BookPage from "/Units/LootBrowser/Pages"
 import expectNoErrors from "../../../helpers"
-import * as h from "./LootHelpers"
+import * as h from "../../Core/Loot/LootHelpers"
+import * as bh from "./BrowserHelpers"
 
 local DOT = " \194\183 "
 
@@ -51,7 +52,7 @@ end
 @test("the grid: a group per kind with its cards, in the chosen order; a group with none (Classic raids here): no heading; the count")
 local function grid()
     local c = h.catalog()
-    local page = pages.grid(h.view(c))
+    local page = pages.grid(bh.view(c))
     expect(page.id).toBe("grid")
     expect(outline(page)).toEqual({
         "group:Forever dungeons" .. DOT .. "1",
@@ -69,7 +70,7 @@ end
 @test("a card: its levels, raid, bosses, wishlist count; no data yet; Forever's items known")
 local function card()
     local c = h.catalog()
-    local v = h.view(c, { wished = { h.SWORD, h.RING } })
+    local v = bh.view(c, { wished = { h.SWORD, h.RING } })
     local keep = pages.card(v, assert(c:Instance("testkeep")))
     expect(keep).toEqual({
         key = "testkeep",
@@ -93,7 +94,7 @@ end
 @test("Usable by me: the cards with nothing you can use go")
 local function usableGrid()
     local c = h.catalog()
-    local page = pages.grid(h.view(c, { who = true }))
+    local page = pages.grid(bh.view(c, { who = true }))
     expect(outline(page)).toEqual({
         "group:Forever dungeons" .. DOT .. "1",
         "cards:testhall",
@@ -106,7 +107,7 @@ end
 @test("the search: matching items with where they drop, the instances, the notes on what it can't reach")
 local function search()
     local c = h.catalog()
-    local page = pages.grid(h.view(c, { query = "test b" }))
+    local page = pages.grid(bh.view(c, { query = "test b" }))
     expect(outline(page)).toEqual({
         "group:Matching items" .. DOT .. "3",
         "tiles:" .. h.SWORD .. "," .. h.PLATE .. "," .. h.RING,
@@ -118,7 +119,7 @@ local function search()
     expect(tiles[1].sub).toBe("Grimtooth" .. DOT .. "Test Keep")
     expect(page.count).toBe("3 items in 1 instance")
     -- nothing
-    page = pages.grid(h.view(c, { query = "zzz" }))
+    page = pages.grid(bh.view(c, { query = "zzz" }))
     expect(outline(page)[1]).toBe("note:Nothing matches \226\128\156zzz\226\128\157.")
     expectNoErrors()
 end
@@ -126,7 +127,7 @@ end
 @test("an instance's page: each boss (its wing, items, wishlist), the shared loot, the trash; the index; the head")
 local function instance()
     local c = h.catalog()
-    local v = h.view(c, { wished = { h.CLOTH }, owned = { h.SWORD } })
+    local v = bh.view(c, { wished = { h.CLOTH }, owned = { h.SWORD } })
     local page = pages.instance(v, assert(c:Instance("testkeep")))
     expect(page.id).toBe("inst:testkeep")
     expect(page.title).toBe("Test Keep")
@@ -148,7 +149,7 @@ local function instance()
     expect(grim.wish).toBe(1)
     expect(entry(page, "boss:2").line).toBe("Upper" .. DOT .. "2 items" .. DOT .. "1 on your wishlist")
     local tiles = assert(page.entries[2].tiles)
-    expect(tiles[1]).toEqual({ id = h.SWORD, wish = false, own = true })
+    expect(tiles[1]).toEqual({ id = h.SWORD, wish = false, own = true, canWish = true })
     expect(tiles[3].wish).toBe(true)
     local index = assert(page.index)
     expect(#index).toBe(4)
@@ -157,10 +158,21 @@ local function instance()
     expectNoErrors()
 end
 
+@test("the Wishlist off: the tiles can't be starred, nothing counted as wished")
+local function noWish()
+    local c = h.catalog()
+    local page = pages.instance(bh.view(c, { noWish = true }), assert(c:Instance("testkeep")))
+    local tiles = assert(page.entries[2].tiles)
+    expect(tiles[1].canWish).toBe(false)
+    expect(tiles[1].wish).toBe(false)
+    expect(page.line).never.toContain("wishlist")
+    expectNoErrors()
+end
+
 @test("an instance with nothing known: No loot known yet; with Usable by me: Nothing here you can use")
 local function none()
     local c = h.catalog()
-    local page = pages.instance(h.view(c), assert(c:Instance("testspire")))
+    local page = pages.instance(bh.view(c), assert(c:Instance("testspire")))
     expect(outline(page)).toEqual({
         "head:Unknown Warden",
         "none:" .. pages.NONE,
@@ -169,7 +181,7 @@ local function none()
     })
     expect(page.line).toBe("Raid" .. DOT .. "1 boss" .. DOT .. "no loot known yet")
     expect(page.forever).toBe(true)
-    local keep = pages.instance(h.view(c, { who = true }), assert(c:Instance("testkeep")))
+    local keep = pages.instance(bh.view(c, { who = true }), assert(c:Instance("testkeep")))
     local overseer = outline(keep)
     expect(overseer[2]).toBe("tiles:" .. h.SWORD .. "," .. h.CLOTH)
     expect(overseer[4]).toBe("tiles:" .. h.CLOTH)
@@ -179,7 +191,7 @@ end
 @test("Crafting: each profession, by skill band, the skill under each item")
 local function crafting()
     local c = h.catalog()
-    local page = pages.crafting(h.view(c))
+    local page = pages.crafting(bh.view(c))
     expect(outline(page)).toEqual({ "head:Alchemy", "sub:Expert" .. DOT .. "skill 150\226\128\147224", "tiles:" .. h.FLASK })
     expect(assert(page.entries[3].tiles)[1].sub).toBe("Skill 160")
     expect(page.line).toBe("What the professions make" .. DOT .. "1 recipe")
@@ -189,7 +201,7 @@ end
 @test("Factions: each faction, who sells, by standing")
 local function factions()
     local c = h.catalog()
-    local page = pages.factions(h.view(c))
+    local page = pages.factions(bh.view(c))
     expect(outline(page)).toEqual({ "head:Test Dawn", "sub:Honored", "tiles:" .. h.CLOAK })
     expect(page.entries[1].line).toBe("Sold by Test Quartermaster, Test Vale, and 1 more")
     expectNoErrors()
@@ -198,7 +210,7 @@ end
 @test("PvP: each rank")
 local function pvp()
     local c = h.catalog()
-    local page = pages.pvp(h.view(c))
+    local page = pages.pvp(bh.view(c))
     expect(outline(page)).toEqual({ "head:Rank 3", "tiles:" .. h.PVP })
     expectNoErrors()
 end
@@ -206,7 +218,7 @@ end
 @test("Sets: each set, where its pieces come from, how many you have")
 local function sets()
     local c = h.catalog()
-    local v = h.view(c, { owned = { h.SWORD } })
+    local v = bh.view(c, { owned = { h.SWORD } })
     local page = pages.sets(v)
     expect(outline(page)).toEqual({ "head:Test Regalia", "tiles:" .. h.SWORD .. "," .. h.PLATE .. "," .. h.NOWHERE })
     expect(page.entries[1].line).toBe("Test Keep, Alchemy, Test Dawn, PvP" .. DOT .. "3 pieces, you have 1")
@@ -217,7 +229,7 @@ end
 local function wishlist()
     local c = h.catalog()
     local items = { h.SWORD, h.TRASH, h.CLOTH, h.FLASK, h.PVP, h.NOWHERE }
-    local page = pages.wishlist(h.view(c, { wished = items }), items, nil)
+    local page = pages.wishlist(bh.view(c, { wished = items }), items, nil)
     expect(outline(page)).toEqual({
         "head:Test Keep",
         "tiles:" .. h.SWORD .. "," .. h.TRASH .. "," .. h.CLOTH,
@@ -234,7 +246,7 @@ local function wishlist()
     expect(page.line).toBe("6 items for you" .. DOT .. "by where they drop")
     expect(assert(page.entries[#page.entries].tiles)[1].sub).toBe("Not known where")
     -- empty: how to add; another character's
-    expect(outline(pages.wishlist(h.view(c), {}, nil))[1]).toContain("Your wishlist is empty")
-    expect(outline(pages.wishlist(h.view(c), {}, "Othertest"))[1]).toBe("note:Othertest's wishlist is empty.")
+    expect(outline(pages.wishlist(bh.view(c), {}, nil))[1]).toContain("Your wishlist is empty")
+    expect(outline(pages.wishlist(bh.view(c), {}, "Othertest"))[1]).toBe("note:Othertest's wishlist is empty.")
     expectNoErrors()
 end
