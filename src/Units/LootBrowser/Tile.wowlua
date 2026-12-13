@@ -17,7 +17,10 @@ import type TileData from "./Pages"
 local UI, T = SuuUI.UI, SuuUI.Tokens
 local S = T.space
 
-export const TILE_H = 46
+export const TILE_H = 48
+-- the name's lines (label) and the line under it (caption)
+local NAME_LINE = T.type.label.lineHeight
+local SUB_LINE = T.type.caption.lineHeight
 -- the corner marks' size
 local MARK = 15
 
@@ -124,13 +127,17 @@ export class ItemTile extends Button
         self.name:SetJustifyV("TOP")
         self.name:SetWordWrap(true)
         self.name:SetMaxLines(2)
-        self.name:SetPoint("TOPLEFT", slot, "TOPRIGHT", S["space-4"], 0)
-        self.name:SetPoint("RIGHT", self, "RIGHT", -6, 0)
+        -- (placed by FitText: the name and the line under it centred
+        -- beside the slot)
         self.sub = UI.Text(self, "caption", "ink-muted")
         self.sub:SetJustifyH("LEFT")
         self.sub:SetWordWrap(false)
+        self.sub:SetHeight(SUB_LINE)
         self.sub:SetPoint("TOPLEFT", self.name, "BOTTOMLEFT", 0, -1)
         self.sub:SetPoint("RIGHT", self, "RIGHT", -6, 0)
+        self:SetScript("OnSizeChanged", function()
+            self:FitText()
+        end)
         -- the star: a button of its own on the icon's top corner
         local star = CreateFrame("Button", nil, self)
         self.star = star
@@ -169,6 +176,25 @@ export class ItemTile extends Button
         end)
     end
 
+    -- The name's height held to the lines it shows (one or two: a name
+    -- cut to two lines still measures every line it would wrap to, and
+    -- would push the line under it into the next row), and the two
+    -- centred beside the slot.
+    function FitText()
+        local name = self.name
+        name:ClearAllPoints()
+        name:SetPoint("LEFT", self.slot, "RIGHT", S["space-4"], 0)
+        name:SetPoint("RIGHT", self, "RIGHT", -6, 0)
+        name:SetHeight(NAME_LINE * 2)
+        local lines = math.ceil(name:GetStringHeight() / NAME_LINE - 0.25)
+        local h = NAME_LINE * math.min(2, math.max(1, lines))
+        name:SetHeight(h)
+        local block = h + 1 + SUB_LINE
+        name:ClearAllPoints()
+        name:SetPoint("TOPLEFT", self, "TOPLEFT", 2 + T.size["slot"] + S["space-4"], -math.floor((TILE_H - block) / 2))
+        name:SetPoint("RIGHT", self, "RIGHT", -6, 0)
+    end
+
     -- Hovered while the mouse is over the tile or its star.
     function Hover(on: boolean)
         local now = on or self:IsMouseOver()
@@ -204,6 +230,7 @@ export class ItemTile extends Button
         self.name:SetValue(name or ("Item " .. d.id))
         self.name:SetColor(name and qualityToken(quality) or "ink-muted")
         self.sub:SetValue(d.sub or kindOf(d.id))
+        self:FitText()
         self.ownDisc:SetShown(d.own)
         self.ownGlyph:SetShown(d.own)
         self:DrawStar()
