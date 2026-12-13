@@ -8,12 +8,11 @@
 -- whether this character has turned it in ("Artisan … Not completed").
 -- Without a free tier row (the item not loaded yet, a tooltip without a
 -- name, the row's right side taken) a line at the bottom says it instead.
--- Which quest each writ starts is QuestieDB's (Data/Writs); the old
--- "Craftsman's Writ - <item>" ones aren't among them.
+-- Which quest each writ starts and whether it's turned in come from the
+-- API (SuuUI.WritQuest, SuuUI.IsQuestCompleted: Core/Writs).
 
 import SuuUI from "/Core/API"
 import type Color from "/Core/API"
-import writs from "/Data/Writs"
 import * as secret from "wowlua:secret"
 import * as frames from "wowlua:frames"
 import * as tbl from "wowlua:table"
@@ -31,39 +30,16 @@ export const NOT_COMPLETED = "Writ not completed yet"
 -- TIERS: a module's parts don't import another module's files.
 local IS_TIER: { [string]: boolean } = { Journeyman = true, Expert = true, Artisan = true }
 
--- The quest a writ starts (nil: the item is no writ).
-export function questOf(itemID: number): number?
-    return writs[itemID]
-end
-
--- Whether this character has turned the quest in (nil: the game didn't
--- say, or said it secretly). C_QuestLog's, else the older global.
-export function isCompleted(questID: number): boolean?
-    local fn = tbl.field(tbl.field(_G, "C_QuestLog"), "IsQuestFlaggedCompleted")
-    if type(fn) ~= "function" then
-        fn = tbl.field(_G, "IsQuestFlaggedCompleted")
-    end
-    if type(fn) ~= "function" then
-        return nil
-    end
-    local ok: boolean, done: unknown = pcall(fn :: (questID: number) -> unknown, questID)
-    if not ok or secret.isSecret(done) then
-        return nil
-    end
-    -- (the older global answers 1 or nil)
-    return done == true or done == 1
-end
-
 -- The status for an item tooltip's data (the game's TooltipDataProcessor
 -- `data`, its `id` the item's): whether it's done, nil for an item that is
 -- no writ or a quest the game didn't answer for.
 local function statusOf(data: unknown): boolean?
     local itemID = secret.asNumber(tbl.field(data, "id"))
-    local questID = itemID and questOf(itemID)
+    local questID = itemID and SuuUI.WritQuest(itemID)
     if not questID then
         return nil
     end
-    return isCompleted(questID)
+    return SuuUI.IsQuestCompleted(questID)
 end
 
 -- The bottom line for an item tooltip's data: its text and colour token,
