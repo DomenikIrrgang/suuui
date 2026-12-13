@@ -5,7 +5,9 @@
 -- Expert, Artisan: its tooltip's line under the name), its lowest buyout,
 -- the requested item's lowest and the two together, cheapest first; a
 -- requested item that wasn't on the house is "Not listed" (asked
--- 2026-11-16; the quest's reward is random coin, so no profit is shown).
+-- 2026-11-16). The quest's reward is random coin up to a most per tier:
+-- Max profit is that most less the total (a loss below 0), sortable, most
+-- first (asked 2026-12-13).
 -- A click searches the requested item's name: the writ ("Craftsman's Writ:
 -- <item>") and the item both among the results, bought as any other (a
 -- single auction only through the game's own page; asked 2026-11-16).
@@ -33,6 +35,22 @@ export const WRIT_PREFIX = "Craftsman's Writ: "
 export const TIERS: string[] = { "Journeyman", "Expert", "Artisan" }
 local IS_TIER: { [string]: boolean } = { Journeyman = true, Expert = true, Artisan = true }
 local TIER_RANK: { [string]: number } = { Journeyman = 1, Expert = 2, Artisan = 3 }
+
+-- The most coin a writ's quest pays by tier, in copper (the reward is
+-- random up to it): Journeyman 1g, Expert 2g 50s, Artisan 6g, as of
+-- 2026-12-13 (from the user).
+export const MAX_REWARD: { [string]: number } = { Journeyman = 10000, Expert = 25000, Artisan = 60000 }
+
+-- What a writ of `tier` can make at most: its tier's most reward less
+-- `total` (the writ and the item bought); below 0 a loss. Nil while the
+-- tier isn't read (or isn't one) or the item isn't listed.
+export function profitOf(tier: string?, total: number?): number?
+    local most = tier and MAX_REWARD[tier]
+    if not most or not total then
+        return nil
+    end
+    return most - total
+end
 
 -- The completion filter's choices: every writ, the ones this character
 -- hasn't turned in ("open"), the ones it has ("done").
@@ -147,12 +165,13 @@ export function tierOf(itemID: number): string?
 end
 
 -- A row's figures: the writ, the requested item, the two together (nil:
--- not listed).
-export type WritLine = { id: number, entry: WritEntry, writ: number?, item: number?, total: number? }
+-- not listed), the most it can make (nil: not listed or no tier).
+export type WritLine = { id: number, entry: WritEntry, writ: number?, item: number?, total: number?, profit: number? }
 
 -- The scanned writs of `tier` ("all": every one) and completion `done`
 -- (COMPLETION's; nil: "all"), cheapest total first, then the ones whose
--- item isn't listed (cheapest writ first).
+-- item isn't listed (cheapest writ first). By "profit": the most first
+-- (reversed: the least), the ones without one last whatever the order.
 export function writLines(self: AuctionHouseModule, tier: string, done: string?): WritLine[]
     local out: WritLine[] = {}
     local writs = self:Saved().writs or {}
@@ -166,19 +185,30 @@ export function writLines(self: AuctionHouseModule, tier: string, done: string?)
             local it = targetID and self:LowestSeen(targetID)
             local writ = w and w.price
             local item = it and it.price
+            local total = (writ and item) and writ + item or nil
             out[#out + 1] = {
                 id = id,
                 entry = entry,
                 writ = writ,
                 item = item,
-                total = (writ and item) and writ + item or nil,
+                total = total,
+                profit = profitOf(entry.tier, total),
             }
         end
     end
-    -- (not listed: last, whatever the order)
+    -- (not listed, or by profit without one: last, whatever the order)
     local key, reverse = self.writSortKey, self.writSortReverse
+    local function has(l: WritLine): boolean
+        if key == "profit" then
+            return l.profit ~= nil
+        end
+        return l.total ~= nil
+    end
     local function value(l: WritLine): number
-        if key == "tier" then
+        if key == "profit" then
+            -- (the most first: in order is the highest)
+            return -(l.profit or 0)
+        elseif key == "tier" then
             return TIER_RANK[l.entry.tier or ""] or 0
         elseif key == "writ" then
             return l.writ or 0
@@ -188,7 +218,7 @@ export function writLines(self: AuctionHouseModule, tier: string, done: string?)
         return l.total or l.writ or 0
     end
     table.sort(out, function(a: WritLine, b: WritLine): boolean
-        local la, lb = a.total ~= nil, b.total ~= nil
+        local la, lb = has(a), has(b)
         if la ~= lb then
             return la
         end
@@ -211,7 +241,8 @@ export function writLines(self: AuctionHouseModule, tier: string, done: string?)
 end
 
 -- A writ's row: the requested item's name (the writ's icon), the tier, the
--- writ's price, the item's (or Not listed), the total.
+-- writ's price, the item's (or Not listed), the total, the most it can
+-- make (in fel, a loss in ember-text, as the Ledger's money in and out).
 export class WritRow extends TableRow
     readonly slot: ItemSlot
     readonly name: Text
@@ -221,6 +252,8 @@ export class WritRow extends TableRow
     readonly missing: Text
     readonly total: Money
     readonly none: Text
+    readonly profit: Money
+    readonly noProfit: Text
     itemID: number? = nil
 
     constructor(parent: Frame)
@@ -239,6 +272,10 @@ export class WritRow extends TableRow
         self.none = UI.Text(self, "caption", "ink-faint")
         self.none:SetJustifyH("RIGHT")
         self.none:SetValue("—")
+        self.profit = UI.Money(self)
+        self.noProfit = UI.Text(self, "caption", "ink-faint")
+        self.noProfit:SetJustifyH("RIGHT")
+        self.noProfit:SetValue("—")
     end
 end
 
@@ -287,6 +324,10 @@ export function drawWrits(self: AuctionHouseModule)
         row.total:SetCopper(total or 0)
         row.total:SetShown(total ~= nil)
         row.none:SetShown(total == nil)
+        local profit = w.profit
+        row.profit:SetSigned(profit or 0)
+        row.profit:SetShown(profit ~= nil)
+        row.noProfit:SetShown(profit == nil)
         local places = t:Places(t.list:GetWidth())
         row.slot:ClearAllPoints()
         row.slot:SetPoint("LEFT", places[1].x, 0)
@@ -299,6 +340,7 @@ export function drawWrits(self: AuctionHouseModule)
             row.writ,
             item ~= nil and row.item or row.missing,
             total ~= nil and row.total or row.none,
+            profit ~= nil and row.profit or row.noProfit,
         })
         row.itemID = w.id
         row.onEnter = function()
