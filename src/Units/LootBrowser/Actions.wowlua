@@ -1,0 +1,159 @@
+-- Units/LootBrowser/Actions.wowlua
+-- What can be done with an item in the loot browser (design board "Loot
+-- browser · shared parts"): its tooltip (the game's, with the Loot sources
+-- module's line where it is on; a crafted item on the Crafting page: its
+-- Materials, each with how many you have), a click with a modifier handed to
+-- the game's own handler as a bag slot's is (Ctrl tries it on in the
+-- dressing room in use, SuuUI's while that module is on; Shift links it in
+-- chat; Alt opens the Ledger's price page while the Ledger is on), and the
+-- right-click menu of actions only (settings live in the settings window):
+-- Try on, Link in chat (while a chat line is open), and the Wishlist
+-- module's Add to wishlist or Remove from wishlist. The menu
+-- is "lootItem" for plugins' entries (M:ExtendMenu), its context
+-- `{ itemID }`.
+
+import SuuUI from "/Core/API"
+import type LootMaterial from "/Core/API"
+import * as secret from "wowlua:secret"
+import * as errors from "wowlua:errors"
+import * as tbl from "wowlua:table"
+import * as itemData from "wowlua:item"
+import type LootBrowserModule from "../LootBrowser"
+
+local UI, T = SuuUI.UI, SuuUI.Tokens
+
+-- An item's link, when the game has told it (nil: not yet; asked for).
+export function linkOf(id: number): string?
+    local _, link = C_Item.GetItemInfo(id)
+    local l = secret.asString(link)
+    if l then
+        return l
+    end
+    local data = itemData.get(id)
+    return data and data.link or nil
+end
+
+-- A material's line on the tooltip: its icon and name, how many it takes,
+-- how many you have (bags and bank) and whether that is enough.
+export type MaterialLine = { icon?: number, name: string, count: number, have: number, enough: boolean }
+
+-- How many of an item you have, in your bags and bank.
+export function have(id: number): number
+    return secret.asNumber(errors.try(C_Item.GetItemCount, id, true)) or 0
+end
+
+-- The materials' lines (a name the game hasn't told yet: asked of it).
+export function materialLines(list: LootMaterial[]): MaterialLine[]
+    local out: MaterialLine[] = {}
+    for _, m in ipairs(list) do
+        local f = SuuUI.Loot.Item(m.id)
+        local name = f and f.name
+        if not name then
+            SuuUI.Loot.Ask(m.id)
+        end
+        local n = have(m.id)
+        out[#out + 1] = {
+            icon = secret.asNumber(C_Item.GetItemIconByID(m.id)),
+            name = name or ("Item " .. m.id),
+            count = m.count,
+            have = n,
+            enough = n >= m.count,
+        }
+    end
+    return out
+end
+
+-- The item's tooltip, beside its owner (with `materials`: what it takes,
+-- under the game's lines).
+export function tooltip(owner: Frame, id: number, materials: LootMaterial[]?)
+    GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+    GameTooltip:SetItemByID(id)
+    if materials and #materials > 0 then
+        local gilt, ink, fel, ember = T.color["gilt-text"], T.color["ink"], T.color["fel"], T.color["ember-text"]
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("Materials", gilt[1], gilt[2], gilt[3])
+        for _, l in ipairs(materialLines(materials)) do
+            local icon = l.icon and ("|T" .. l.icon .. ":0:0:0:0:64:64:5:59:5:59|t ") or ""
+            local c = l.enough and fel or ember
+            GameTooltip:AddDoubleLine(icon .. l.name .. " \195\151" .. l.count, "have " .. l.have,
+                ink[1], ink[2], ink[3], c[1], c[2], c[3])
+        end
+    end
+    GameTooltip:Show()
+end
+
+-- A click with a modifier handed to the game's handler; whether it took it.
+export function modifiedClick(_m: LootBrowserModule, id: number): boolean
+    local link = linkOf(id)
+    if not link then
+        return false
+    end
+    return HandleModifiedItemClick(link) and true or false
+end
+
+-- Whether it can be worn or wielded (an item the dressing room can show).
+export function wearable(m: LootBrowserModule, id: number): boolean
+    local c = m:Catalog()
+    local f = c and c:Item(id)
+    local inv = f and f.invType
+    return inv ~= nil and inv > 0 and inv ~= 18 and inv ~= 24 and inv ~= 27 and inv ~= 28
+end
+
+-- Tries it on (the game's dressing room, SuuUI's while that module is on).
+export function tryOn(id: number): boolean
+    local link = linkOf(id)
+    local fn = tbl.field(_G, "DressUpItemLink")
+    if not (link and fn) then
+        return false
+    end
+    errors.try(fn, link)
+    return true
+end
+
+-- Whether a chat line is open (where a link can go).
+export function chatOpen(): boolean
+    local active = tbl.field(_G, "ChatFrameUtil", "GetActiveWindow") or tbl.field(_G, "ChatEdit_GetActiveWindow")
+    return active ~= nil and errors.tryValue(active :: any) ~= nil
+end
+
+-- Its link in the chat line, while one is open (none is opened for it:
+-- the chat line opened from addon code writes as the addon's, tainted, as
+-- the Dressing room's and Collections' links). Whether it went in.
+export function linkInChat(id: number): boolean
+    local link = linkOf(id)
+    local insert = tbl.field(_G, "ChatFrameUtil", "InsertLink") or tbl.field(_G, "ChatEdit_InsertLink")
+    if not (link and insert) then
+        return false
+    end
+    return errors.tryValue(insert :: any, link) == true
+end
+
+-- The right-click menu: actions only. The Wishlist module adds its own
+-- entry (Add to wishlist, Remove from wishlist) through M:ExtendMenu.
+export function menu(m: LootBrowserModule, owner: Frame, id: number)
+    local c = m:Catalog()
+    local f = c and c:Item(id)
+    local known = linkOf(id) ~= nil
+    UI.ContextMenu(owner, {
+        title = f and f.name or ("Item " .. id),
+        id = "lootItem",
+        context = { itemID = id },
+        items = {
+            {
+                label = "Try on",
+                disabled = not (known and wearable(m, id)),
+                onClick = function()
+                    tryOn(id)
+                end,
+            },
+            {
+                label = "Link in chat",
+                -- (no chat line open: Enter first; none is opened for it)
+                disabled = not (known and chatOpen()),
+                onClick = function()
+                    linkInChat(id)
+                end,
+            },
+        },
+    })
+end

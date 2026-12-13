@@ -1,0 +1,599 @@
+-- Core/Loot/Catalog.wowlua
+-- The loot catalog's reading of the loot tables (Data/LootTables, SuuUI.
+-- Data.LootTables): an item's facts from its packed string (and what the
+-- game told since), the instances by key, map and creature, their
+-- recommended levels (Data/InstanceLevels), every item of an instance,
+-- whether a class and race can use an item (its class and race masks, the
+-- class's armour and weapons), where each item comes from (the reverse
+-- index, made on first use), what a crafted item takes (its materials), the
+-- item sets, the vendors, and the search.
+-- No frames, no game state but what the caller hands in: read and tested
+-- on its own. Core/Loot keeps the one made from SuuUI's own tables.
+--
+-- No drop chances anywhere (the user's decision, 2026-12-13): the data has
+-- none, and nothing here makes one up.
+
+import type LootTables, LootInstance, LootBoss, LootProfession, LootFaction, LootRank, LootSet from "/Data/LootTables"
+
+-- An item's facts as the data packs them ("name|quality|inventoryType|
+-- classID|subclassID|itemLevel|requiredLevel|classMask|raceMask|setID";
+-- an empty field: unknown or none; no class or race mask: everyone).
+export type LootItemInfo = {
+    id: number,
+    name?: string,
+    quality?: number,
+    invType?: number,
+    classID?: number,
+    subclassID?: number,
+    itemLevel?: number,
+    reqLevel?: number,
+    classMask?: number,
+    raceMask?: number,
+    setID?: number,
+}
+
+-- Where an item comes from: a boss ("boss"), most of an instance's bosses
+-- ("shared"), its other creatures ("trash"), a profession ("craft", with
+-- the skill), a faction's quartermasters ("faction", the standing), a PvP
+-- rank ("pvp").
+export type LootSource = {
+    kind: string,
+    inst?: LootInstance,
+    boss?: LootBoss,
+    prof?: LootProfession,
+    skill?: number,
+    faction?: LootFaction,
+    standing?: number,
+    rank?: number,
+}
+
+-- A material a crafted item takes: the item, how many.
+export type LootMaterial = { id: number, count: number }
+
+-- Who "can use" asks about: the class's ID and file name ("WARRIOR"), the
+-- race's ID (0: any).
+export type LootWho = { classID: number, class: string, raceID: number }
+
+-- The standings a faction's items ask (0 Hated … 7 Exalted, the data's).
+export const STANDINGS: { [number]: string } = {
+    [0] = "Hated",
+    [1] = "Hostile",
+    [2] = "Unfriendly",
+    [3] = "Neutral",
+    [4] = "Friendly",
+    [5] = "Honored",
+    [6] = "Revered",
+    [7] = "Exalted",
+}
+
+-- " · " between a place's parts ("Onyxia · Onyxia's Lair")
+local DOT = " \194\183 "
+
+--------------------------------------------------------------------------------
+-- Items
+--------------------------------------------------------------------------------
+
+local function field(s: string?): number?
+    if s == nil or s == "" then
+        return nil
+    end
+    return tonumber(s)
+end
+
+-- An item's facts from its packed string (nil: nothing known but its ID).
+export function parseItem(id: number, packed: string?): LootItemInfo
+    local f: string[] = {}
+    for part in ((packed or "") .. "|"):gmatch("([^|]*)|") do
+        f[#f + 1] = part
+    end
+    local name = f[1]
+    return {
+        id = id,
+        name = (name and name ~= "") and name or nil,
+        quality = field(f[2]),
+        invType = field(f[3]),
+        classID = field(f[4]),
+        subclassID = field(f[5]),
+        itemLevel = field(f[6]),
+        reqLevel = field(f[7]),
+        classMask = field(f[8]),
+        raceMask = field(f[9]),
+        setID = field(f[10]),
+    }
+end
+
+-- A crafted item's materials from their packed string ("itemID:count,
+-- itemID:count"; a part that isn't one left out).
+export function parseMaterials(packed: string?): LootMaterial[]
+    local out: LootMaterial[] = {}
+    for id, count in (packed or ""):gmatch("(%d+):(%d+)") do
+        out[#out + 1] = { id = tonumber(id) :: number, count = tonumber(count) :: number }
+    end
+    return out
+end
+
+-- What each class can learn to wear and wield (the classic trainers').
+-- Armour subclasses: 1 cloth, 2 leather, 3 mail, 4 plate, 6 shield, 7
+-- libram, 8 idol, 9 totem. Weapons: 0/1 axes, 2 bows, 3 guns, 4/5 maces, 6
+-- polearms, 7/8 swords, 10 staves, 13 fist weapons, 15 daggers, 16 thrown,
+-- 18 crossbows, 19 wands. Miscellaneous armour (rings, necks, trinkets,
+-- cloaks are cloth) and weapons (fishing poles) are everyone's.
+local ARMOR = 4
+local WEAPON = 2
+local function set(list: number[]): { [number]: boolean }
+    local out: { [number]: boolean } = {}
+    for _, v in ipairs(list) do
+        out[v] = true
+    end
+    return out
+end
+export const PROFICIENT: { [string]: { armor: { [number]: boolean }, weapon: { [number]: boolean } } } = {
+    WARRIOR = {
+        armor = set({ 1, 2, 3, 4, 6 }),
+        weapon = set({ 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 13, 15, 16, 18 }),
+    },
+    PALADIN = { armor = set({ 1, 2, 3, 4, 6, 7 }), weapon = set({ 0, 1, 4, 5, 6, 7, 8 }) },
+    HUNTER = { armor = set({ 1, 2, 3 }), weapon = set({ 0, 1, 2, 3, 6, 7, 8, 10, 13, 15, 16, 18 }) },
+    ROGUE = { armor = set({ 1, 2 }), weapon = set({ 2, 3, 4, 7, 13, 15, 16, 18 }) },
+    PRIEST = { armor = set({ 1 }), weapon = set({ 4, 10, 15, 19 }) },
+    SHAMAN = { armor = set({ 1, 2, 3, 6, 9 }), weapon = set({ 0, 1, 4, 5, 10, 13, 15 }) },
+    MAGE = { armor = set({ 1 }), weapon = set({ 7, 10, 15, 19 }) },
+    WARLOCK = { armor = set({ 1 }), weapon = set({ 7, 10, 15, 19 }) },
+    DRUID = { armor = set({ 1, 2, 8 }), weapon = set({ 4, 5, 10, 13, 15 }) },
+}
+local EVERYONE_ARMOR = set({ 0 })
+local EVERYONE_WEAPON = set({ 14, 20 })
+
+local function hasBit(mask: number, bit: number): boolean
+    return math.floor(mask / 2 ^ (bit - 1)) % 2 == 1
+end
+
+-- Whether `who` can use the item: its class and race masks, and the armour
+-- or weapon kind for the class (an unknown class or kind: yes).
+export function usable(f: LootItemInfo, who: LootWho): boolean
+    local cm, rm = f.classMask, f.raceMask
+    if cm and cm > 0 and who.classID > 0 and not hasBit(cm, who.classID) then
+        return false
+    end
+    if rm and rm > 0 and who.raceID > 0 and not hasBit(rm, who.raceID) then
+        return false
+    end
+    local prof = PROFICIENT[who.class]
+    local sub = f.subclassID
+    if not (prof and sub) then
+        return true
+    end
+    if f.classID == ARMOR then
+        return EVERYONE_ARMOR[sub] == true or prof.armor[sub] == true or sub > 9
+    elseif f.classID == WEAPON then
+        return EVERYONE_WEAPON[sub] == true or prof.weapon[sub] == true or sub == 17
+    end
+    return true
+end
+
+--------------------------------------------------------------------------------
+-- Instances
+--------------------------------------------------------------------------------
+
+-- Every item of an instance, each once: its bosses' in kill order, what
+-- most of them share, its trash.
+export function instanceItems(inst: LootInstance): number[]
+    local out: number[] = {}
+    local seen: { [number]: boolean } = {}
+    local function add(list: number[])
+        for _, id in ipairs(list) do
+            if not seen[id] then
+                seen[id] = true
+                out[#out + 1] = id
+            end
+        end
+    end
+    for _, b in ipairs(inst.bosses) do
+        add(b.items)
+    end
+    add(inst.shared)
+    add(inst.trash)
+    return out
+end
+
+-- "2 bosses"
+local function plural(n: number, one: string, many: string): string
+    return n .. " " .. (n == 1 and one or many)
+end
+
+-- The recommended levels' table (Data/InstanceLevels' shape: kind → name →
+-- { min, max, wings… }).
+export type LootLevels = { [string]: { [string]: unknown[] } }
+
+-- A search's result: the items whose name holds the text, how many of them
+-- drop in each instance (by key), the instances that match (by name, a
+-- boss's, an item), and how many of the items come from crafting, a
+-- faction or a PvP rank (`elsewhere`).
+export type LootSearchResult = {
+    items: number[],
+    counts: { [string]: number },
+    instances: LootInstance[],
+    elsewhere: number,
+}
+
+--------------------------------------------------------------------------------
+-- The catalog
+--------------------------------------------------------------------------------
+
+export class LootCatalog
+    readonly t: LootTables
+    readonly levels: LootLevels
+    -- each item's facts, read on first use
+    facts: { [number]: LootItemInfo } = {}
+    -- where each item comes from (the reverse index; nil: not made yet)
+    sources: { [number]: LootSource[] }? = nil
+    -- the instances by key, by map, and by boss creature
+    byKey: { [string]: LootInstance } = {}
+    byMap: { [number]: LootInstance } = {}
+    byNpc: { [number]: { inst: LootInstance, boss: LootBoss } } = {}
+    -- each profession's items by their place in its lists, and the
+    -- materials read (by "profession:itemID"), both on first use
+    craftAt: { [LootProfession]: { [number]: number } } = {}
+    materials: { [string]: LootMaterial[] } = {}
+
+    constructor(t: LootTables, levels: LootLevels)
+        self.t = t
+        self.levels = levels
+        for _, inst in ipairs(t.instances) do
+            self.byKey[inst.key] = inst
+            self.byMap[inst.map] = inst
+            for _, b in ipairs(inst.bosses) do
+                for _, npc in ipairs(b.npcs) do
+                    self.byNpc[npc] = { inst = inst, boss = b }
+                end
+            end
+        end
+    end
+
+    ----------------------------------------------------------------------------
+    -- Items
+    ----------------------------------------------------------------------------
+
+    -- An item's facts (what the game told since filled in).
+    function Item(id: number): LootItemInfo
+        local f = self.facts[id]
+        if not f then
+            f = parseItem(id, self.t.items[id])
+            self.facts[id] = f
+        end
+        return f
+    end
+
+    -- What the game told of an item the data lacks (its name, its quality).
+    function Learn(id: number, name: string?, quality: number?)
+        local f = self:Item(id)
+        if name and name ~= "" and not f.name then
+            f.name = name
+        end
+        if quality and not f.quality then
+            f.quality = quality
+        end
+    end
+
+    -- Whether an item's name and quality are known.
+    function Complete(id: number): boolean
+        local f = self:Item(id)
+        return f.name ~= nil and f.quality ~= nil
+    end
+
+    -- Whether `who` can use it.
+    function Usable(id: number, who: LootWho): boolean
+        return usable(self:Item(id), who)
+    end
+
+    ----------------------------------------------------------------------------
+    -- Instances
+    ----------------------------------------------------------------------------
+
+    function Instances(): LootInstance[]
+        return self.t.instances
+    end
+
+    function Instance(key: string): LootInstance?
+        return self.byKey[key]
+    end
+
+    -- The instance of a map (GetInstanceInfo's eighth return).
+    function InstanceAt(map: number): LootInstance?
+        return self.byMap[map]
+    end
+
+    -- The boss a creature is (one of its NPCs), and its instance.
+    function BossOf(npc: number): (LootBoss?, LootInstance?)
+        local e = self.byNpc[npc]
+        if not e then
+            return nil, nil
+        end
+        return e.boss, e.inst
+    end
+
+    -- An instance's recommended levels (nil: none known).
+    function Levels(inst: LootInstance): (number?, number?)
+        local kind = self.levels[inst.kind]
+        local entry = kind and kind[inst.name]
+        if not entry then
+            return nil, nil
+        end
+        local min, max = entry[1], entry[2]
+        return type(min) == "number" and min or nil, type(max) == "number" and max or nil
+    end
+
+    function InstanceItems(inst: LootInstance): number[]
+        return instanceItems(inst)
+    end
+
+    -- Whether anything is known to drop there.
+    function HasLoot(inst: LootInstance): boolean
+        return #instanceItems(inst) > 0
+    end
+
+    -- Whether `who` can use anything that drops there.
+    function UsableIn(inst: LootInstance, who: LootWho): boolean
+        for _, id in ipairs(instanceItems(inst)) do
+            if usable(self:Item(id), who) then
+                return true
+            end
+        end
+        return false
+    end
+
+    -- The instances with no loot known (a search can't reach them).
+    function Unknown(): LootInstance[]
+        local out: LootInstance[] = {}
+        for _, inst in ipairs(self.t.instances) do
+            if not self:HasLoot(inst) then
+                out[#out + 1] = inst
+            end
+        end
+        return out
+    end
+
+    ----------------------------------------------------------------------------
+    -- Crafting, factions, PvP, sets
+    ----------------------------------------------------------------------------
+
+    function Professions(): LootProfession[]
+        return self.t.crafting
+    end
+
+    function Factions(): LootFaction[]
+        return self.t.factions
+    end
+
+    function Ranks(): LootRank[]
+        return self.t.pvp
+    end
+
+    -- The item sets by set ID; one of them.
+    function Sets(): { [number]: LootSet }
+        return self.t.sets
+    end
+
+    function Set(setID: number): LootSet?
+        return self.t.sets[setID]
+    end
+
+    -- Where an item is in a profession's lists (nil: it doesn't make it).
+    function CraftAt(p: LootProfession, id: number): number?
+        local at = self.craftAt[p]
+        if not at then
+            at = {}
+            for i, item in ipairs(p.items) do
+                at[item] = at[item] or i
+            end
+            self.craftAt[p] = at
+        end
+        return at[id]
+    end
+
+    -- What a crafted item takes: its lowest-skill recipe's materials (in
+    -- `profession`, by name, when given: a bar is smelted or transmuted).
+    -- nil: not crafted there, or nothing known of its materials.
+    function Materials(id: number, profession: string?): LootMaterial[]?
+        local best: LootProfession? = nil
+        local bestAt, bestSkill = 0, math.huge
+        for _, p in ipairs(self.t.crafting) do
+            if profession == nil or p.name == profession then
+                local at = self:CraftAt(p, id)
+                local skill = at and (p.skill[at] or 1)
+                if at and skill and skill < bestSkill then
+                    best, bestAt, bestSkill = p, at, skill
+                end
+            end
+        end
+        if not best then
+            return nil
+        end
+        local key = best.name .. ":" .. id
+        local mats = self.materials[key]
+        if not mats then
+            local packed = best.materials and best.materials[bestAt]
+            mats = parseMaterials(packed)
+            self.materials[key] = mats
+        end
+        return #mats > 0 and mats or nil
+    end
+
+    -- A vendor's name and zone (nil: not known).
+    function Vendor(npc: number): (string?, string?)
+        local packed = self.t.npc[npc]
+        if not packed then
+            return nil, nil
+        end
+        local name, zone = packed:match("^([^|]*)|([^|]*)")
+        return (name and name ~= "") and name or nil, (zone and zone ~= "") and zone or nil
+    end
+
+    ----------------------------------------------------------------------------
+    -- Where items come from
+    ----------------------------------------------------------------------------
+
+    -- The reverse index, made now if it isn't (every instance, profession,
+    -- faction and rank once: a few thousand entries).
+    function Index(): { [number]: LootSource[] }
+        local index = self.sources
+        if index then
+            return index
+        end
+        local out: { [number]: LootSource[] } = {}
+        local function add(id: number, s: LootSource)
+            local list = out[id]
+            if not list then
+                list = {}
+                out[id] = list
+            end
+            list[#list + 1] = s
+        end
+        for _, inst in ipairs(self.t.instances) do
+            for _, b in ipairs(inst.bosses) do
+                for _, id in ipairs(b.items) do
+                    add(id, { kind = "boss", inst = inst, boss = b })
+                end
+            end
+            for _, id in ipairs(inst.shared) do
+                add(id, { kind = "shared", inst = inst })
+            end
+            for _, id in ipairs(inst.trash) do
+                add(id, { kind = "trash", inst = inst })
+            end
+        end
+        for _, p in ipairs(self.t.crafting) do
+            for i, id in ipairs(p.items) do
+                add(id, { kind = "craft", prof = p, skill = p.skill[i] })
+            end
+        end
+        for _, fac in ipairs(self.t.factions) do
+            for _, st in ipairs(fac.standings) do
+                for _, id in ipairs(st.items) do
+                    add(id, { kind = "faction", faction = fac, standing = st.standing })
+                end
+            end
+        end
+        for _, r in ipairs(self.t.pvp) do
+            for _, id in ipairs(r.items) do
+                add(id, { kind = "pvp", rank = r.rank })
+            end
+        end
+        self.sources = out
+        return out
+    end
+
+    -- Where an item comes from (none known: an empty list).
+    function Sources(id: number): LootSource[]
+        return self:Index()[id] or {}
+    end
+
+    -- Where an item comes from, in a few words: "Onyxia · Onyxia's Lair",
+    -- "2 bosses · Blackrock Depths", "Trash · Scholomance", "Alchemy · skill 125",
+    -- "Argent Dawn · Honored", "PvP rank 5" (nil: not known).
+    function Where(id: number): string?
+        local list = self:Sources(id)
+        local s = list[1]
+        if not s then
+            return nil
+        end
+        local inst = s.inst
+        if s.kind == "boss" and inst then
+            local n = 0
+            for _, o in ipairs(list) do
+                if o.kind == "boss" and o.inst == inst then
+                    n += 1
+                end
+            end
+            if n > 1 then
+                return plural(n, "boss", "bosses") .. DOT .. inst.name
+            end
+            return (s.boss :: LootBoss).name .. DOT .. inst.name
+        elseif s.kind == "shared" and inst then
+            return "Most bosses" .. DOT .. inst.name
+        elseif s.kind == "trash" and inst then
+            return "Trash" .. DOT .. inst.name
+        elseif s.kind == "craft" then
+            return (s.prof :: LootProfession).name .. DOT .. "skill " .. tostring(s.skill or 1)
+        elseif s.kind == "faction" then
+            return (s.faction :: LootFaction).name .. DOT .. (STANDINGS[s.standing or 4] or "Friendly")
+        end
+        return "PvP rank " .. tostring(s.rank or 1)
+    end
+
+    ----------------------------------------------------------------------------
+    -- The search
+    ----------------------------------------------------------------------------
+
+    -- What a search finds: the items whose name holds the text (in the
+    -- data's order of instances, then the rest), how many of them drop in
+    -- each instance, and the instances that match: by their own name, a
+    -- boss's, or an item (each once, in the data's order).
+    function Search(query: string): LootSearchResult
+        local q = query:lower():gsub("^%s+", ""):gsub("%s+$", "")
+        local result: LootSearchResult = { items = {}, counts = {}, instances = {}, elsewhere = 0 }
+        if q == "" then
+            return result
+        end
+        local index = self:Index()
+        local seen: { [number]: boolean } = {}
+        local function matches(id: number): boolean
+            local name = self:Item(id).name
+            return name ~= nil and name:lower():find(q, 1, true) ~= nil
+        end
+        -- the instances' items first (in kill order), then the rest
+        local function take(id: number)
+            if not seen[id] then
+                seen[id] = true
+                if matches(id) then
+                    result.items[#result.items + 1] = id
+                end
+            end
+        end
+        for _, inst in ipairs(self.t.instances) do
+            for _, id in ipairs(instanceItems(inst)) do
+                take(id)
+            end
+        end
+        local rest: number[] = {}
+        for id in pairs(index) do
+            if not seen[id] then
+                rest[#rest + 1] = id
+            end
+        end
+        table.sort(rest)
+        for _, id in ipairs(rest) do
+            take(id)
+        end
+        local found: { [number]: boolean } = {}
+        for _, id in ipairs(result.items) do
+            found[id] = true
+        end
+        for _, inst in ipairs(self.t.instances) do
+            local n = 0
+            for _, id in ipairs(instanceItems(inst)) do
+                if found[id] then
+                    n += 1
+                end
+            end
+            local named = inst.name:lower():find(q, 1, true) ~= nil
+            for _, b in ipairs(inst.bosses) do
+                named = named or b.name:lower():find(q, 1, true) ~= nil
+            end
+            if n > 0 or named then
+                result.counts[inst.key] = n
+                result.instances[#result.instances + 1] = inst
+            end
+        end
+        for _, id in ipairs(result.items) do
+            for _, s in ipairs(index[id] or {}) do
+                if not s.inst then
+                    result.elsewhere += 1
+                    break
+                end
+            end
+        end
+        return result
+    end
+
+end

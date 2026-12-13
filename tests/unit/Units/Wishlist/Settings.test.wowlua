@@ -1,0 +1,43 @@
+-- Units/Wishlist/Settings: Settings › Wishlist under World: one list per
+-- character or for all, the loot roll mark (waits for the loot rolls
+-- module), the note on entering; the defaults.
+
+import test, expect from "wowlua:test"
+import * as mock from "wowlua:mock"
+import internal M from "/Units/Wishlist"
+import SuuUI from "/Core/API"
+import * as part from "/Units/Wishlist/Settings"
+import expectNoErrors from "../../../helpers"
+
+@test("the section: World, before Loot sources; its rows; the defaults")
+local function section()
+    local s = part.section(M)
+    expect(s.id).toBe("wishlist")
+    expect(s.label).toBe("Wishlist")
+    expect(s.category).toBe("World")
+    expect(s.order).toBe(16)
+    local keys: string[] = {}
+    for _, r in ipairs(assert(s.groups)[1].rows) do
+        keys[#keys + 1] = r.key or ""
+    end
+    expect(keys).toEqual({ "wishFor", "rollMark", "enterNote" })
+    expect(M:Get("wishFor")).toBe("char")
+    expect(M:Get("rollMark")).toBe(true)
+    expect(M:Get("enterNote")).toBe(true)
+    expectNoErrors()
+end
+
+@test("the roll mark waits for the loot rolls module")
+local function rollMark()
+    local row = assert(part.section(M).groups)[1].rows[2]
+    local disabled = assert(row.disabled)
+    expect((disabled())).toBe(false)
+    local rolls = assert(SuuUI.GetModule("lootrolls"))
+    mock.stub(rolls, "IsEnabled", function(): boolean
+        return false
+    end)
+    local off, why = disabled()
+    expect(off).toBe(true)
+    expect(why).toBe("The loot rolls module is off.")
+    expectNoErrors()
+end

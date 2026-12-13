@@ -1,0 +1,80 @@
+-- Units/LootSources.wowlua
+-- Loot sources (split from the loot browser, 2026-12-13): under any item's
+-- tooltip, where it comes from (the boss and the instance, the profession,
+-- the faction, the PvP rank), the set it belongs to, and the star when it
+-- is on your wishlist. A built-in module written against the public API
+-- only; it reads the loot catalog (SuuUI.Loot) and works with the loot
+-- browser off; the star comes from the wishlist's service while the
+-- Wishlist is on.
+--
+-- The parts:
+--   LootSources/Lines     the lines for an item, and the tooltip hook
+--   LootSources/Settings  Settings › Loot sources
+--
+-- Nothing saved but its settings.
+
+import SuuUI, Module from "/Core/API"
+import * as tip from "./LootSources/Lines"
+import type TipLine from "./LootSources/Lines"
+import * as settingsPart from "./LootSources/Settings"
+
+local WISHLIST = SuuUI.Services.WISHLIST
+
+export const DEFAULTS = {
+    -- where it comes from
+    where = true,
+    -- the set it belongs to
+    set = true,
+    -- the star when it is on your wishlist (while the Wishlist is on)
+    wish = true,
+}
+
+export class LootSourcesModule extends Module<typeof(DEFAULTS)>
+    constructor()
+        super({
+            id = "lootsources",
+            name = "Loot sources",
+            description = "Under any item's tooltip: where it drops, what makes or sells it, its set, and the wishlist star.",
+            api = "0.53",
+            defaults = DEFAULTS,
+        })
+    end
+
+    -- Whether the Wishlist is there to ask.
+    function CanWish(): boolean
+        return SuuUI.UseService(WISHLIST) ~= nil
+    end
+
+    function Wished(id: number): boolean
+        local w = SuuUI.UseService(WISHLIST)
+        local has = w and w.Has
+        return has ~= nil and has(id)
+    end
+
+    -- The lines for an item's tooltip (nil: none now: off, or the catalog
+    -- not built yet; it is asked for).
+    function TipLines(id: number): TipLine[]?
+        if not self:IsEnabled() then
+            return nil
+        end
+        local c = SuuUI.Loot.Catalog()
+        if not c then
+            SuuUI.Loot.Prepare(nil, "lootsources")
+            return nil
+        end
+        return tip.lines(c, id, {
+            where = self:Get("where"),
+            set = self:Get("set"),
+            wished = self:Get("wish") and self:Wished(id),
+        })
+    end
+
+    override function OnEnable()
+        self:RegisterSettings(settingsPart.section(self))
+        tip.hook(function(id: number): TipLine[]?
+            return self:TipLines(id)
+        end)
+    end
+end
+
+export local M = SuuUI.AddModule(LootSourcesModule.new())

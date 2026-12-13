@@ -1,0 +1,55 @@
+-- Units/Wishlist/Owned.wowlua
+-- What you have, for the wishlist's checks: worn (the equipped slots, read
+-- again when your equipment changes), in your bags (the game's count) or in
+-- your bank as SuuUI last saw it (SuuUI.Holdings' "bank", kept by the bags
+-- module at a banker).
+
+-- The equipped slots (1 head … 19 tabard).
+local SLOTS = 19
+
+-- Where what you have is read: the game's bag count, an equipped slot's
+-- item, your bank as last saved (item → count; nil: never seen).
+export type OwnedReaders = {
+    bags: (id: number) -> number,
+    slot: (slot: number) -> number?,
+    bank: () -> { [number]: number }?,
+}
+
+export class Owned
+    readonly read: OwnedReaders
+    -- the equipped items (nil: read on the next ask)
+    worn: { [number]: boolean }? = nil
+
+    constructor(read: OwnedReaders)
+        self.read = read
+    end
+
+    -- Your equipment changed: read again on the next ask.
+    function Changed()
+        self.worn = nil
+    end
+
+    function Worn(): { [number]: boolean }
+        local worn = self.worn
+        if not worn then
+            worn = {}
+            for slot = 1, SLOTS do
+                local id = self.read.slot(slot)
+                if id then
+                    worn[id] = true
+                end
+            end
+            self.worn = worn
+        end
+        return worn
+    end
+
+    -- Whether you have it: worn, in your bags, in your bank.
+    function Has(id: number): boolean
+        if self:Worn()[id] or self.read.bags(id) > 0 then
+            return true
+        end
+        local bank = self.read.bank()
+        return bank ~= nil and (bank[id] or 0) > 0
+    end
+end

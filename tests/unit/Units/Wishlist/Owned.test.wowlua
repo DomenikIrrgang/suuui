@@ -1,0 +1,38 @@
+-- Units/Wishlist/Owned: what you have: worn (read once until it changes),
+-- in your bags, in your bank as last seen.
+
+import test, expect from "wowlua:test"
+import Owned from "/Units/Wishlist/Owned"
+import expectNoErrors from "../../../helpers"
+
+@test("what you have: worn (read once until it changes), bags, the bank as last seen")
+local function owned()
+    local worn: { [number]: number } = { [5] = 100 }
+    local bags: { [number]: number } = { [200] = 1 }
+    local bank: { [number]: number }? = nil
+    local reads = 0
+    local o = Owned.new({
+        bags = function(id: number): number
+            return bags[id] or 0
+        end,
+        slot = function(slot: number): number?
+            reads += 1
+            return worn[slot]
+        end,
+        bank = function(): { [number]: number }?
+            return bank
+        end,
+    })
+    expect(o:Has(100)).toBe(true)
+    expect(o:Has(200)).toBe(true)
+    expect(o:Has(300)).toBe(false)
+    expect(reads).toBe(19)
+    bank = { [300] = 2 }
+    expect(o:Has(300)).toBe(true)
+    worn[5] = nil
+    expect(o:Has(100)).toBe(true)
+    o:Changed()
+    expect(o:Has(100)).toBe(false)
+    expect(reads).toBe(38)
+    expectNoErrors()
+end

@@ -1,0 +1,329 @@
+-- Units/LootBrowser/Window: the loot browser's window: 1040 x 700, the
+-- chest and its title, the tabs; the grid with its toolbar (search, Usable
+-- by me, the count, the order); a card opens its instance's page (the
+-- head: Back, the name, the line); Back and Esc go back;
+-- the other tabs; Crafting's profession (the first of yours, chosen in
+-- the index, kept) and its own search; the wishlist's count on its tab and
+-- another character's list (while the Wishlist module is on; off: no
+-- stars, its tab off); tiles' clicks and tooltips (a crafted item's
+-- materials); drawn again on a change only while it shows.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import internal M from "/Units/LootBrowser"
+import internal M as W from "/Units/Wishlist"
+import LootWindow from "/Units/LootBrowser/Window"
+import * as settings from "/Core/Settings"
+import * as data from "/Core/Data"
+import SuuUI from "/Core/API"
+import expectNoErrors from "../../../helpers"
+
+-- Onyxia's Deathbringer
+local EDGE = 17068
+
+local function open(key: string?): LootWindow
+    data.lootTables:Get()
+    M:Open(key)
+    return assert(M.window)
+end
+
+@afterEach
+local function cleanup()
+    local w = M.window
+    if w then
+        w.frame:Hide()
+        w.search:SetValue("")
+        w.search.edit:ClearFocus()
+        w.query = ""
+        w.inst = nil
+        w:SetTab("instances")
+        w.tab = "instances"
+        w.owner = nil
+        w.craftSearch:SetValue("")
+        w.craftSearch.edit:ClearFocus()
+        w.craftQuery = ""
+        w.profession = nil
+    end
+    settings.set("wishlist", "enabled", true)
+    for _, id in ipairs(W.list:Items()) do
+        W.list:Set(id, false)
+    end
+    M:SetView("usable", nil)
+    M:SetView("sort", nil)
+    mock.setModifiers({})
+    expectNoErrors()
+end
+
+@test("the window: its size, title and tabs; the grid with the toolbar, the count")
+local function window()
+    local w = open()
+    local f = w.frame
+    expect(f).toBeShown()
+    expect(f).toHaveSize(1040, 700)
+    expect(assert(f.title):GetText()).toBe("Loot browser")
+    expect(#assert(f.tabButtons)).toBe(6)
+    expect(w.toolbar).toBeShown()
+    expect(w.head).never.toBeShown()
+    expect(assert(w.page).id).toBe("grid")
+    expect(w.count:GetText()).toContain("instances")
+    expect(w.hint:GetText()).toContain("Ctrl-click: try on")
+end
+
+@test("a card opens its page: the head (Back, name, line); Back and Esc go back to the grid")
+local function instancePage()
+    local w = open()
+    w:CardClick({ data = { key = "onyxia" } } :: any)
+    expect(w.inst).toBe("onyxia")
+    expect(w.head).toBeShown()
+    expect(w.toolbar).never.toBeShown()
+    expect(w.title:GetText()).toBe("Onyxia's Lair")
+    expect(w.back).toBeShown()
+    expect(w.line:GetText()).toContain("Raid")
+    expect(w.escape).toBeShown()
+    mock.click(w.back)
+    expect(w.inst).toBeNil()
+    expect(assert(w.page).id).toBe("grid")
+    expect(w.escape).never.toBeShown()
+    -- Esc goes back, the window stays
+    w:OpenInstance("hallofthanes")
+    expect(w.inst).toBe("hallofthanes")
+    mock.pressKey("ESCAPE")
+    expect(w.inst).toBeNil()
+    expect(w.frame).toBeShown()
+    -- the next Esc closes the window
+    mock.pressKey("ESCAPE")
+    expect(w.frame).never.toBeShown()
+end
+
+@test("the search: typed, drawn a moment later, the results and their count")
+local function search()
+    local w = open()
+    mock.typeText(w.search.edit, "deathbringer")
+    mock.advanceTime(0.2)
+    mock.advanceFrames(1)
+    expect(w.count:GetText()).toBe("1 item in 1 instance")
+    w:Search("")
+    mock.advanceTime(0.2)
+    mock.advanceFrames(1)
+    expect(w.count:GetText()).toContain("instances")
+end
+
+@test("Usable by me and the order are kept, and draw the grid again")
+local function toolbar()
+    local w = open()
+    local all = w.count:GetText()
+    w.usable:SetValue(true)
+    assert(w.usable.onChange)(true)
+    expect(M:View("usable")).toBe(true)
+    mock.advanceFrames(2)
+    expect(w.count:GetText() ~= nil).toBe(true)
+    w.usable:SetValue(false)
+    assert(w.usable.onChange)(false)
+    mock.advanceFrames(2)
+    expect(w.count:GetText()).toBe(all)
+    M:SetView("sort", "az")
+    w:Changed()
+    mock.advanceFrames(2)
+    expect(w.sort ~= nil).toBe(true)
+end
+
+@test("the tabs: Crafting, Factions, PvP, Sets, Wishlist; the wishlist's count on its tab")
+local function tabs()
+    local w = open()
+    for _, tab in ipairs({ "crafting", "factions", "pvp", "sets", "wishlist" }) do
+        w.frame:SetTab(tab)
+        expect(w.tab).toBe(tab)
+        expect(assert(w.page).id:match("^[a-z]+")).toBe(tab)
+        expect(w.head).toBeShown()
+        expect(w.back).never.toBeShown()
+    end
+    W.list:Set(EDGE, true)
+    mock.advanceFrames(2)
+    expect(assert(w.page).id).toBe("wishlist")
+    expect(w.title:GetText()).toBe("Wishlist")
+    expect(assert(w.page).line).toContain("1 item for you")
+    -- the instances tab: the grid again
+    w.frame:SetTab("instances")
+    expect(assert(w.page).id).toBe("grid")
+end
+
+@test("Factions, PvP, Sets: one at a time, the first at first, another chosen in the index and kept, each tab its own")
+local function factionsTab()
+    local w = open()
+    w.frame:SetTab("factions")
+    local page = assert(w.page)
+    local index = assert(page.index)
+    local first, second = assert(index[1].pick), assert(index[2].pick)
+    expect(page.id).toBe("factions:" .. first)
+    expect(w.book.jumpTo:GetText()).toBe("FACTIONS")
+    expect(w.book.current).toBe("fac:" .. first)
+    w:BookPick(second)
+    expect(assert(w.page).id).toBe("factions:" .. second)
+    expect(w.book.current).toBe("fac:" .. second)
+    -- (Crafting's choice untouched)
+    expect(w.profession == second).toBe(false)
+    w.frame:SetTab("sets")
+    w.frame:SetTab("factions")
+    expect(assert(w.page).id).toBe("factions:" .. second)
+    -- PvP and Sets the same way, each its own choice
+    w.frame:SetTab("pvp")
+    local ranks = assert(assert(w.page).index)
+    expect(assert(w.page).id).toBe("pvp:" .. assert(ranks[1].pick))
+    w:BookPick(assert(ranks[2].pick))
+    expect(assert(w.page).id).toBe("pvp:" .. assert(ranks[2].pick))
+    expect(w.book.jumpTo:GetText()).toBe("RANKS")
+    w.frame:SetTab("sets")
+    local sets = assert(assert(w.page).index)
+    expect(assert(w.page).id).toBe("sets:" .. assert(sets[1].pick))
+    expect(w.book.jumpTo:GetText()).toBe("SETS")
+    w.frame:SetTab("factions")
+    expect(assert(w.page).id).toBe("factions:" .. second)
+    expectNoErrors()
+end
+
+@test("Crafting: the first of your professions, another chosen in the index and kept; its own search across every profession")
+local function crafting()
+    local w = open()
+    -- (you: Tailoring, then First Aid)
+    mock.stub(_G, "GetProfessions", function(): ...unknown
+        return 1, nil, nil, nil, nil, 2
+    end)
+    mock.stub(_G, "GetProfessionInfo", function(i: number): ...unknown
+        if i == 1 then
+            return "Tailoring", 136249, 120, 150, 1, 0, 197
+        end
+        return "First Aid", 135966, 40, 75, 1, 1, 129
+    end)
+    expect(M:OwnSkillLines()).toEqual({ 197, 129 })
+    w.frame:SetTab("crafting")
+    expect(w.profession).toBe("Tailoring")
+    expect(assert(w.page).id).toBe("crafting:Tailoring")
+    expect(w.craftSearch).toBeShown()
+    expect(w.whose).never.toBeShown()
+    expect(w.book.jumpTo:GetText()).toBe("PROFESSIONS")
+    expect(w.book.current).toBe("prof:Tailoring")
+    -- another chosen: shown, kept across tabs
+    w:BookPick("Alchemy")
+    expect(assert(w.page).id).toBe("crafting:Alchemy")
+    expect(w.book.current).toBe("prof:Alchemy")
+    w.frame:SetTab("sets")
+    expect(w.craftSearch).never.toBeShown()
+    w.frame:SetTab("crafting")
+    expect(assert(w.page).id).toBe("crafting:Alchemy")
+    -- the search: every profession's matches; the grid's search untouched
+    mock.typeText(w.craftSearch.edit, "arcanite bar")
+    mock.advanceTime(0.2)
+    mock.advanceFrames(1)
+    expect(assert(w.page).id).toBe("crafting:search")
+    expect(w.line:GetText()).toContain("matching recipe")
+    expect(w.query).toBe("")
+    w:CraftSearch("")
+    mock.advanceTime(0.2)
+    mock.advanceFrames(1)
+    expect(assert(w.page).id).toBe("crafting:Alchemy")
+end
+
+@test("no professions learned: Crafting starts on the first")
+local function craftingFirst()
+    local w = open()
+    mock.stub(_G, "GetProfessions", function(): ...unknown
+        return nil, nil, nil, nil, nil, nil
+    end)
+    expect(M:OwnSkillLines()).toEqual({})
+    w.frame:SetTab("crafting")
+    expect(w.profession).toBe(assert(SuuUI.Loot.Professions()[1]).name)
+end
+
+@test("another character's wishlist: the Select over the Wishlist")
+local function otherWishlist()
+    local w = open()
+    local charData = (SuuUIDB :: any).charData :: { [string]: unknown }
+    charData["Othertest - PvP"] = { wishlist = { items = { [EDGE] = true } } }
+    w.frame:SetTab("wishlist")
+    expect(w.whose).toBeShown()
+    assert(w.whose.onChange)("Othertest - PvP")
+    mock.advanceFrames(2)
+    expect(w.owner).toBe("Othertest - PvP")
+    expect(assert(w.page).line).toContain("1 item for Othertest")
+    charData["Othertest - PvP"] = nil
+end
+
+@test("a tile: hover shows the item's tooltip, the star toggles it on the wishlist")
+local function tiles()
+    local w = open("onyxia")
+    local tile = { data = { id = EDGE, wish = false, own = false } } :: any
+    w:TileEnter(tile)
+    w:TileLeave(tile)
+    w:TileStar(tile)
+    expect(W.list:Has(EDGE)).toBe(true)
+    w:TileStar(tile)
+    expect(W.list:Has(EDGE)).toBe(false)
+end
+
+@test("a crafted item's tile: its tooltip lists the materials, each with how many you have")
+local function materialsTooltip()
+    local w = open()
+    local mats = assert(SuuUI.Loot.Materials(12360))
+    w:TileEnter({ data = { id = 12360, wish = false, own = false, materials = mats } } :: any)
+    local text = table.concat(mock.tooltipLines(GameTooltip), "\n")
+    expect(text).toContain("Materials")
+    expect(text).toContain(assert(assert(SuuUI.Loot.Item(12359)).name))
+    w:TileLeave({} :: any)
+end
+
+@test("a change while hidden is drawn when it opens; while shown, on the next frame")
+local function redraw()
+    local w = open()
+    w.frame:Hide()
+    W.list:Set(EDGE, true)
+    expect(w.dirty).toBe(true)
+    w.frame:Show()
+    expect(w.dirty).toBe(false)
+    W.list:Set(EDGE, false)
+    expect(w.dirty).toBe(true)
+    mock.advanceFrames(2)
+    expect(w.dirty).toBe(false)
+end
+
+@test("the Wishlist module off: no stars, its tab off and why, its page left; on again, all back")
+local function noWishlist()
+    local w = open()
+    w.frame:SetTab("wishlist")
+    expect(w.tab).toBe("wishlist")
+    W.list:Set(EDGE, true)
+    settings.set("wishlist", "enabled", false)
+    mock.advanceFrames(2)
+    expect(M:CanWish()).toBe(false)
+    expect(w.tab).toBe("instances")
+    local c = assert(M:Catalog())
+    local v = w:ViewOf(c)
+    expect(v.canWish).toBe(false)
+    expect(v.wished(EDGE)).toBe(false)
+    local wishTab: any = nil
+    for _, b in ipairs(assert(w.frame.tabButtons)) do
+        if b.key == "wishlist" then
+            wishTab = b
+        end
+    end
+    expect(assert(wishTab):IsOff()).toBe(true)
+    w.frame:SetTab("wishlist")
+    expect(w.tab ~= "wishlist").toBe(true)
+    -- a star clicked meanwhile does nothing
+    w:TileStar({ data = { id = EDGE + 1, wish = false, own = false } } :: any)
+    settings.set("wishlist", "enabled", true)
+    mock.advanceFrames(2)
+    expect(W.list:Has(EDGE + 1)).toBe(false)
+    expect(W.list:Has(EDGE)).toBe(true)
+    expect(assert(wishTab):IsOff()).toBe(false)
+    expect(w:ViewOf(c).canWish).toBe(true)
+end
+
+@test("the module off: closed; on again, it opens")
+local function off()
+    local w = open()
+    settings.set("lootbrowser", "enabled", false)
+    expect(w.frame).never.toBeShown()
+    settings.set("lootbrowser", "enabled", true)
+    M:Open()
+    expect(w.frame).toBeShown()
+end

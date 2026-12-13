@@ -1,0 +1,118 @@
+-- Core/Loot.wowlua
+-- The loot catalog (asked 2026-12-13: "like the shared price store"): what
+-- drops where, read from SuuUI's loot tables (Data/LootTables, SuuUI.Data.
+-- LootTables), owned by no module and always there. The loot browser shows
+-- it, the wishlist's note and the loot sources' tooltip line read it, and
+-- a plugin can too; each works with the others off. Reached through
+-- SuuUI.Loot (Core/API); Loot/Catalog does the reading.
+--
+-- Built on first use, never at login: the tables are made a few steps a
+-- frame (Core/Data's LazyData: Prepare, then the callback), and the catalog
+-- from them at once. Until then every query answers "nothing" (nil, an
+-- empty list): a caller asks Prepare(done) and asks again in `done`. The
+-- reverse index (where each item comes from) is made the first time it is
+-- asked.
+--
+-- What the game tells about an item the tables lack (310 classic items have
+-- no quality there; any item's name until then) is asked once (Ask) and
+-- kept in the catalog for this session: nothing is saved.
+--
+-- No drop chances anywhere: the data has none.
+
+import * as itemData from "wowlua:item"
+import * as secret from "wowlua:secret"
+import instanceLevels from "/Data/InstanceLevels"
+import * as data from "./Data"
+import LootCatalog from "./Loot/Catalog"
+import type LootItemInfo, LootWho, LootLevels from "./Loot/Catalog"
+
+local shared: LootCatalog? = nil
+
+-- Whether the loot tables are built (the queries answer).
+export function ready(): boolean
+    return data.lootTables:Ready()
+end
+
+-- The catalog of SuuUI's loot tables (nil: not built yet; Prepare).
+export function catalog(): LootCatalog?
+    local c = shared
+    if c then
+        return c
+    end
+    if not data.lootTables:Ready() then
+        return nil
+    end
+    c = LootCatalog.new(data.lootTables:Get(), instanceLevels :: LootLevels)
+    shared = c
+    return c
+end
+
+-- The tables built a few steps a frame, then `done` (at once when they are;
+-- one call per `key` waits).
+export function prepare(done: (() -> ())?, key: string?)
+    data.lootTables:Prepare(done, key)
+end
+
+-- Who you are, for "can use": your class and race.
+export function player(): LootWho
+    local _, class, classID = UnitClass("player")
+    local _, _, raceID = UnitRace("player")
+    return {
+        class = secret.asString(class) or "",
+        classID = secret.asNumber(classID) or 0,
+        raceID = secret.asNumber(raceID) or 0,
+    }
+end
+
+-- Items asked of the game, and who waits for each.
+local asking: { [number]: ((id: number) -> ())[] } = {}
+
+-- An item's name and quality asked of the game when the catalog lacks
+-- either (once; `done(id)` when it came). Whether both are known now.
+export function ask(id: number, done: ((id: number) -> ())?): boolean
+    local c = catalog()
+    if not c then
+        return false
+    end
+    if c:Complete(id) then
+        return true
+    end
+    local waiting = asking[id]
+    if waiting then
+        if done then
+            waiting[#waiting + 1] = done
+        end
+        return false
+    end
+    waiting = {}
+    if done then
+        waiting[1] = done
+    end
+    asking[id] = waiting
+    itemData.load(id, function(d: itemData.ItemData?)
+        if d then
+            c:Learn(id, d.name, d.quality)
+        end
+        local list = asking[id] or {}
+        asking[id] = nil
+        for _, fn in ipairs(list) do
+            fn(id)
+        end
+    end)
+    return false
+end
+
+-- An item's facts (nil: the tables not built yet).
+export function item(id: number): LootItemInfo?
+    local c = catalog()
+    return c and c:Item(id) or nil
+end
+
+-- Whether `who` (nil: you) can use the item (nil: not built yet: yes).
+export function usable(id: number, who: LootWho?): boolean
+    local c = catalog()
+    if not c then
+        return true
+    end
+    return c:Usable(id, who or player())
+end

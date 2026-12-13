@@ -1,0 +1,530 @@
+-- Data/LootTables: the loot browser's data (tools/gen_loot.py), built
+-- through Core/Data on first use: every dungeon and raid in the game now with
+-- its bosses in kill order, their loot, what most of them share and the
+-- trash's, Forever's own flagged; every item named anywhere in `items`;
+-- crafting (with each item's materials), factions, PvP ranks and item sets.
+
+import test, expect from "wowlua:test"
+import * as data from "/Core/Data"
+import SuuUI from "/Core/API"
+import instanceLevels from "/Data/InstanceLevels"
+import type LootTables, LootInstance, LootBoss, LootSet from "/Data/LootTables"
+import expectNoErrors from "../../helpers"
+
+local function tables(): LootTables
+    return data.lootTables:Get()
+end
+
+local function instanceNamed(name: string): LootInstance?
+    for _, inst in ipairs(tables().instances) do
+        if inst.name == name then
+            return inst
+        end
+    end
+    return nil
+end
+
+local function bossNamed(inst: LootInstance, name: string): LootBoss?
+    for _, b in ipairs(inst.bosses) do
+        if b.name == name then
+            return b
+        end
+    end
+    return nil
+end
+
+-- An item's fields: "name|quality|inventoryType|classID|subclassID|itemLevel|requiredLevel|classMask|raceMask|setID".
+local function fields(s: string?): string[]
+    local out: string[] = {}
+    for f in ((s or "") .. "|"):gmatch("([^|]*)|") do
+        out[#out + 1] = f
+    end
+    return out
+end
+
+-- The raids Data/InstanceLevels knows that aren't in the game yet
+-- (tools/data/loot_instances.tsv: live no).
+local NOT_LIVE: { [string]: string } = {
+    ["Molten Core"] = "moltencore",
+    ["Blackwing Lair"] = "blackwinglair",
+    ["Zul'Gurub"] = "zulgurub",
+    ["Ruins of Ahn'Qiraj"] = "aqruins",
+    ["Temple of Ahn'Qiraj"] = "aqtemple",
+    ["Naxxramas"] = "naxxramas",
+}
+
+local function has(list: number[], id: number): boolean
+    for _, x in ipairs(list) do
+        if x == id then
+            return true
+        end
+    end
+    return false
+end
+
+@test("built on first use through Core/Data, the same handle as SuuUI.Data.LootTables")
+local function builds()
+    expect(SuuUI.Data.LootTables).toBe(data.lootTables)
+    local t = tables()
+    expect(data.lootTables:Ready()).toBe(true)
+    expect(#t.instances > 25).toBe(true)
+    expect(#t.crafting > 0).toBe(true)
+    expect(#t.factions > 0).toBe(true)
+    expect(#t.pvp > 0).toBe(true)
+    expect(next(t.sets) ~= nil).toBe(true)
+    expectNoErrors()
+end
+
+@test("every item named anywhere is in items, with all ten fields and a name")
+local function itemsComplete()
+    local t = tables()
+    local missing: number[] = {}
+    local function check(id: number)
+        local s = t.items[id]
+        if not s then
+            missing[#missing + 1] = id
+            return
+        end
+        local f = fields(s)
+        expect(#f).toBe(10)
+        expect(f[1] ~= "").toBe(true)
+    end
+    for _, inst in ipairs(t.instances) do
+        for _, b in ipairs(inst.bosses) do
+            for _, id in ipairs(b.items) do
+                check(id)
+            end
+        end
+        for _, id in ipairs(inst.shared) do
+            check(id)
+        end
+        for _, id in ipairs(inst.trash) do
+            check(id)
+        end
+    end
+    for _, p in ipairs(t.crafting) do
+        expect(#p.skill).toBe(#p.items)
+        expect(#(p.materials or {})).toBe(#p.items)
+        for _, id in ipairs(p.items) do
+            check(id)
+        end
+        -- (the materials too)
+        for _, packed in ipairs(p.materials or {}) do
+            for id in packed:gmatch("(%d+):%d+") do
+                check(tonumber(id) :: number)
+            end
+        end
+    end
+    for _, f in ipairs(t.factions) do
+        for _, st in ipairs(f.standings) do
+            for _, id in ipairs(st.items) do
+                check(id)
+            end
+        end
+        for _, npc in ipairs(f.vendors) do
+            expect(t.npc[npc] ~= nil).toBe(true)
+        end
+    end
+    for _, r in ipairs(t.pvp) do
+        expect(r.rank >= 1 and r.rank <= 14).toBe(true)
+        for _, id in ipairs(r.items) do
+            check(id)
+        end
+    end
+    for _, set in pairs(t.sets) do
+        for _, id in ipairs(set.items) do
+            check(id)
+        end
+    end
+    expect(missing).toEqual({})
+end
+
+@test("every dungeon and raid of Data/InstanceLevels in the game now is in the book, with bosses that have creatures")
+local function everyInstance()
+    for _, kind in ipairs({ "dungeon", "raid" }) do
+        for name in pairs(instanceLevels[kind] or {}) do
+            local inst = instanceNamed(name)
+            expect(inst ~= nil).toBe(NOT_LIVE[name] == nil)
+            if inst then
+                expect(inst.kind).toBe(kind)
+                expect(#inst.bosses > 0).toBe(true)
+            end
+        end
+    end
+    local keys: { [string]: boolean } = {}
+    for _, inst in ipairs(tables().instances) do
+        expect(keys[inst.key]).toBeNil()
+        keys[inst.key] = true
+        expect(inst.map > 0).toBe(true)
+        for _, b in ipairs(inst.bosses) do
+            expect(#b.npcs > 0).toBe(true)
+        end
+    end
+end
+
+@test("every instance a dungeon or a raid, with no era: Onyxia's Lair, Hyjal Summit and Barrow Deeps are raids like any")
+local function kinds()
+    local t = tables()
+    for _, inst in ipairs(t.instances) do
+        expect(inst.kind == "dungeon" or inst.kind == "raid").toBe(true)
+        expect((inst :: any).forever).toBeNil()
+    end
+    for _, name in ipairs({ "Onyxia's Lair", "Hyjal Summit", "Barrow Deeps" }) do
+        expect((instanceNamed(name) :: LootInstance).kind).toBe("raid")
+    end
+    expect((instanceNamed("The Hall of Thanes") :: LootInstance).kind).toBe("dungeon")
+end
+
+@test("spot checks: Faldrim Anvilmar's three, The Baron in Ruins of Lordaeron, Edwin VanCleef, Jandice Barov's gloves")
+local function spotChecks()
+    local t = tables()
+    local thanes = instanceNamed("The Hall of Thanes") :: LootInstance
+    local faldrim = bossNamed(thanes, "Faldrim Anvilmar") :: LootBoss
+    expect(thanes.bosses[1]).toBe(faldrim)
+    local names: { [string]: boolean } = {}
+    for _, id in ipairs(faldrim.items) do
+        names[fields(t.items[id])[1]] = true
+    end
+    expect(names["Ephemeral Choker"]).toBe(true)
+    expect(names["Aetherwisp Bracers"]).toBe(true)
+    expect(names["Spiritwraith Drape"]).toBe(true)
+    -- (Forever's own item: its quality, slot and levels from the client's hotfixes)
+    expect(fields(t.items[270227])).toEqual({ "Ephemeral Choker", "3", "2", "4", "0", "18", "13", "", "", "" })
+
+    -- The Baron (250660): a boss of Ruins of Lordaeron, Meathook Slicer his
+    local lordaeron = instanceNamed("Ruins of Lordaeron") :: LootInstance
+    local baron: LootBoss? = nil
+    for _, b in ipairs(lordaeron.bosses) do
+        if has(b.npcs, 250660) then
+            baron = b
+        end
+    end
+    expect(baron ~= nil).toBe(true)
+    expect(has((baron :: LootBoss).items, 271204)).toBe(true)
+
+    local deadmines = instanceNamed("The Deadmines") :: LootInstance
+    local vancleef = bossNamed(deadmines, "Edwin VanCleef") :: LootBoss
+    expect(deadmines.bosses[#deadmines.bosses]).toBe(vancleef)
+    expect(vancleef.encounter).toBe(2747)
+    expect(has(vancleef.npcs, 639)).toBe(true)
+    expect(has(vancleef.items, 5193)).toBe(true) -- Cape of the Brotherhood
+    -- (a pattern most of its bosses drop: once, in shared, on no boss)
+    expect(has(deadmines.shared, 252771)).toBe(true)
+    for _, b in ipairs(deadmines.bosses) do
+        expect(has(b.items, 252771)).toBe(false)
+    end
+
+    -- (an item the client tables lack: no quality, the game tells it)
+    local jandice = bossNamed(instanceNamed("Scholomance") :: LootInstance, "Jandice Barov") :: LootBoss
+    expect(has(jandice.items, 14543)).toBe(true) -- Darkshade Gloves
+    expect(fields(t.items[14543])[2]).toBe("")
+end
+
+@test("the raids not in the game yet are left out, and no set points at them")
+local function notLive()
+    local t = tables()
+    for name, key in pairs(NOT_LIVE) do
+        expect(instanceNamed(name)).toBeNil()
+        for _, inst in ipairs(t.instances) do
+            expect(inst.key ~= key).toBe(true)
+        end
+        for _, set in pairs(t.sets) do
+            for _, from in ipairs(set.from) do
+                expect(from ~= key).toBe(true)
+            end
+        end
+    end
+    -- (Onyxia's Lair, Hyjal Summit and Barrow Deeps are)
+    expect(instanceNamed("Onyxia's Lair") ~= nil).toBe(true)
+    expect(instanceNamed("Hyjal Summit") ~= nil).toBe(true)
+    expect(instanceNamed("Barrow Deeps") ~= nil).toBe(true)
+    expectNoErrors()
+end
+
+-- Whether any boss of an instance (or its shared list) has an item.
+local function onABoss(inst: LootInstance, id: number): boolean
+    for _, b in ipairs(inst.bosses) do
+        if has(b.items, id) then
+            return true
+        end
+    end
+    return has(inst.shared, id)
+end
+
+@test("Season of Discovery's items without an in-game trace are left out: no plans on Gandling, no Aces, no PvP gear")
+local function seasonOfDiscovery()
+    local t = tables()
+    local scholomance = instanceNamed("Scholomance") :: LootInstance
+    local gandling = bossNamed(scholomance, "Darkmaster Gandling") :: LootBoss
+    expect(has(gandling.items, 228114)).toBe(false) -- Plans: Refined Arcanite Reaper
+    expect(has(gandling.items, 227905)).toBe(false) -- Plans: Skyrider's Masterwork Stormhammer
+    local onyxia = (instanceNamed("Onyxia's Lair") :: LootInstance).bosses[1]
+    expect(has(onyxia.items, 228114)).toBe(false)
+    expect(onABoss(instanceNamed("Maraudon") :: LootInstance, 221271)).toBe(false) -- Ace of Wilds
+    expect(t.items[228114]).toBeNil()
+    expect(t.items[220794]).toBeNil() -- Knight's Plate Hauberk (its PvP gear)
+    -- (what stays of that range: what the traces saw, as Head of Rend
+    -- Blackhand from Rend, and what the professions' recipes make and take)
+    local crafted: { [number]: boolean } = {}
+    for _, p in ipairs(t.crafting) do
+        for _, id in ipairs(p.items) do
+            crafted[id] = true
+        end
+        for _, packed in ipairs(p.materials or {}) do
+            for id in packed:gmatch("(%d+):%d+") do
+                crafted[tonumber(id) :: number] = true
+            end
+        end
+    end
+    local rend = bossNamed(instanceNamed("Blackrock Spire") :: LootInstance, "Warchief Rend Blackhand") :: LootBoss
+    expect(has(rend.items, 227911)).toBe(true)
+    -- (and what is placed by hand: Forever's Onyxia drops three of its
+    -- weapons, Deceit, Dragonslayer's Javelin and Key to the Kingdom)
+    for id in pairs(t.items) do
+        if id >= 200000 and id < 240000 then
+            expect(id == 227911 or crafted[id] == true or has(onyxia.items, id)).toBe(true)
+        end
+    end
+    for _, r in ipairs(t.pvp) do
+        for _, id in ipairs(r.items) do
+            expect(id >= 200000 and id < 240000).toBe(false)
+        end
+    end
+    expectNoErrors()
+end
+
+@test("trash that a boss drops too is the trash's: Pendulum of Doom is Uldaman's trash, not Obsidian Sentinel's")
+local function trashOnBosses()
+    local uldaman = instanceNamed("Uldaman") :: LootInstance
+    expect(has(uldaman.trash, 9425)).toBe(true)
+    expect(onABoss(uldaman, 9425)).toBe(false)
+    expect(has((bossNamed(uldaman, "Obsidian Sentinel") :: LootBoss).items, 9424)).toBe(false) -- Ginn-su Sword
+    -- (Zul'Farrak: Ruuzlu's trash loot stays the trash's, his own is Ukorz's)
+    local zulfarrak = instanceNamed("Zul'Farrak") :: LootInstance
+    local ukorz = bossNamed(zulfarrak, "Chief Ukorz Sandscalp") :: LootBoss
+    expect(has(ukorz.npcs, 7797)).toBe(true)
+    expect(has(ukorz.items, 274654)).toBe(true) -- Sandfury Guillotine
+    expect(has(ukorz.items, 6440)).toBe(false) -- Brainlash
+    expect(has(zulfarrak.trash, 6440)).toBe(true)
+    -- (a boss's own loot stays: Blackrock Depths' Vault)
+    local vault = bossNamed(instanceNamed("Blackrock Depths") :: LootInstance, "The Vault") :: LootBoss
+    expect(has(vault.items, 11926)).toBe(true) -- Deathdealer Breastplate
+end
+
+@test("the random greens are world drops in a classic instance: Greenweave Sandals not in Wailing Caverns")
+local function worldGreens()
+    local wailing = instanceNamed("Wailing Caverns") :: LootInstance
+    expect(onABoss(wailing, 9767)).toBe(false) -- Greenweave Sandals
+    expect(has(wailing.trash, 9767)).toBe(false)
+    expect(onABoss(wailing, 15113)).toBe(false) -- Rigid Buckler
+    -- (bind on pickup greens stay: Dire Maul's guards')
+    local fengus = bossNamed(instanceNamed("Dire Maul") :: LootInstance, "Guard Fengus") :: LootBoss
+    expect(has(fengus.items, 18450)).toBe(true) -- Robe of Combustion
+    -- (and a boss's own rare: Lord Cobrahn's Cobrahn's Grasp)
+    expect(has((bossNamed(wailing, "Lord Cobrahn") :: LootBoss).items, 6460)).toBe(true)
+end
+
+@test("helpers and optional bosses: Sneed's Shredder's loot is Sneed's, Gill's is a Drowned City boss's")
+local function helpersAndRares()
+    local deadmines = instanceNamed("The Deadmines") :: LootInstance
+    local sneed = bossNamed(deadmines, "Sneed") :: LootBoss
+    expect(has(sneed.npcs, 643) and has(sneed.npcs, 642)).toBe(true)
+    expect(has(sneed.items, 1937)).toBe(true) -- Buzz Saw
+    expect(has(sneed.items, 2169)).toBe(true) -- Buzzer Blade
+    expect(has(deadmines.trash, 1937)).toBe(false)
+    local lethtendris = bossNamed(instanceNamed("Dire Maul") :: LootInstance, "Lethtendris") :: LootBoss
+    expect(has(lethtendris.items, 18354)).toBe(true) -- Pimgib's Collar
+    -- (an optional rare elite: no encounter, after the encounters)
+    local drowned = instanceNamed("The Drowned City") :: LootInstance
+    local gill = bossNamed(drowned, "Gill") :: LootBoss
+    expect(gill.encounter).toBeNil()
+    expect(has(gill.npcs, 264177)).toBe(true)
+    expect(has(gill.items, 286646)).toBe(true) -- Gill's Gills
+    expect(drowned.bosses[#drowned.bosses].encounter).toBeNil()
+    expect((bossNamed(drowned, "Min'loth the Serpent") :: LootBoss).encounter).toBe(3479)
+    local kroldok = instanceNamed("Krol'dok Stronghold") :: LootInstance
+    expect(has((bossNamed(kroldok, "Bossman Toof") :: LootBoss).items, 286430)).toBe(true) -- Toofbreaker
+    expect(has((bossNamed(kroldok, "Kroog") :: LootBoss).items, 279857)).toBe(true) -- Kroog's Backscratcher
+    local hunters = bossNamed(instanceNamed("The Shaper's Terrace") :: LootInstance, "Ravasaur Hunters") :: LootBoss
+    expect(has(hunters.items, 280012)).toBe(true) -- Talon of Tor'Rel
+    expect(hunters.confirm ~= nil).toBe(true)
+    expectNoErrors()
+end
+
+@test("wings as Data/InstanceLevels names them (where it lists wings); sets say where their pieces come from")
+local function wingsAndSets()
+    local t = tables()
+    for _, inst in ipairs(t.instances) do
+        local levels = (instanceLevels[inst.kind] or {})[inst.name]
+        for _, b in ipairs(inst.bosses) do
+            -- (an instance it lists no wings for, as Hyjal Summit: the game's names)
+            if b.wing and #(levels or {}) > 2 then
+                local found = false
+                for k = 3, #(levels or {}) do
+                    local wing = (levels :: unknown[])[k] :: unknown[]
+                    if wing[1] == b.wing then
+                        found = true
+                    end
+                end
+                expect(found).toBe(true)
+            end
+        end
+    end
+    -- Defias Leather: The Deadmines'
+    local defias = t.sets[161] :: LootSet
+    expect(defias.name).toBe("Defias Leather")
+    expect(defias.from).toEqual({ "deadmines" })
+    -- (Battlegear of Might: Molten Core's, not in the game yet)
+    expect((t.sets[209] :: LootSet).from).toEqual({})
+    expectNoErrors()
+end
+
+-- The bosses' names and wings, in order: "name|wing".
+local function bossesOf(inst: LootInstance): string[]
+    local out: string[] = {}
+    for _, b in ipairs(inst.bosses) do
+        out[#out + 1] = b.name .. "|" .. (b.wing or "")
+    end
+    return out
+end
+
+@test("Hyjal Summit: 13 bosses, Bandalar first (the Rootspire), its three wings, the last three (the Rootspire again); their loot placed by hand, its trash")
+local function hyjal()
+    local t = tables()
+    local inst = instanceNamed("Hyjal Summit") :: LootInstance
+    expect(inst.map).toBe(2981)
+    expect(bossesOf(inst)).toEqual({
+        "Bandalar, Summit Guardian|Rootspire",
+        "Ancient of Decay|Verdant Labyrinth",
+        "Time-Lost Battalion|Verdant Labyrinth",
+        "Sylvestris and Stormwraith|Verdant Labyrinth",
+        "Old Gloomlurker|Undergrove",
+        "Gharalis the Abyssal|Undergrove",
+        "Kathris the Haunted|Undergrove",
+        "Priestess of the Eclipse|Southern Peaks",
+        "The Restoration of Ala'ro|Southern Peaks",
+        "Tracker Stillwind|Southern Peaks",
+        "Council of Thorns|Rootspire",
+        "Nythus the Dreambound|Rootspire",
+        "The Wild King|Rootspire",
+    })
+    for _, b in ipairs(inst.bosses) do
+        expect(#b.items > 0).toBe(true)
+        expect(b.encounter ~= nil).toBe(true)
+    end
+    local bandalar = inst.bosses[1]
+    expect(bandalar.encounter).toBe(3337)
+    expect(has(bandalar.items, 278202)).toBe(true) -- Dreampiercer
+    expect(fields(t.items[278202])).toEqual({ "Dreampiercer", "4", "17", "2", "6", "65", "60", "", "", "" })
+    -- (Gharalis: his own creature, and the one a log saw in his encounter)
+    local gharalis = bossNamed(inst, "Gharalis the Abyssal") :: LootBoss
+    expect(gharalis.npcs).toEqual({ 250075, 254472 })
+    expect(gharalis.confirm ~= nil).toBe(true)
+    -- (the shoulder tokens on Kathris; an item only one guide lists: to confirm)
+    expect(has((bossNamed(inst, "Kathris the Haunted") :: LootBoss).items, 279028)).toBe(true)
+    local sylvestris = bossNamed(inst, "Sylvestris and Stormwraith") :: LootBoss
+    expect(has(sylvestris.items, 278499)).toBe(true) -- Kindred Bands
+    expect(sylvestris.confirm).toContain("Kindred Bands")
+    -- (a classic item placed by hand: the rules for QuestieDB's drops don't take it off)
+    expect(has((bossNamed(inst, "Tracker Stillwind") :: LootBoss).items, 16665)).toBe(true) -- Tome of Tranquilizing Shot
+    expect(has(inst.trash, 279518)).toBe(true) -- Nordrassil's Ward
+    -- (left out: a drop whose boss no source names, a vendor's item)
+    expect(onABoss(inst, 278223)).toBe(false) -- Fang of the Forlorn
+    expect(onABoss(inst, 272403)).toBe(false) -- Valiant's Waistguard
+    -- (a set gains a source: Spirit of Eskhandar from both raids, and Onyxia's collar)
+    expect((t.sets[261] :: LootSet).from).toEqual({ "hyjalsummit", "barrowdeeps", "onyxia" })
+    expectNoErrors()
+end
+
+@test("Barrow Deeps: 8 bosses, the first five, then the three in the Vord'anaar Prison with no loot known; no Umbrinoth")
+local function barrow()
+    local inst = instanceNamed("Barrow Deeps") :: LootInstance
+    expect(inst.map).toBe(3052)
+    expect(bossesOf(inst)).toEqual({
+        "Chillhowl|",
+        "Elder Tangleclaw|",
+        "Khalith the Dreadspinner|",
+        "Well of Sorrow|",
+        "Amethrax|",
+        "Del'lynar Songwood|Vord'anaar Prison",
+        "Ravus and Darlissa|Vord'anaar Prison",
+        "Sonya Darkhallow|Vord'anaar Prison",
+    })
+    for i, b in ipairs(inst.bosses) do
+        expect(#b.items > 0).toBe(i <= 5)
+        expect(b.encounter ~= 3488).toBe(true)
+    end
+    local chillhowl = inst.bosses[1]
+    expect(chillhowl.encounter).toBe(3491)
+    expect(has(chillhowl.items, 279493)).toBe(true) -- Chillhowl's Dominion
+    expect(has(chillhowl.items, 277172)).toBe(true) -- Corrupted Chillhowl Shard
+    expect(chillhowl.confirm).toContain("Corrupted Chillhowl Shard")
+    expect(has(inst.trash, 278992)).toBe(true) -- Barrow Bastion
+    expectNoErrors()
+end
+
+@test("Onyxia's Lair: Forever's Onyxia (encounter 1084, creature 10184) with her loot placed by hand, not the classic game's")
+local function onyxia()
+    local t = tables()
+    local inst = instanceNamed("Onyxia's Lair") :: LootInstance
+    expect(inst.map).toBe(249)
+    expect(#inst.bosses).toBe(1)
+    local boss = inst.bosses[1]
+    expect(boss.name).toBe("Onyxia")
+    expect(boss.encounter).toBe(1084)
+    expect(boss.npcs).toEqual({ 10184 })
+    -- (the Tier 1 helm tokens, her new gear, the classic pieces she keeps at item level 65)
+    for _, id in ipairs({ 279031, 279032, 279033, 278548, 278549, 278550, 278551, 278552, 278553, 279047, 17064, 17068, 18205, 228162 }) do
+        expect(has(boss.items, id)).toBe(true)
+    end
+    expect(#boss.items).toBe(30)
+    expect(fields(t.items[279033])).toEqual({ "Corrupted Helm of the Harbinger", "4", "", "15", "0", "65", "60", "321", "", "" })
+    expect(fields(t.items[279047])).toEqual({ "Black Court Bindings", "4", "9", "4", "1", "75", "60", "", "", "" })
+    expect(fields(t.items[17068])[6]).toBe("65") -- Deathbringer, 75 in the classic game
+    -- (both heads, her bag and the sinew; the best first)
+    expect(has(boss.items, 18422) and has(boss.items, 18423)).toBe(true)
+    expect(has(boss.items, 17966) and has(boss.items, 18705)).toBe(true)
+    expect(boss.items[1]).toBe(279047)
+    -- (what only one source lists: to confirm; Onyxia Prime left out)
+    expect(boss.confirm).toContain("Onyxia Prime")
+    expect(boss.confirm).toContain("Codex: Prayer of Shadow Protection, Staff of Hale Magefire: only timesaver.gg")
+    expect(inst.confirm ~= nil).toBe(true)
+    -- (not hers: the classic game's Sacks of Gems, the skinned Scale of Onyxia)
+    expect(has(boss.items, 17962)).toBe(false) -- Blue Sack of Gems
+    expect(has(boss.items, 15410)).toBe(false) -- Scale of Onyxia
+    expect(SuuUI.Loot.Where(279047)).toBe("Onyxia \194\183 Onyxia's Lair")
+    expectNoErrors()
+end
+
+@test("what each crafted item takes: a material or more each, at most two lines of four; the lowest-skill recipe's, per profession")
+local function materials()
+    local t = tables()
+    local function packedOf(prof: string, id: number): string?
+        for _, p in ipairs(t.crafting) do
+            if p.name == prof then
+                for i, item in ipairs(p.items) do
+                    if item == id then
+                        return (p.materials or {})[i]
+                    end
+                end
+            end
+        end
+        return nil
+    end
+    for _, p in ipairs(t.crafting) do
+        for _, packed in ipairs(p.materials or {}) do
+            local n = 0
+            for _, count in packed:gmatch("(%d+):(%d+)") do
+                n += 1
+                expect((tonumber(count) or 0) > 0).toBe(true)
+            end
+            expect(n >= 1 and n <= 8).toBe(true)
+        end
+    end
+    -- Arcanite Bar: a Thorium Bar and an Arcane Crystal
+    expect(packedOf("Alchemy", 12360)).toBe("12359:1,12363:1")
+    -- Gold Bar: smelted from Gold Ore, transmuted from an Iron Bar
+    expect(packedOf("Mining", 3577)).toBe("2776:1")
+    expect(packedOf("Alchemy", 3577)).toBe("3575:1")
+    expectNoErrors()
+end

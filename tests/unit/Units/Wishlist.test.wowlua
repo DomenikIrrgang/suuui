@@ -1,0 +1,194 @@
+-- Units/Wishlist: the wishlist module: its service (Has, Set, Toggle,
+-- Count, Items, Others, Owns, RollMark, Alert, Seen), SUUUI_WISHLIST_CHANGED,
+-- one list per character or the account's, its entry in the loot
+-- browser's item menu, the note and alert on entering an instance, all of
+-- it with the loot browser off; the module off.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import SuuUI from "/Core/API"
+import type WishlistService from "/Core/API"
+import internal M from "/Units/Wishlist"
+import * as extend from "/Core/Extend"
+import type Menu from "/Core/Extend"
+import * as settings from "/Core/Settings"
+import * as data from "/Core/Data"
+import * as events from "/Core/Events"
+import expectNoErrors from "../../helpers"
+
+local WISHLIST = SuuUI.Services.WISHLIST
+
+-- Onyxia's Lair's map, Onyxia's Deathbringer
+local ONY_MAP = 249
+local EDGE = 17068
+
+-- (the service as the module provides it: every function there)
+type Service = {
+    Has: (id: number) -> boolean,
+    Set: (id: number, on: boolean) -> (),
+    Toggle: (id: number) -> boolean,
+    Count: () -> number,
+    Items: (key: string?) -> number[],
+    Others: () -> { key: string, name: string, count: number }[],
+    Owns: (id: number) -> boolean,
+    RollMark: (id: number) -> boolean,
+    Alert: () -> string?,
+    Seen: () -> (),
+}
+
+local function svc(): Service
+    local s: WishlistService = assert(SuuUI.UseService(WISHLIST))
+    return s :: any :: Service
+end
+
+local function notes(): { [string]: unknown }[]
+    local list: { [string]: unknown }[] = {}
+    mock.stub(SuuUI, "Notify", function(def: { [string]: unknown }): string?
+        list[#list + 1] = def
+        return nil
+    end)
+    return list
+end
+
+@afterEach
+local function cleanup()
+    settings.set("wishlist", "enabled", true)
+    settings.set("lootbrowser", "enabled", true)
+    for _, id in ipairs(M.list:Items()) do
+        M.list:Set(id, false)
+    end
+    settings.set("wishlist", "wishFor", "char")
+    settings.set("wishlist", "enterNote", true)
+    settings.set("wishlist", "rollMark", true)
+    M:SetAlert(nil)
+    M.note:Reset()
+    expectNoErrors()
+end
+
+@test("the service: Has, Set, Toggle, Count, Items; RollMark only with its setting")
+local function service()
+    svc().Set(EDGE, true)
+    expect(svc().Has(EDGE)).toBe(true)
+    expect(svc().Count()).toBe(1)
+    expect(svc().Items(nil)).toEqual({ EDGE })
+    expect(svc().RollMark(EDGE)).toBe(true)
+    settings.set("wishlist", "rollMark", false)
+    expect(svc().RollMark(EDGE)).toBe(false)
+    expect(svc().Toggle(EDGE)).toBe(false)
+    expect(svc().Has(EDGE)).toBe(false)
+    expect(svc().Owns(EDGE)).toBe(false)
+    expect(svc().Others()).toEqual({})
+end
+
+@test("kept per character as `items`; One wishlist for all characters: the account's, kept apart")
+local function stores()
+    M.list:Set(EDGE, true)
+    local mine = M:CharData() :: { [string]: unknown }
+    expect((mine.items :: { [number]: boolean })[EDGE]).toBe(true)
+    settings.set("wishlist", "wishFor", "all")
+    expect(M.list:Has(EDGE)).toBe(false)
+    M.list:Set(EDGE + 1, true)
+    local account = SuuUI.AccountData("wishlist") :: { [string]: unknown }
+    expect((account.items :: { [number]: boolean })[EDGE + 1]).toBe(true)
+    M.list:Set(EDGE + 1, false)
+    settings.set("wishlist", "wishFor", "char")
+    expect(M.list:Has(EDGE)).toBe(true)
+end
+
+@test("SUUUI_WISHLIST_CHANGED: items on a change and on switching lists, rollmark, owned, alert")
+local function messages()
+    local heard: unknown[] = {}
+    local owner = { name = "Wishlist test" }
+    events.on("SUUUI_WISHLIST_CHANGED", function(_, what)
+        heard[#heard + 1] = what
+    end, owner)
+    M.list:Set(EDGE, true)
+    M.list:Set(EDGE, false)
+    settings.set("wishlist", "wishFor", "all")
+    settings.set("wishlist", "rollMark", false)
+    mock.fireEvent("PLAYER_EQUIPMENT_CHANGED", 1, true)
+    M:SetAlert("x")
+    events.off("SUUUI_WISHLIST_CHANGED", owner)
+    settings.set("wishlist", "rollMark", true)
+    expect(heard).toEqual({ "items", "items", "items", "rollmark", "owned", "alert" })
+end
+
+@test("the loot browser's item menu: Add to wishlist first, then Remove from wishlist; gone with the module off")
+local function menu()
+    local m: Menu = { items = { { label = "Try on" } } }
+    extend.applyMenu("lootItem", m, { itemID = EDGE })
+    expect(m.items[1].label).toBe("Add to wishlist")
+    expect(m.items[2].label).toBe("Try on")
+    assert(m.items[1].onClick)()
+    expect(M.list:Has(EDGE)).toBe(true)
+    local again: Menu = { items = {} }
+    extend.applyMenu("lootItem", again, { itemID = EDGE })
+    expect(again.items[1].label).toBe("Remove from wishlist")
+    settings.set("wishlist", "enabled", false)
+    local off: Menu = { items = {} }
+    extend.applyMenu("lootItem", off, { itemID = EDGE })
+    expect(#off.items).toBe(0)
+end
+
+@test("entering an instance where wishlist items drop, the loot browser off: a note (no Show) and the alert, once a visit")
+local function entering()
+    data.lootTables:Get()
+    settings.set("lootbrowser", "enabled", false)
+    M.list:Set(EDGE, true)
+    local list = notes()
+    mock.enterInstance("raid", { name = "Onyxia's Lair", instanceID = ONY_MAP, maxPlayers = 40 })
+    mock.fireEvent("PLAYER_ENTERING_WORLD", false, true)
+    expect(#list).toBe(1)
+    expect(list[1].title).toBe("1 item on your wishlist drops here")
+    expect(list[1].actions).toBeNil()
+    expect(svc().Alert()).toBe("1 item on your wishlist drops here: Onyxia's Lair")
+    mock.fireEvent("ZONE_CHANGED_NEW_AREA")
+    expect(#list).toBe(1)
+    svc().Seen()
+    expect(svc().Alert()).toBeNil()
+    mock.leaveInstance()
+    mock.fireEvent("PLAYER_ENTERING_WORLD", false, true)
+    expect(svc().Alert()).toBeNil()
+end
+
+@test("with the loot browser on: the note's Show opens it on the instance")
+local function show()
+    data.lootTables:Get()
+    M.list:Set(EDGE, true)
+    local list = notes()
+    mock.enterInstance("raid", { name = "Onyxia's Lair", instanceID = ONY_MAP, maxPlayers = 40 })
+    mock.fireEvent("PLAYER_ENTERING_WORLD", false, true)
+    local actions = list[1].actions :: { { label: string, onClick: () -> () } }
+    expect(actions[1].label).toBe("Show")
+    actions[1].onClick()
+    local browser = assert(SuuUI.UseService(SuuUI.Services.LOOT_BROWSER))
+    expect(assert(browser.IsShown)()).toBe(true)
+    assert(browser.Toggle)()
+    mock.leaveInstance()
+    mock.fireEvent("PLAYER_ENTERING_WORLD", false, true)
+end
+
+@test("no note with Tell me when I enter off, or nothing wished there")
+local function noNote()
+    data.lootTables:Get()
+    local list = notes()
+    mock.enterInstance("raid", { name = "Onyxia's Lair", instanceID = ONY_MAP, maxPlayers = 40 })
+    mock.fireEvent("PLAYER_ENTERING_WORLD", false, true)
+    expect(#list).toBe(0)
+    M.note:Reset()
+    M.list:Set(EDGE, true)
+    settings.set("wishlist", "enterNote", false)
+    mock.fireEvent("PLAYER_ENTERING_WORLD", false, true)
+    expect(#list).toBe(0)
+    mock.leaveInstance()
+end
+
+@test("the module off: its service goes, the alert with it")
+local function off()
+    M:SetAlert("x")
+    settings.set("wishlist", "enabled", false)
+    expect(SuuUI.UseService(WISHLIST)).toBeNil()
+    expect(M.alert).toBeNil()
+    settings.set("wishlist", "enabled", true)
+    expect(SuuUI.UseService(WISHLIST) ~= nil).toBe(true)
+end

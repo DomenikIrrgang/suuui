@@ -1,0 +1,186 @@
+-- Units/LootBrowser: the loot browser module: its service (the window
+-- opened, toggled, on an instance's page), the loading mark until the loot
+-- catalog is built, the grid's view kept per character, the wishlist read
+-- through the Wishlist module's service (and nothing of it while that is
+-- off), the alert seen when the window opens, the module off (the catalog
+-- and the other loot modules stay).
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import SuuUI from "/Core/API"
+import type LootBrowserService from "/Core/API"
+import internal M from "/Units/LootBrowser"
+import internal M as W from "/Units/Wishlist"
+import internal M as S from "/Units/LootSources"
+import * as settings from "/Core/Settings"
+import * as data from "/Core/Data"
+import expectNoErrors from "../../helpers"
+
+local LOOT_BROWSER = SuuUI.Services.LOOT_BROWSER
+
+-- Onyxia's Deathbringer
+local EDGE = 17068
+
+-- (the service as the module provides it: every function there)
+type Service = {
+    Open: (key: string?) -> (),
+    Toggle: () -> (),
+    IsShown: () -> boolean,
+}
+
+local function svc(): Service
+    local s: LootBrowserService = assert(SuuUI.UseService(LOOT_BROWSER))
+    return s :: any :: Service
+end
+
+local function ready()
+    data.lootTables:Get()
+end
+
+@afterEach
+local function cleanup()
+    settings.set("lootbrowser", "enabled", true)
+    settings.set("wishlist", "enabled", true)
+    local w = M.window
+    if w then
+        w.frame:Hide()
+        w.inst = nil
+        w.query = ""
+        w.tab = "instances"
+    end
+    for _, id in ipairs(W.list:Items()) do
+        W.list:Set(id, false)
+    end
+    W:SetAlert(nil)
+    expectNoErrors()
+end
+
+@test("the service opens the window, toggles it and says whether it shows")
+local function opens()
+    ready()
+    svc().Open()
+    local w = assert(M.window)
+    expect(w.frame).toBeShown()
+    expect(w.frame:GetName()).toBe("SuuUILootBrowser")
+    expect(svc().IsShown()).toBe(true)
+    svc().Toggle()
+    expect(w.frame).never.toBeShown()
+    expect(svc().IsShown()).toBe(false)
+    svc().Toggle()
+    expect(w.frame).toBeShown()
+end
+
+@test("Open on an instance's key shows its page; an unknown key the grid")
+local function opensOnInstance()
+    ready()
+    svc().Open("onyxia")
+    local w = assert(M.window)
+    expect(w.inst).toBe("onyxia")
+    expect((assert(w.page)).id).toBe("inst:onyxia")
+    w.frame:Hide()
+    w.inst = nil
+    svc().Open("nowhere")
+    expect(w.inst).toBeNil()
+    expect((assert(w.page)).id).toBe("grid")
+end
+
+@test("the grid's view (sort, usable) is kept per character")
+local function view()
+    M:SetView("sort", "az")
+    expect(M:View("sort")).toBe("az")
+    M:SetView("usable", true)
+    expect(M:View("usable")).toBe(true)
+    local data2 = M:CharData() :: { [string]: unknown }
+    expect((data2.view :: { [string]: unknown }).sort).toBe("az")
+    M:SetView("sort", nil)
+    M:SetView("usable", nil)
+end
+
+@test("who Usable by me is for: the player's class and race")
+local function who()
+    local w = M:Who()
+    expect(w.class ~= "").toBe(true)
+    expect(w.classID > 0).toBe(true)
+    expect(w.raceID > 0).toBe(true)
+end
+
+@test("the wishlist through the Wishlist module's service: wished, toggled, counted, listed")
+local function wishlist()
+    expect(M:CanWish()).toBe(true)
+    M:ToggleWish(EDGE)
+    expect(W.list:Has(EDGE)).toBe(true)
+    expect(M:Wished(EDGE)).toBe(true)
+    expect(M:WishCount()).toBe(1)
+    expect(M:WishItems(nil)).toEqual({ EDGE })
+    expect(M:WishOthers()).toEqual({})
+    expect(M:Owns(EDGE)).toBe(false)
+    M:ToggleWish(EDGE)
+    expect(W.list:Has(EDGE)).toBe(false)
+end
+
+@test("the Wishlist module off: nothing wished, nothing counted, a star does nothing")
+local function noWishlist()
+    W.list:Set(EDGE, true)
+    settings.set("wishlist", "enabled", false)
+    expect(M:CanWish()).toBe(false)
+    expect(M:Wished(EDGE)).toBe(false)
+    expect(M:Owns(EDGE)).toBe(false)
+    expect(M:WishCount()).toBe(0)
+    expect(M:WishItems(nil)).toEqual({})
+    expect(M:WishOthers()).toEqual({})
+    M:ToggleWish(EDGE + 1)
+    -- the window opens and draws without it
+    ready()
+    M:Open()
+    expect(assert(M.window).frame).toBeShown()
+    settings.set("wishlist", "enabled", true)
+    expect(W.list:Has(EDGE + 1)).toBe(false)
+    expect(M:Wished(EDGE)).toBe(true)
+end
+
+@test("the window opened: the wishlist's alert seen")
+local function seen()
+    ready()
+    W:SetAlert("1 item on your wishlist drops here: Onyxia's Lair")
+    M:Open()
+    expect(W.alert).toBeNil()
+end
+
+@test("until the catalog is built: the loading mark, then the page")
+local function loading()
+    local w = M:Window()
+    if not data.lootTables:Ready() then
+        M:Open()
+        expect(w.loading).toBeShown()
+        expect(w.book).never.toBeShown()
+        for _ = 1, 400 do
+            if data.lootTables:Ready() then
+                break
+            end
+            mock.advanceFrames(1)
+        end
+        mock.advanceFrames(2)
+    else
+        M:Open()
+    end
+    expect(data.lootTables:Ready()).toBe(true)
+    expect(w.loading).never.toBeShown()
+    expect(w.book).toBeShown()
+end
+
+@test("the module off: the window closes, the service goes, nothing opens; the catalog, the wishlist and the tooltip line stay")
+local function off()
+    ready()
+    M:Open()
+    local w = assert(M.window)
+    settings.set("lootbrowser", "enabled", false)
+    expect(w.frame).never.toBeShown()
+    expect(SuuUI.UseService(LOOT_BROWSER)).toBeNil()
+    M:Open()
+    expect(w.frame).never.toBeShown()
+    expect(SuuUI.Loot.Where(EDGE)).toBe("Onyxia \194\183 Onyxia's Lair")
+    expect(SuuUI.UseService(SuuUI.Services.WISHLIST) ~= nil).toBe(true)
+    expect(assert(S:TipLines(EDGE))[1].text).toBe("Drops from Onyxia")
+    settings.set("lootbrowser", "enabled", true)
+    expect(SuuUI.UseService(LOOT_BROWSER) ~= nil).toBe(true)
+end

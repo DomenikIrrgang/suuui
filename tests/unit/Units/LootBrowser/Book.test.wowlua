@@ -1,0 +1,153 @@
+-- Units/LootBrowser/Book: a page drawn: its entries in one scrolling list,
+-- the index at the side for a page with one (marked where you read, a
+-- click scrolls there), none for the grid; the same page again keeps its
+-- scroll; a wishlist instance head opens its page; Crafting's index
+-- chooses a profession (the one shown stays marked), its rows taller with
+-- their materials.
+
+import test, expect from "wowlua:test"
+import * as mock from "wowlua:mock"
+import Book, HeadRow, IndexRow, IndexHeadRow from "/Units/LootBrowser/Book"
+import * as pages from "/Units/LootBrowser/Pages"
+import expectNoErrors, newParent from "../../../helpers"
+import * as h from "../../Core/Loot/LootHelpers"
+import * as bh from "./BrowserHelpers"
+
+local function book(): (Book, bh.TestHost)
+    local c = h.catalog()
+    local host = bh.TestHost.new(c)
+    local b = Book.new(newParent(900, 300), host)
+    b:SetAllPoints()
+    return b, host
+end
+
+@test("the grid: no index, the cards")
+local function grid()
+    local b, host = book()
+    b:SetPage(pages.grid(bh.view(host.c)))
+    mock.advanceFrames(1)
+    expect(b.indexPane).never.toBeShown()
+    expect(#b.list.items > 0).toBe(true)
+    expectNoErrors()
+end
+
+@test("an instance: the index (a line per section, the first marked), a click jumps there and marks it")
+local function index()
+    local b, host = book()
+    b:SetPage(pages.instance(bh.view(host.c), assert(host.c:Instance("testkeep"))))
+    mock.advanceFrames(1)
+    expect(b.indexPane).toBeShown()
+    expect(b.current).toBe("boss:1")
+    local index = assert((assert(b.page)).index)
+    local trash = index[#index]
+    expect(trash.key).toBe("trash")
+    b:Jump(trash)
+    expect(b.current).toBe("trash")
+    -- the index's own rows
+    local row = IndexRow.new(newParent(), b)
+    row:SetData(trash, true)
+    expect(row.bg).toBeShown()
+    expect(row.label:GetText()).toBe("Trash")
+    mock.click(row)
+    expect(b.current).toBe("trash")
+    expectNoErrors()
+end
+
+-- How far in a region's LEFT point is.
+local function leftOf(r: Region): number
+    for i = 1, r:GetNumPoints() do
+        local point, _, _, x = r:GetPoint(i)
+        if point == "LEFT" then
+            return x :: number
+        end
+    end
+    error("no LEFT point")
+end
+
+@test("wings in the index: the wing's name a heading (no line to mark), its bosses set in under it")
+local function wings()
+    local b, host = book()
+    b:SetPage(pages.instance(bh.view(host.c), assert(host.c:Instance("testkeep"))))
+    mock.advanceFrames(1)
+    local heads = b.indexList:Rows("head")
+    expect(#heads).toBe(1)
+    local head = heads[1] :: IndexHeadRow
+    expect(head).toBeShown()
+    expect(head.label:GetText()).toBe("Upper")
+    -- the wing's head in the book: a group row
+    expect(#b.list:Rows("group")).toBe(1)
+    -- a jump to the wing's boss marks it; to the wing's heading's place: still a boss
+    local index = assert((assert(b.page)).index)
+    expect(index[2].heading).toBe(true)
+    b:Jump(index[3])
+    expect(b.current).toBe("boss:2")
+    b.list.scroll:SetVerticalScroll(0)
+    b:Mark()
+    expect(b.current).toBe("boss:1")
+    -- an indented line sits further in than one that isn't
+    local plain = IndexRow.new(newParent(), b)
+    plain:SetData(index[1], false)
+    local under = IndexRow.new(newParent(), b)
+    under:SetData(index[3], false)
+    expect(leftOf(under.label) > leftOf(plain.label)).toBe(true)
+    expectNoErrors()
+end
+
+@test("Crafting: the index chooses (Professions, the one shown marked whatever is in sight, a click tells the window); its rows with materials")
+local function crafting()
+    local b, host = book()
+    b:SetPage(pages.crafting(bh.view(host.c, { profession = "Mining" })))
+    mock.advanceFrames(1)
+    expect(b.indexPane).toBeShown()
+    expect(b.jumpTo:GetText()).toBe("PROFESSIONS")
+    expect(b.current).toBe("prof:Mining")
+    b.list.scroll:SetVerticalScroll(0)
+    b:Mark()
+    expect(b.current).toBe("prof:Mining")
+    expect(#b.list:Rows("crafts1")).toBe(1)
+    local alchemy = assert((assert(b.page)).index)[1]
+    local row = IndexRow.new(newParent(), b)
+    row:SetData(alchemy, false)
+    mock.click(row)
+    expect(host.picked).toEqual({ "Alchemy" })
+    -- (the page doesn't change by itself: the window shows the chosen one)
+    expect(b.current).toBe("prof:Mining")
+    -- another page with an index: jumps again, "Jump to"
+    b:SetPage(pages.instance(bh.view(host.c), assert(host.c:Instance("testkeep"))))
+    expect(b.jumpTo:GetText()).toBe("JUMP TO")
+    expect(b.current).toBe("boss:1")
+    expectNoErrors()
+end
+
+@test("the same page again keeps its scroll; another page starts at the top")
+local function keepsScroll()
+    local b, host = book()
+    local v = bh.view(host.c)
+    local page = pages.sets(v)
+    b:SetPage(page)
+    b:SetPage(pages.instance(v, assert(host.c:Instance("testkeep"))))
+    mock.advanceFrames(1)
+    b.list.scroll:SetVerticalScroll(20)
+    b:SetPage(pages.instance(v, assert(host.c:Instance("testkeep"))))
+    expect(b.list.scroll:GetVerticalScroll()).toBe(20)
+    b:SetPage(page)
+    expect(b.list.scroll:GetVerticalScroll()).toBe(0)
+    expectNoErrors()
+end
+
+@test("a wishlist instance's head: gilt, a click opens its page; a boss's head takes no click")
+local function heads()
+    local b, host = book()
+    local head = HeadRow.new(newParent(), b)
+    head:SetSize(400, 28)
+    head:SetPoint("CENTER")
+    head:SetData({ kind = "head", key = "inst:testkeep", text = "Test Keep", line = "2", open = "testkeep" })
+    expect(head:IsMouseEnabled()).toBe(true)
+    mock.hover(head)
+    mock.hover(nil)
+    mock.click(head)
+    expect(host.opened).toEqual({ "testkeep" })
+    head:SetData({ kind = "head", key = "boss:1", text = "Grimtooth" })
+    expect(head:IsMouseEnabled()).toBe(false)
+    expectNoErrors()
+end

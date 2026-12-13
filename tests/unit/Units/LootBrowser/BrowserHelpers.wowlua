@@ -1,0 +1,96 @@
+-- The loot browser's tests' view a page is made from (of the loot tests'
+-- catalog, tests/unit/Core/Loot/LootHelpers), and a host for the tiles and
+-- cards.
+
+import type LootCatalog from "/Core/API"
+import type View from "/Units/LootBrowser/Pages"
+import type BookHost from "/Units/LootBrowser/Book"
+import type ItemTile from "/Units/LootBrowser/Tile"
+import type InstanceCard from "/Units/LootBrowser/Card"
+
+-- A view of the catalog: `wished` and `owned` the items on the wishlist and
+-- in your bags; `noWish`: the Wishlist module off (no stars).
+export function view(
+    c: LootCatalog,
+    opts: { wished?: number[], owned?: number[], who?: boolean, sort?: string, query?: string, noWish?: boolean, profession?: string }?
+): View
+    local o = opts or {}
+    local wished: { [number]: boolean } = {}
+    for _, id in ipairs(o.wished or {}) do
+        wished[id] = true
+    end
+    local owned: { [number]: boolean } = {}
+    for _, id in ipairs(o.owned or {}) do
+        owned[id] = true
+    end
+    return {
+        catalog = c,
+        canWish = not o.noWish,
+        wished = function(id: number): boolean
+            return wished[id] == true
+        end,
+        own = function(id: number): boolean
+            return owned[id] == true
+        end,
+        -- (a mage: cloth, swords, no plate)
+        who = o.who and { class = "MAGE", classID = 8, raceID = 1 } or nil,
+        sort = o.sort or "hi",
+        query = o.query or "",
+        profession = o.profession,
+        tilesPerRow = 4,
+        cardsPerRow = 5,
+    }
+end
+
+-- A host for tiles, cards and the book: what they told it.
+export class TestHost implements BookHost
+    readonly c: LootCatalog
+    entered: number[] = {}
+    left: number = 0
+    clicks: string[] = {}
+    stars: number[] = {}
+    asked: number[] = {}
+    cards: string[] = {}
+    opened: string[] = {}
+    picked: string[] = {}
+
+    constructor(c: LootCatalog)
+        self.c = c
+    end
+
+    function TileEnter(tile: ItemTile)
+        self.entered[#self.entered + 1] = (assert(tile.data)).id
+    end
+
+    function TileLeave(_tile: ItemTile)
+        self.left += 1
+    end
+
+    function TileClick(tile: ItemTile, button: string)
+        self.clicks[#self.clicks + 1] = (assert(tile.data)).id .. ":" .. button
+    end
+
+    function TileStar(tile: ItemTile)
+        self.stars[#self.stars + 1] = (assert(tile.data)).id
+    end
+
+    function TileCatalog(): LootCatalog
+        return self.c
+    end
+
+    function TileAsk(id: number)
+        self.asked[#self.asked + 1] = id
+    end
+
+    function CardClick(card: InstanceCard)
+        self.cards[#self.cards + 1] = (assert(card.data)).key
+    end
+
+    function BookOpen(key: string)
+        self.opened[#self.opened + 1] = key
+    end
+
+    function BookPick(value: string)
+        self.picked[#self.picked + 1] = value
+    end
+end

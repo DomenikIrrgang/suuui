@@ -1,0 +1,112 @@
+-- Units/Wishlist/Note.wowlua
+-- The note on entering an instance where items on your wishlist drop
+-- (design board "Loot browser · shared parts"): once per visit, a timed
+-- note naming a few of them (Show opens the loot browser on that
+-- instance, while it is on), and the micro menu's alert on the loot
+-- button until the browser is opened or you leave. Where an item drops is
+-- the loot catalog's (SuuUI.Loot); the catalog is built the first time it
+-- is needed here, and the note comes when it is.
+
+import SuuUI from "/Core/API"
+import type LootInstance from "/Data/LootTables"
+
+-- wishlist items named in the note at most
+export const NOTE_NAMES = 3
+
+-- What the note needs: whether it is wanted, the list, the alert, the
+-- catalog built and then asked again.
+export type NoteHost = {
+    wanted: () -> boolean,
+    has: (id: number) -> boolean,
+    count: () -> number,
+    setAlert: (text: string?) -> (),
+    later: () -> (),
+}
+
+-- The note's title and body for the wished items of an instance.
+export function text(inst: LootInstance, wished: number[], nameOf: (id: number) -> string): (string, string)
+    local names: string[] = {}
+    for i = 1, math.min(NOTE_NAMES, #wished) do
+        names[i] = nameOf(wished[i])
+    end
+    local more = #wished > NOTE_NAMES and (" and " .. (#wished - NOTE_NAMES) .. " more") or ""
+    local title = #wished == 1 and "1 item on your wishlist drops here"
+        or (#wished .. " items on your wishlist drop here")
+    return title, inst.name .. ": " .. table.concat(names, ", ") .. more .. "."
+end
+
+export class EnterNote
+    readonly host: NoteHost
+    -- the instance last noted (nil: outside, or none yet)
+    lastMap?: number
+
+    constructor(host: NoteHost)
+        self.host = host
+    end
+
+    function Reset()
+        self.lastMap = nil
+    end
+
+    -- You entered somewhere: inside an instance where wishlist items drop,
+    -- the note and the alert (once per visit); outside, the alert goes.
+    function Arrived()
+        local _, kind, _, _, _, _, _, map = GetInstanceInfo()
+        local inside = (kind == "party" or kind == "raid") and type(map) == "number"
+        if not inside then
+            self.lastMap = nil
+            self.host.setAlert(nil)
+            return
+        end
+        if not self.host.wanted() or self.lastMap == map or self.host.count() == 0 then
+            return
+        end
+        local c = SuuUI.Loot.Catalog()
+        if not c then
+            self.host.later()
+            return
+        end
+        self.lastMap = map
+        local inst = c:InstanceAt(map)
+        if not inst then
+            return
+        end
+        local wished: number[] = {}
+        for _, id in ipairs(c:InstanceItems(inst)) do
+            if self.host.has(id) then
+                wished[#wished + 1] = id
+            end
+        end
+        if #wished == 0 then
+            return
+        end
+        local title, body = text(inst, wished, function(id: number): string
+            return c:Item(id).name or ("Item " .. id)
+        end)
+        self.host.setAlert(title .. ": " .. inst.name)
+        local key = inst.key
+        local browser = SuuUI.UseService(SuuUI.Services.LOOT_BROWSER)
+        local open = browser and browser.Open
+        SuuUI.Notify({
+            id = "suu:wishlist:enter:" .. key,
+            kind = "timed",
+            category = "Wishlist",
+            icon = { glyph = "star", color = "gilt-text" },
+            title = title,
+            body = body,
+            actions = open and {
+                {
+                    label = "Show",
+                    variant = "primary",
+                    onClick = function()
+                        local svc = SuuUI.UseService(SuuUI.Services.LOOT_BROWSER)
+                        local fn = svc and svc.Open
+                        if fn then
+                            fn(key)
+                        end
+                    end,
+                },
+            } or nil,
+        })
+    end
+end

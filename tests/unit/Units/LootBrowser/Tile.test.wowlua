@@ -1,0 +1,201 @@
+-- Units/LootBrowser/Tile: an item's tile (its slot in its quality, the
+-- name in its colour, the line under it, the wishlist star, the owned
+-- check; an item the game hasn't told of asked for), its hover, clicks and
+-- star; a crafted item's materials under it (a taller tile); a row of
+-- tiles.
+
+import test, expect from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as tile from "/Units/LootBrowser/Tile"
+import ItemTile, TileRow from "/Units/LootBrowser/Tile"
+import expectNoErrors, newParent from "../../../helpers"
+import * as h from "../../Core/Loot/LootHelpers"
+import * as bh from "./BrowserHelpers"
+
+@test("the quality names and colours (common: ink)")
+local function qualities()
+    expect(tile.qualityToken(4)).toBe("quality-epic")
+    expect(tile.qualityToken(1)).toBe("ink")
+    expect(tile.qualityToken(nil)).toBe("ink")
+    expect(tile.QUALITY[0]).toBe("poor")
+    expectNoErrors()
+end
+
+@test("a tile: name, the line under it (or the item's kind), the star only on the wishlist, the check when owned")
+local function draws()
+    local host = bh.TestHost.new(h.catalog())
+    local t = ItemTile.new(newParent(), host)
+    t:SetWidth(220)
+    t:SetData({ id = h.SWORD, sub = "Grimtooth", wish = false, own = false })
+    expect(t.name:GetText()).toBe("Test Blade")
+    expect(t.sub:GetText()).toBe("Grimtooth")
+    expect(t.star).never.toBeShown()
+    expect(t.ownGlyph).never.toBeShown()
+    expect(host.asked).toEqual({})
+    t:SetData({ id = h.PLATE, wish = true, own = true })
+    expect(t.star).toBeShown()
+    expect(t.ownGlyph).toBeShown()
+    expectNoErrors()
+end
+
+@test("a long name: held to two lines, the name and the line under it inside the tile (never in the next row)")
+local function longName()
+    local host = bh.TestHost.new(h.catalog())
+    local t = ItemTile.new(newParent(), host)
+    t:SetSize(160, tile.TILE_H)
+    t:SetPoint("CENTER")
+    t:SetData({ id = h.SWORD, wish = false, own = false })
+    local one = t.name:GetHeight()
+    t.name:SetValue("Formula: Enchant Bracer - Mana Regeneration of the Long Name")
+    t:FitText()
+    expect(t.name:GetHeight() <= 2 * one).toBe(true)
+    expect(t.name:GetTop() <= t:GetTop()).toBe(true)
+    expect(t.sub:GetBottom() >= t:GetBottom()).toBe(true)
+    t:SetWidth(600)
+    t.name:SetValue("Test Blade")
+    t:FitText()
+    expect(t.name:GetHeight()).toBe(one)
+    expect(t.sub:GetBottom() >= t:GetBottom()).toBe(true)
+    expectNoErrors()
+end
+
+@test("a crafted item: its materials' icons and counts under the slot and the name, inside the tile; a rare one edged")
+local function materials()
+    local host = bh.TestHost.new(h.catalog())
+    local t = ItemTile.new(newParent(), host, 1)
+    t:SetSize(186, tile.tileHeight(1))
+    t:SetPoint("CENTER")
+    expect(tile.tileHeight(1) > tile.TILE_H).toBe(true)
+    expect(#t.matIcons).toBe(4)
+    t:SetData({
+        id = h.FLASK,
+        sub = "Skill 160",
+        wish = false,
+        own = false,
+        materials = { { id = h.HERB, count = 2 }, { id = h.ORE, count = 12 } },
+    })
+    expect(t.sub:GetText()).toBe("Skill 160")
+    expect(t.matIcons[1]).toBeShown()
+    expect(t.matCounts[1]:GetText()).toBe("\195\1512")
+    expect(t.matCounts[2]:GetText()).toBe("\195\15112")
+    expect(t.matIcons[3]).never.toBeShown()
+    expect(t.matCounts[3]).never.toBeShown()
+    expect(t.matIcons[2].borderToken).toBe("quality-rare")
+    expect(t.matIcons[1].borderToken).toBeNil()
+    -- under the slot and the words, side by side, inside the tile
+    local icon = t.matIcons[1]
+    expect(icon:GetTop() <= t.slot:GetBottom()).toBe(true)
+    expect(icon:GetTop() <= t.sub:GetBottom()).toBe(true)
+    expect(icon:GetBottom() >= t:GetBottom()).toBe(true)
+    expect(t.matIcons[2]:GetLeft() > icon:GetRight()).toBe(true)
+    -- a long name on two lines: still above them
+    t.name:SetValue("Formula: Enchant Bracer - Mana Regeneration of the Long Name")
+    t:FitText()
+    expect(t.sub:GetBottom() >= icon:GetTop()).toBe(true)
+    -- more than it has room for: the first four (the tooltip lists all)
+    t:SetData({
+        id = h.FLASK,
+        wish = false,
+        own = false,
+        materials = {
+            { id = h.HERB, count = 1 },
+            { id = h.VIAL, count = 1 },
+            { id = h.ORE, count = 1 },
+            { id = h.BAR, count = 1 },
+            { id = h.SWORD, count = 1 },
+        },
+    })
+    expect(t.matIcons[4]).toBeShown()
+    -- a tile without materials: none shown
+    t:SetData({ id = h.FLASK, wish = false, own = false })
+    expect(t.matIcons[1]).never.toBeShown()
+    expectNoErrors()
+end
+
+@test("an item the data has no name for: Item 12345, faint, asked of the game")
+local function asks()
+    local host = bh.TestHost.new(h.catalog())
+    local t = ItemTile.new(newParent(), host)
+    t:SetData({ id = h.NAMELESS, wish = false, own = false })
+    expect(t.name:GetText()).toBe("Item " .. h.NAMELESS)
+    expect(host.asked).toEqual({ h.NAMELESS })
+    expectNoErrors()
+end
+
+@test("hover: the tooltip asked of the host, the star there to click (only while the Wishlist is on); clicks and the star told")
+local function hoverClick()
+    local host = bh.TestHost.new(h.catalog())
+    local t = ItemTile.new(newParent(), host)
+    t:SetSize(220, tile.TILE_H)
+    t:SetPoint("CENTER")
+    -- (the Wishlist off: no star on hover)
+    t:SetData({ id = h.SWORD, wish = false, own = false })
+    mock.hover(t)
+    expect(t.hoverBg).toBeShown()
+    expect(t.star).never.toBeShown()
+    mock.hover(nil)
+    host.entered = {}
+    host.left = 0
+    t:SetData({ id = h.SWORD, wish = false, own = false, canWish = true })
+    mock.hover(t)
+    expect(host.entered).toEqual({ h.SWORD })
+    expect(t.hoverBg).toBeShown()
+    expect(t.star).toBeShown()
+    mock.click(t, "RightButton")
+    mock.click(t, "LeftButton")
+    expect(host.clicks).toEqual({ h.SWORD .. ":RightButton", h.SWORD .. ":LeftButton" })
+    mock.click(t.star)
+    expect(host.stars).toEqual({ h.SWORD })
+    mock.hover(nil)
+    expect(host.left).toBe(1)
+    expect(t.hoverBg).never.toBeShown()
+    expect(t.star).never.toBeShown()
+    expectNoErrors()
+end
+
+@test("a row: as many tiles as given, the rest hidden, side by side across its width")
+local function row()
+    local host = bh.TestHost.new(h.catalog())
+    local r = TileRow.new(newParent(800, 300), host, 4)
+    r:SetPoint("TOPLEFT")
+    r:SetWidth(800)
+    r:Lay()
+    r:SetData({ { id = h.SWORD, wish = false, own = false }, { id = h.PLATE, wish = false, own = false } })
+    expect(r.tiles[1]).toBeShown()
+    expect(r.tiles[2]).toBeShown()
+    expect(r.tiles[3]).never.toBeShown()
+    expect(r.tiles[3].data).toBeNil()
+    expect(math.floor(r.tiles[1]:GetWidth() + 0.5)).toBe(math.floor((800 - 3 * 8) / 4 + 0.5))
+    expectNoErrors()
+end
+
+@test("a crafting row: its tiles as tall as two lines of materials, a line of four each")
+local function craftRow()
+    local host = bh.TestHost.new(h.catalog())
+    local r = TileRow.new(newParent(800, 300), host, 4, 2)
+    r:SetPoint("TOPLEFT")
+    r:SetWidth(800)
+    r:Lay()
+    expect(r:GetHeight() > tile.tileHeight(2)).toBe(true)
+    expect(r.tiles[1]:GetHeight()).toBe(tile.tileHeight(2))
+    expect(#r.tiles[1].matIcons).toBe(8)
+    r:SetData({ {
+        id = h.FLASK,
+        wish = false,
+        own = false,
+        materials = {
+            { id = h.HERB, count = 1 },
+            { id = h.VIAL, count = 1 },
+            { id = h.ORE, count = 1 },
+            { id = h.BAR, count = 1 },
+            { id = h.SWORD, count = 1 },
+        },
+    } })
+    local icons = r.tiles[1].matIcons
+    expect(icons[5]).toBeShown()
+    -- the fifth on the second line, under the first
+    expect(math.floor(icons[5]:GetLeft() + 0.5)).toBe(math.floor(icons[1]:GetLeft() + 0.5))
+    expect(icons[5]:GetTop() <= icons[1]:GetBottom()).toBe(true)
+    expect(icons[5]:GetBottom() >= r.tiles[1]:GetBottom()).toBe(true)
+    expectNoErrors()
+end

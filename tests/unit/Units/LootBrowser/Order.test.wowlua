@@ -1,0 +1,54 @@
+-- Units/LootBrowser/Order: the grid's groups and orders, the few words.
+
+import test, expect from "wowlua:test"
+import * as order from "/Units/LootBrowser/Order"
+import LootCatalog from "/Core/Loot/Catalog"
+import expectNoErrors from "../../../helpers"
+import * as h from "../../Core/Loot/LootHelpers"
+import type LootInstance from "/Data/LootTables"
+
+local function names(list: LootInstance[]): string[]
+    local out: string[] = {}
+    for i, x in ipairs(list) do
+        out[i] = x.name
+    end
+    return out
+end
+
+@test("the groups: Dungeons, Raids, by kind")
+local function groups()
+    local t = h.tables()
+    expect(order.groupOf(t.instances[1])).toBe("dungeon")
+    expect(order.groupOf(t.instances[2])).toBe("raid")
+    expect(order.groupOf(t.instances[3])).toBe("dungeon")
+    expect(order.GROUPS).toEqual({ { key = "dungeon", label = "Dungeons" }, { key = "raid", label = "Raids" } })
+    expectNoErrors()
+end
+
+@test("the orders: level highest or lowest first (none known: last), name, wishlist first")
+local function sorted()
+    local t = h.tables()
+    t.instances[2].kind = "dungeon"
+    local c = LootCatalog.new(t, h.LEVELS)
+    local none = function(): number
+        return 0
+    end
+    expect(names(order.sorted(c, "dungeon", "hi", none))).toEqual({ "Test Keep", "Test Hall", "Test Spire" })
+    expect(names(order.sorted(c, "dungeon", "lo", none))).toEqual({ "Test Hall", "Test Keep", "Test Spire" })
+    expect(names(order.sorted(c, "dungeon", "az", none))).toEqual({ "Test Hall", "Test Keep", "Test Spire" })
+    local wish = function(inst: LootInstance): number
+        return inst.key == "testspire" and 2 or 0
+    end
+    expect(names(order.sorted(c, "dungeon", "wish", wish))).toEqual({ "Test Spire", "Test Keep", "Test Hall" })
+    expectNoErrors()
+end
+
+@test("the words: levels, how many")
+local function words()
+    expect(order.levelText(55, 60)).toBe("55\226\128\14760")
+    expect(order.levelText(60, 60)).toBe("60")
+    expect(order.levelText(nil, nil)).toBeNil()
+    expect(order.plural(1, "boss", "bosses")).toBe("1 boss")
+    expect(order.plural(3, "boss", "bosses")).toBe("3 bosses")
+    expectNoErrors()
+end

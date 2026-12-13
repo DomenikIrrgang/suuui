@@ -1,0 +1,948 @@
+-- Units/LootBrowser/Pages.wowlua
+-- What each page of the instance book shows (design board "Loot browser ·
+-- B"), as a list of entries the window's Book draws (a VirtualList: only
+-- what is in sight is made): the grid of instance cards in their four
+-- groups (or, while searching, the matching items, then the instances where
+-- they drop, then a note of what the search can't reach), an instance's
+-- page (each boss in kill order with its loot as tiles, what most bosses
+-- share, the trash; "No loot known yet" where nothing is known, never a
+-- drop chance; the bosses of a wing in a row under its name, in the index
+-- too), and the tabs as pages in the same style: Crafting (one
+-- profession at a time, by skill band, each item with its materials; the
+-- index chooses the profession; its search: the matching recipes of every
+-- profession, by profession), Factions (by standing), PvP (by rank), Sets (one
+-- faction, rank or set at a time, the index chooses it),
+-- and the Wishlist (by where it drops). A page with an index lists its
+-- sections at the side to jump between them.
+--
+-- Pure: the loot catalog (SuuUI.Loot's), the wishlist and what you have
+-- come in a View; the tests read the entries without a frame. Without the
+-- wishlist (its module off) nothing is wished or owned and the stars stay
+-- away (`canWish`).
+
+import SuuUI from "/Core/API"
+import type LootCatalog, LootWho, LootSource, LootMaterial from "/Core/API"
+import type LootInstance, LootSet, LootProfession from "/Data/LootTables"
+import * as order from "./Order"
+
+local DOT = order.DOT
+
+-- An item's tile: its ID, the line under its name (nil: its kind, "Legs ·
+-- Mail", read from the game as it's drawn), on your wishlist, yours,
+-- whether its star can put it there (the wishlist on), and on the Crafting
+-- page what it takes (its materials, under the name and in its tooltip).
+export type TileData = {
+    id: number,
+    sub?: string,
+    wish: boolean,
+    own: boolean,
+    canWish?: boolean,
+    materials?: LootMaterial[],
+}
+
+-- An instance's card: the line under its name, how many wishlist items
+-- drop there, the foot's words ("No data yet", "3 items known", "2
+-- matching items"), whether nothing is known.
+export type CardData = {
+    key: string,
+    name: string,
+    group: string,
+    line: string,
+    wish: number,
+    foot?: string,
+    none: boolean,
+}
+
+-- One entry: "group" (the grid's group heads; an instance's wing over its
+-- bosses), "head" (a section: a boss,
+-- an instance on the wishlist; `open`: clicking it opens that instance's
+-- page), "sub" (a part of a section: a skill band, a standing), "tiles",
+-- "crafts1" and "crafts2" (tiles with one or two lines of materials under
+-- their names: taller), "cards", "none" (No loot known yet), "note", "gap".
+export type BookEntry = {
+    kind: string,
+    key: string,
+    text?: string,
+    line?: string,
+    wish?: number,
+    open?: string,
+    tiles?: TileData[],
+    cards?: CardData[],
+}
+
+-- An index line: what it says, the entry it jumps to, its wishlist count,
+-- whether nothing is known there; `pick`: a line that chooses what the
+-- page shows instead (a profession, by name: a click hands it to the
+-- window). `heading`: a wing's name over its bosses' lines (no line to
+-- choose), `indent`: a line under one.
+export type IndexEntry = {
+    key: string,
+    label: string,
+    at: number,
+    wish?: number,
+    none?: boolean,
+    pick?: string,
+    heading?: boolean,
+    indent?: boolean,
+}
+
+-- A page: its head (title, line, Back), its entries and
+-- index; `count` the toolbar's words (the grid). An index that chooses
+-- (Crafting's professions): `selected` the line marked (it stays, whatever
+-- is in sight), `indexTitle` its heading (else "Jump to").
+export type BookPage = {
+    id: string,
+    title?: string,
+    line?: string,
+    back?: boolean,
+    entries: BookEntry[],
+    index?: IndexEntry[],
+    count?: string,
+    selected?: string,
+    indexTitle?: string,
+}
+
+-- What a page is made from: the catalog, whether an item is on your
+-- wishlist and yours (the wishlist's: `canWish` while it is on), who
+-- "Usable by me" is for (nil: off), the grid's order, the search typed (the
+-- grid's; on Crafting its own), the profession Crafting shows (by name),
+-- the line chosen in the index of Factions, PvP or Sets (its `pick`; nil
+-- or gone: the first), how many tiles and cards fit a row.
+export type View = {
+    catalog: LootCatalog,
+    canWish: boolean,
+    wished: (id: number) -> boolean,
+    own: (id: number) -> boolean,
+    who?: LootWho,
+    sort: string,
+    query: string,
+    profession?: string,
+    pick?: string,
+    tilesPerRow: number,
+    cardsPerRow: number,
+}
+
+-- the search's matching items shown at most (type more to see the rest)
+export const MAX_FOUND = 48
+
+-- The words for "no loot known" and "nothing you can use".
+export const NONE = "No loot known yet"
+export const NONE_USABLE = "Nothing here you can use"
+
+--------------------------------------------------------------------------------
+-- Building entries
+--------------------------------------------------------------------------------
+
+-- Entries being built, each with a key unique on its page.
+class Builder
+    readonly v: View
+    readonly entries: BookEntry[] = {}
+    readonly index: IndexEntry[] = {}
+    n: number = 0
+
+    constructor(v: View)
+        self.v = v
+    end
+
+    function Add(e: BookEntry): number
+        self.n += 1
+        self.entries[#self.entries + 1] = e
+        return #self.entries
+    end
+
+    -- (none right under a group's head: its rows belong to it)
+    function Gap()
+        local last = self.entries[#self.entries]
+        if last and last.kind ~= "group" then
+            self:Add({ kind = "gap", key = "gap:" .. self.n })
+        end
+    end
+
+    -- Whether `who` (when "Usable by me" is on) can use it.
+    function Usable(id: number): boolean
+        local who = self.v.who
+        return who == nil or self.v.catalog:Usable(id, who)
+    end
+
+    -- The items `who` can use (all when the filter is off).
+    function Shown(ids: number[]): number[]
+        if not self.v.who then
+            return ids
+        end
+        local out: number[] = {}
+        for _, id in ipairs(ids) do
+            if self:Usable(id) then
+                out[#out + 1] = id
+            end
+        end
+        return out
+    end
+
+    -- How many of them are on the wishlist.
+    function Wished(ids: number[]): number
+        local n = 0
+        for _, id in ipairs(ids) do
+            if self.v.wished(id) then
+                n += 1
+            end
+        end
+        return n
+    end
+
+    -- Tiles in rows; `sub(id)` the line under each name (nil: its kind),
+    -- `materials(id)` what each takes (a row as tall as its tile with the
+    -- most lines of them: "crafts1", "crafts2").
+    function Tiles(ids: number[], sub: ((id: number) -> string?)?, materials: ((id: number) -> LootMaterial[]?)?)
+        local per = math.max(1, self.v.tilesPerRow)
+        local row: TileData[] = {}
+        local lines = 0
+        local function flush()
+            self:Add({ kind = lines > 0 and ("crafts" .. lines) or "tiles", key = "tiles:" .. self.n, tiles = row })
+            row = {}
+            lines = 0
+        end
+        for _, id in ipairs(ids) do
+            local mats = materials and materials(id) or nil
+            row[#row + 1] = {
+                id = id,
+                sub = sub and sub(id) or nil,
+                wish = self.v.wished(id),
+                own = self.v.own(id),
+                canWish = self.v.canWish,
+                materials = mats,
+            }
+            if mats then
+                lines = math.max(lines, order.materialLines(#mats))
+            end
+            if #row == per then
+                flush()
+            end
+        end
+        if #row > 0 then
+            flush()
+        end
+    end
+
+    -- A section of items: its head, the tiles, or the none line (nothing
+    -- known; or, with the filter, nothing you can use). Returns the head's
+    -- entry.
+    function Section(key: string, text: string, line: string?, ids: number[], sub: ((id: number) -> string?)?): number
+        self:Gap()
+        local shown = self:Shown(ids)
+        local at = self:Add({ kind = "head", key = key, text = text, line = line, wish = self:Wished(ids) })
+        if #shown > 0 then
+            self:Tiles(shown, sub)
+        else
+            self:Add({ kind = "none", key = key .. ":none", text = #ids > 0 and NONE_USABLE or NONE })
+        end
+        return at
+    end
+
+    -- An index line that chooses what the page shows (its `pick`).
+    function Pick(key: string, label: string, ids: number[], pick: string)
+        self.index[#self.index + 1] = {
+            key = key,
+            label = label,
+            at = 1,
+            wish = self:Wished(ids),
+            none = #ids == 0,
+            pick = pick,
+        }
+    end
+
+    function Index(key: string, label: string, at: number, ids: number[], indent: boolean?)
+        self.index[#self.index + 1] = {
+            key = key,
+            label = label,
+            at = at,
+            wish = self:Wished(ids),
+            none = #ids == 0,
+            indent = indent or nil,
+        }
+    end
+end
+
+-- "14 items · 3 on your wishlist" (nil: neither).
+local function itemsLine(parts: string[], ids: number[], wish: number): string?
+    local out: string[] = {}
+    for _, p in ipairs(parts) do
+        out[#out + 1] = p
+    end
+    if #ids > 0 then
+        out[#out + 1] = order.plural(#ids, "item", "items")
+    end
+    if wish > 0 then
+        out[#out + 1] = wish .. " on your wishlist"
+    end
+    return #out > 0 and table.concat(out, DOT) or nil
+end
+
+--------------------------------------------------------------------------------
+-- The grid
+--------------------------------------------------------------------------------
+
+-- An instance's card.
+export function card(v: View, inst: LootInstance, match: number?): CardData
+    local c = v.catalog
+    local ids = c:InstanceItems(inst)
+    local wish = 0
+    for _, id in ipairs(ids) do
+        if v.wished(id) then
+            wish += 1
+        end
+    end
+    local min, max = c:Levels(inst)
+    local lv = order.levelText(min, max)
+    local parts: string[] = {}
+    if lv then
+        parts[#parts + 1] = "Level " .. lv
+    end
+    if inst.kind == "raid" then
+        parts[#parts + 1] = "raid"
+    end
+    parts[#parts + 1] = order.plural(#inst.bosses, "boss", "bosses")
+    local none = #ids == 0
+    local foot: string? = nil
+    if match then
+        foot = match > 0 and order.plural(match, "matching item", "matching items") or "Its name matches"
+    elseif none then
+        foot = "No data yet"
+    end
+    return {
+        key = inst.key,
+        name = inst.name,
+        group = order.groupOf(inst),
+        line = table.concat(parts, DOT),
+        wish = wish,
+        foot = foot,
+        none = none,
+    }
+end
+
+local function cardRows(b: Builder, key: string, cards: CardData[])
+    local per = math.max(1, b.v.cardsPerRow)
+    local row: CardData[] = {}
+    for _, c in ipairs(cards) do
+        row[#row + 1] = c
+        if #row == per then
+            b:Add({ kind = "cards", key = key .. ":" .. b.n, cards = row })
+            row = {}
+        end
+    end
+    if #row > 0 then
+        b:Add({ kind = "cards", key = key .. ":" .. b.n, cards = row })
+    end
+end
+
+-- The search's note: what it can't reach.
+local function searchNote(v: View, elsewhere: number): string
+    local words: string[] = {}
+    if elsewhere == 0 then
+        words[#words + 1] = "No match in Crafting, Factions or PvP."
+    end
+    local unknown = v.catalog:Unknown()
+    if #unknown > 0 then
+        local names: string[] = {}
+        for _, inst in ipairs(unknown) do
+            names[#names + 1] = inst.name
+        end
+        local list = #names == 1 and names[1] or
+            (table.concat(names, ", ", 1, #names - 1) .. " and " .. names[#names])
+        words[#words + 1] = list .. (#names == 1 and " has" or " have") .. " no loot known yet, so the search can't reach " ..
+            (#names == 1 and "it." or "them.")
+    end
+    return table.concat(words, " ")
+end
+
+-- The start: every instance as a card in its group (or the search's
+-- results while one is typed).
+export function grid(v: View): BookPage
+    local b = Builder.new(v)
+    local c = v.catalog
+    local function wishIn(inst: LootInstance): number
+        local n = 0
+        for _, id in ipairs(c:InstanceItems(inst)) do
+            if v.wished(id) then
+                n += 1
+            end
+        end
+        return n
+    end
+    local function keep(inst: LootInstance): boolean
+        local who = v.who
+        return who == nil or c:UsableIn(inst, who)
+    end
+    local query = v.query:gsub("^%s+", ""):gsub("%s+$", "")
+    if query ~= "" then
+        local r = c:Search(query)
+        local found = b:Shown(r.items)
+        local insts: CardData[] = {}
+        for _, inst in ipairs(r.instances) do
+            if keep(inst) then
+                insts[#insts + 1] = card(v, inst, r.counts[inst.key] or 0)
+            end
+        end
+        if #found > 0 then
+            b:Add({ kind = "group", key = "group:items", text = "Matching items" .. DOT .. #found })
+            local shown: number[] = {}
+            for i = 1, math.min(#found, MAX_FOUND) do
+                shown[i] = found[i]
+            end
+            b:Tiles(shown, function(id: number): string?
+                return c:Where(id)
+            end)
+            if #found > MAX_FOUND then
+                b:Add({ kind = "note", key = "note:more", text = (#found - MAX_FOUND) .. " more: type more of the name." })
+            end
+        end
+        if #insts > 0 then
+            b:Gap()
+            b:Add({ kind = "group", key = "group:insts", text = "Instances where it drops" .. DOT .. #insts })
+            cardRows(b, "cards:found", insts)
+        end
+        if #found == 0 and #insts == 0 then
+            b:Add({ kind = "note", key = "note:nothing", text = "Nothing matches \226\128\156" .. query .. "\226\128\157." })
+        end
+        b:Gap()
+        b:Add({ kind = "note", key = "note:reach", text = searchNote(v, r.elsewhere) })
+        return {
+            id = "grid",
+            entries = b.entries,
+            count = order.plural(#found, "item", "items") .. " in " .. order.plural(#insts, "instance", "instances"),
+        }
+    end
+    local total = 0
+    for _, g in ipairs(order.GROUPS) do
+        local cards: CardData[] = {}
+        for _, inst in ipairs(order.sorted(c, g.key, v.sort, wishIn)) do
+            if keep(inst) then
+                cards[#cards + 1] = card(v, inst)
+            end
+        end
+        if #cards > 0 then
+            b:Gap()
+            b:Add({ kind = "group", key = "group:" .. g.key, text = g.label .. DOT .. #cards })
+            cardRows(b, "cards:" .. g.key, cards)
+            total += #cards
+        end
+    end
+    if total == 0 then
+        b:Add({ kind = "note", key = "note:none", text = "No instance has loot you can use." })
+    end
+    return { id = "grid", entries = b.entries, count = order.plural(total, "instance", "instances") }
+end
+
+--------------------------------------------------------------------------------
+-- An instance's page
+--------------------------------------------------------------------------------
+
+-- How many bosses from the `i`th on are in its wing (one after another).
+local function wingRun(inst: LootInstance, i: number): number
+    local wing = inst.bosses[i].wing
+    local n = 0
+    for k = i, #inst.bosses do
+        if inst.bosses[k].wing ~= wing then
+            break
+        end
+        n += 1
+    end
+    return n
+end
+
+export function instance(v: View, inst: LootInstance): BookPage
+    local b = Builder.new(v)
+    local c = v.catalog
+    local wing: string? = nil
+    for i, boss in ipairs(inst.bosses) do
+        -- a wing's bosses in a row under its name (here and in the index)
+        local w = boss.wing
+        if w and w ~= wing then
+            b:Gap()
+            local key = "wing:" .. i
+            local at = b:Add({ kind = "group", key = key, text = w .. DOT .. order.plural(wingRun(inst, i), "boss", "bosses") })
+            b.index[#b.index + 1] = { key = key, label = w, at = at, heading = true }
+        end
+        wing = w
+        local line = itemsLine({}, boss.items, b:Wished(boss.items))
+        local at = b:Section("boss:" .. i, boss.name, line, boss.items)
+        b:Index("boss:" .. i, boss.name, at, boss.items, w ~= nil)
+    end
+    if #inst.shared > 0 then
+        local at = b:Section(
+            "shared",
+            "Shared loot",
+            itemsLine({ "From most of its bosses" }, inst.shared, b:Wished(inst.shared)),
+            inst.shared
+        )
+        b:Index("shared", "Shared loot", at, inst.shared)
+    end
+    local at = b:Section("trash", "Trash", itemsLine({ "Any other creature here" }, inst.trash, b:Wished(inst.trash)), inst.trash)
+    b:Index("trash", "Trash", at, inst.trash)
+    -- the head: what it is, its levels, how many bosses, what's known
+    local ids = c:InstanceItems(inst)
+    local parts: string[] = { inst.kind == "raid" and "Raid" or "Dungeon" }
+    local lv = order.levelText(c:Levels(inst))
+    if lv then
+        parts[#parts + 1] = "Recommended level " .. lv
+    end
+    parts[#parts + 1] = order.plural(#inst.bosses, "boss", "bosses")
+    if #ids == 0 then
+        parts[#parts + 1] = "no loot known yet"
+    end
+    local wish = b:Wished(ids)
+    if wish > 0 then
+        parts[#parts + 1] = wish .. " on your wishlist"
+    end
+    return {
+        id = "inst:" .. inst.key,
+        title = inst.name,
+        line = table.concat(parts, DOT),
+        back = true,
+        entries = b.entries,
+        index = b.index,
+    }
+end
+
+--------------------------------------------------------------------------------
+-- The tabs
+--------------------------------------------------------------------------------
+
+-- The profession Crafting shows: the one chosen (by name), else the first.
+export function professionOf(v: View): LootProfession?
+    local list = v.catalog:Professions()
+    for _, p in ipairs(list) do
+        if p.name == v.profession then
+            return p
+        end
+    end
+    return list[1]
+end
+
+-- The first of your professions (their skill lines, in the game's order)
+-- that the catalog knows, by name (nil: none).
+export function firstOwn(c: LootCatalog, lines: number[]): string?
+    for _, line in ipairs(lines) do
+        for _, p in ipairs(c:Professions()) do
+            if p.skillLine == line then
+                return p.name
+            end
+        end
+    end
+    return nil
+end
+
+-- A crafted item's tile: the skill it asks under its name, its materials.
+local function craftTiles(b: Builder, p: LootProfession, ids: number[], skill: { [number]: number })
+    b:Tiles(ids, function(id: number): string?
+        return "Skill " .. tostring(skill[id] or 1)
+    end, function(id: number): LootMaterial[]?
+        return b.v.catalog:Materials(id, p.name)
+    end)
+end
+
+-- The skills `p` asks for its items, by item.
+local function skillsOf(p: LootProfession): { [number]: number }
+    local out: { [number]: number } = {}
+    for i, id in ipairs(p.items) do
+        out[id] = out[id] or p.skill[i] or 1
+    end
+    return out
+end
+
+-- Crafting's search: the recipes whose item's name holds the text, of
+-- every profession, a section each (the index jumps between them).
+local function craftingSearch(v: View, query: string): BookPage
+    local b = Builder.new(v)
+    local q = query:lower()
+    local found = 0
+    for _, p in ipairs(v.catalog:Professions()) do
+        local ids: number[] = {}
+        for _, id in ipairs(p.items) do
+            local name = v.catalog:Item(id).name
+            if name and name:lower():find(q, 1, true) then
+                ids[#ids + 1] = id
+            end
+        end
+        local shown = b:Shown(ids)
+        if #shown > 0 then
+            b:Gap()
+            local key = "prof:" .. p.name
+            local at = b:Add({
+                kind = "head",
+                key = key,
+                text = p.name,
+                line = itemsLine({}, shown, b:Wished(shown)),
+                wish = b:Wished(shown),
+            })
+            b:Index(key, p.name, at, shown)
+            craftTiles(b, p, shown, skillsOf(p))
+            found += #shown
+        end
+    end
+    if found == 0 then
+        b:Add({ kind = "note", key = "note:nothing", text = "No recipe makes anything named \226\128\156" .. query .. "\226\128\157." })
+    end
+    return {
+        id = "crafting:search",
+        title = "Crafting",
+        line = order.plural(found, "matching recipe", "matching recipes") .. " in " ..
+            order.plural(#b.index, "profession", "professions"),
+        entries = b.entries,
+        index = b.index,
+    }
+end
+
+-- What the professions make: one profession at a time (the index chooses
+-- it), by skill band, the skill and the materials with each item; while a
+-- search is typed, the matching recipes of every profession.
+export function crafting(v: View): BookPage
+    local query = v.query:gsub("^%s+", ""):gsub("%s+$", "")
+    if query ~= "" then
+        return craftingSearch(v, query)
+    end
+    local b = Builder.new(v)
+    local total = 0
+    local chosen = professionOf(v)
+    for _, p in ipairs(v.catalog:Professions()) do
+        total += #p.items
+        b.index[#b.index + 1] = {
+            key = "prof:" .. p.name,
+            label = p.name,
+            at = 1,
+            wish = b:Wished(p.items),
+            none = #p.items == 0,
+            pick = p.name,
+        }
+    end
+    if chosen then
+        local p = chosen
+        b:Add({
+            kind = "head",
+            key = "prof:" .. p.name,
+            text = p.name,
+            line = itemsLine({}, p.items, b:Wished(p.items)),
+            wish = b:Wished(p.items),
+        })
+        local any = false
+        for bi, band in ipairs(order.BANDS) do
+            local ids: number[] = {}
+            local skill: { [number]: number } = {}
+            for i, id in ipairs(p.items) do
+                local s = p.skill[i] or 1
+                if s >= band.from and s <= band.to then
+                    ids[#ids + 1] = id
+                    skill[id] = s
+                end
+            end
+            local shown = b:Shown(ids)
+            if #shown > 0 then
+                any = true
+                b:Add({
+                    kind = "sub",
+                    key = "prof:" .. p.name .. ":" .. bi,
+                    text = band.label .. DOT .. "skill " .. band.from .. order.DASH .. band.to,
+                })
+                craftTiles(b, p, shown, skill)
+            end
+        end
+        if not any then
+            b:Add({ kind = "none", key = "prof:none", text = #p.items > 0 and NONE_USABLE or NONE })
+        end
+    end
+    return {
+        id = "crafting:" .. (chosen and chosen.name or ""),
+        title = "Crafting",
+        line = "What the professions make" .. DOT .. order.plural(total, "recipe", "recipes"),
+        entries = b.entries,
+        index = b.index,
+        selected = chosen and ("prof:" .. chosen.name) or nil,
+        indexTitle = "PROFESSIONS",
+    }
+end
+
+-- "Sold by Argent Quartermaster Hasana, Tirisfal Glades, and 2 more".
+local function vendorsLine(v: View, vendors: number[]): string?
+    local first = vendors[1]
+    if not first then
+        return nil
+    end
+    local name, zone = v.catalog:Vendor(first)
+    if not name then
+        return nil
+    end
+    local words = "Sold by " .. name
+    if zone and zone ~= "" then
+        words = words .. ", " .. zone
+    end
+    if #vendors > 1 then
+        words = words .. ", and " .. (#vendors - 1) .. " more"
+    end
+    return words
+end
+
+-- Which of a page's choices it shows: the one picked, else the first
+-- (nil: none).
+local function chosenOf(v: View, picks: string[]): string?
+    for _, p in ipairs(picks) do
+        if p == v.pick then
+            return p
+        end
+    end
+    return picks[1]
+end
+
+-- The factions' items: one faction at a time (the index chooses it), by
+-- the standing each asks.
+export function factions(v: View): BookPage
+    local b = Builder.new(v)
+    local names: string[] = {}
+    for _, fac in ipairs(v.catalog:Factions()) do
+        names[#names + 1] = fac.name
+    end
+    local chosen = chosenOf(v, names)
+    for _, fac in ipairs(v.catalog:Factions()) do
+        local all: number[] = {}
+        for _, st in ipairs(fac.standings) do
+            for _, id in ipairs(st.items) do
+                all[#all + 1] = id
+            end
+        end
+        b:Pick("fac:" .. fac.name, fac.name, all, fac.name)
+        if fac.name == chosen then
+            b:Add({
+                kind = "head",
+                key = "fac:" .. fac.name,
+                text = fac.name,
+                line = vendorsLine(v, fac.vendors),
+                wish = b:Wished(all),
+            })
+            local any = false
+            for si, st in ipairs(fac.standings) do
+                local shown = b:Shown(st.items)
+                if #shown > 0 then
+                    any = true
+                    b:Add({ kind = "sub", key = "fac:" .. fac.name .. ":" .. si, text = SuuUI.Loot.STANDINGS[st.standing] or "Friendly" })
+                    b:Tiles(shown)
+                end
+            end
+            if not any then
+                b:Add({ kind = "none", key = "fac:none", text = #all > 0 and NONE_USABLE or NONE })
+            end
+        end
+    end
+    return {
+        id = "factions:" .. (chosen or ""),
+        title = "Factions",
+        line = "What their quartermasters sell, by the standing it asks",
+        entries = b.entries,
+        index = b.index,
+        selected = chosen and ("fac:" .. chosen) or nil,
+        indexTitle = "FACTIONS",
+    }
+end
+
+-- The PvP ranks' items: one rank at a time (the index chooses it).
+export function pvp(v: View): BookPage
+    local b = Builder.new(v)
+    local picks: string[] = {}
+    for _, r in ipairs(v.catalog:Ranks()) do
+        picks[#picks + 1] = tostring(r.rank)
+    end
+    local chosen = chosenOf(v, picks)
+    for _, r in ipairs(v.catalog:Ranks()) do
+        local key = "rank:" .. r.rank
+        b:Pick(key, "Rank " .. r.rank, r.items, tostring(r.rank))
+        if tostring(r.rank) == chosen then
+            b:Section(key, "Rank " .. r.rank, itemsLine({}, r.items, b:Wished(r.items)), r.items)
+        end
+    end
+    return {
+        id = "pvp:" .. (chosen or ""),
+        title = "PvP",
+        line = "What each honor rank lets you buy",
+        entries = b.entries,
+        index = b.index,
+        selected = chosen and ("rank:" .. chosen) or nil,
+        indexTitle = "RANKS",
+    }
+end
+
+-- Where a set comes from, in words: "Scholomance", "Tailoring", "Argent
+-- Dawn", "PvP".
+export function setFrom(v: View, s: LootSet): string?
+    local out: string[] = {}
+    for _, from in ipairs(s.from) do
+        local prof = from:match("^crafting:(.+)$")
+        local fac = tonumber(from:match("^faction:(%d+)$") or "")
+        if prof then
+            out[#out + 1] = prof
+        elseif fac then
+            for _, f in ipairs(v.catalog:Factions()) do
+                if f.id == fac then
+                    out[#out + 1] = f.name
+                end
+            end
+        elseif from == "pvp" then
+            out[#out + 1] = "PvP"
+        else
+            local inst = v.catalog:Instance(from)
+            out[#out + 1] = inst and inst.name or from
+        end
+    end
+    return #out > 0 and table.concat(out, ", ") or nil
+end
+
+-- The item sets, by name: one set at a time (the index chooses it; a set
+-- with nothing you can use left out of it while "Usable by me" is on).
+export function sets(v: View): BookPage
+    local b = Builder.new(v)
+    local ids: number[] = {}
+    for id in pairs(v.catalog:Sets()) do
+        ids[#ids + 1] = id
+    end
+    local all = v.catalog:Sets()
+    table.sort(ids, function(x: number, y: number): boolean
+        local a, c = assert(all[x]), assert(all[y])
+        if a.name ~= c.name then
+            return a.name < c.name
+        end
+        return x < y
+    end)
+    local listed: number[] = {}
+    local picks: string[] = {}
+    for _, id in ipairs(ids) do
+        if #b:Shown(assert(all[id]).items) > 0 then
+            listed[#listed + 1] = id
+            picks[#picks + 1] = tostring(id)
+        end
+    end
+    local chosen = chosenOf(v, picks)
+    for _, id in ipairs(listed) do
+        local s = assert(all[id])
+        b:Pick("set:" .. id, s.name, s.items, tostring(id))
+        if tostring(id) == chosen then
+            local have = 0
+            for _, item in ipairs(s.items) do
+                if v.own(item) then
+                    have += 1
+                end
+            end
+            local parts: string[] = {}
+            local from = setFrom(v, s)
+            if from then
+                parts[#parts + 1] = from
+            end
+            parts[#parts + 1] = order.plural(#s.items, "piece", "pieces") .. (have > 0 and (", you have " .. have) or "")
+            b:Section("set:" .. id, s.name, table.concat(parts, DOT), s.items)
+        end
+    end
+    if not chosen then
+        b:Add({ kind = "none", key = "set:none", text = #ids > 0 and NONE_USABLE or NONE })
+    end
+    return {
+        id = "sets:" .. (chosen or ""),
+        title = "Sets",
+        line = "Item sets and where their pieces come from",
+        entries = b.entries,
+        index = b.index,
+        selected = chosen and ("set:" .. chosen) or nil,
+        indexTitle = "SETS",
+    }
+end
+
+--------------------------------------------------------------------------------
+-- The wishlist
+--------------------------------------------------------------------------------
+
+-- A part of the wishlist's page: an instance's items (and its bosses'
+-- names), or Crafting, Factions, PvP, not known where.
+type Part = { key: string, label: string, inst?: LootInstance, ids: number[], bosses: string[] }
+
+-- The wishlist's items by where they come from: an instance's section per
+-- instance (most items first), then Crafting, Factions, PvP, and what isn't
+-- known to come from anywhere. `whose`: the list's owner's name (nil:
+-- yours).
+export function wishlist(v: View, items: number[], whose: string?): BookPage
+    local b = Builder.new(v)
+    local c = v.catalog
+    local parts: { [string]: Part } = {}
+    local inOrder: Part[] = {}
+    local function part(key: string, label: string, inst: LootInstance?): Part
+        local p = parts[key]
+        if not p then
+            p = { key = key, label = label, inst = inst, ids = {}, bosses = {} }
+            parts[key] = p
+            inOrder[#inOrder + 1] = p
+        end
+        return p
+    end
+    for _, id in ipairs(items) do
+        local s: LootSource? = c:Sources(id)[1]
+        local inst = s and s.inst
+        local p: Part
+        if s and inst then
+            p = part("inst:" .. inst.key, inst.name, inst)
+            local boss = s.kind == "boss" and s.boss and s.boss.name or (s.kind == "trash" and "Trash" or "Most bosses")
+            local known = false
+            for _, n in ipairs(p.bosses) do
+                known = known or n == boss
+            end
+            if not known then
+                p.bosses[#p.bosses + 1] = boss
+            end
+        elseif s and s.kind == "craft" then
+            p = part("craft", "Crafting")
+        elseif s and s.kind == "faction" then
+            p = part("faction", "Factions")
+        elseif s and s.kind == "pvp" then
+            p = part("pvp", "PvP")
+        else
+            p = part("other", "Not known where")
+        end
+        p.ids[#p.ids + 1] = id
+    end
+    local rank: { [string]: number } = { craft = 1, faction = 2, pvp = 3, other = 4 }
+    table.sort(inOrder, function(x: Part, y: Part): boolean
+        local rx, ry = rank[x.key] or 0, rank[y.key] or 0
+        if rx ~= ry then
+            return rx < ry
+        end
+        if #x.ids ~= #y.ids then
+            return #x.ids > #y.ids
+        end
+        return x.label < y.label
+    end)
+    for _, p in ipairs(inOrder) do
+        local inst = p.inst
+        local words = tostring(#p.ids)
+        if #p.bosses > 0 then
+            local shown: string[] = {}
+            for i = 1, math.min(3, #p.bosses) do
+                shown[i] = p.bosses[i]
+            end
+            words = words .. DOT .. table.concat(shown, ", ") .. (#p.bosses > 3 and (" and " .. (#p.bosses - 3) .. " more") or "")
+        end
+        b:Gap()
+        local at = b:Add({ kind = "head", key = p.key, text = p.label, line = words, open = inst and inst.key or nil })
+        b:Tiles(p.ids, function(id: number): string?
+            return c:Where(id) or "Not known where"
+        end)
+        b.index[#b.index + 1] = { key = p.key, label = p.label, at = at, wish = #p.ids }
+    end
+    if #items == 0 then
+        b:Add({
+            kind = "note",
+            key = "note:empty",
+            text = whose and (whose .. "'s wishlist is empty.") or
+                "Your wishlist is empty: click the star on an item's corner, or right-click it and Add to wishlist.",
+        })
+    end
+    local owner = whose or "you"
+    return {
+        id = "wishlist",
+        title = "Wishlist",
+        line = order.plural(#items, "item", "items") .. " for " .. owner .. DOT .. "by where they drop",
+        entries = b.entries,
+        index = b.index,
+    }
+end
