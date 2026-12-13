@@ -326,6 +326,45 @@ local function noTreeIsDps()
     expect(roles.current()).toBe(roles.Role.Damager)
 end
 
+@test("detected: the chosen role, else the talents', never the group's; nil with neither")
+local function detected()
+    mock.fake("UnitGroupRolesAssigned", function(_: string): string
+        return "HEALER"
+    end)
+    noTalents()
+    expect(roles.talentRole()).toBeNil()
+    expect(roles.detected()).toBeNil()
+    points(0, 9, 0)
+    local Role = roles.Role
+    local secondTree: { [string]: roles.Role } = {
+        DRUID = Role.Damager,
+        PALADIN = Role.Tank,
+        PRIEST = Role.Healer,
+        SHAMAN = Role.Damager,
+        WARRIOR = Role.Damager,
+    }
+    local byTalents = secondTree[CLASS] or Role.Damager
+    expect(roles.talentRole()).toBe(byTalents)
+    expect(roles.detected()).toBe(byTalents)
+    profiles.setChosenRole("TANK")
+    expect(roles.detected()).toBe(Role.Tank)
+    -- current still prefers the chosen role, then the group's
+    expect(roles.current()).toBe(Role.Tank)
+    profiles.setChosenRole("auto")
+    expect(roles.current()).toBe(Role.Healer)
+end
+
+@test("Set my group role: on unless the account says off")
+local function setsGroupRole()
+    expect(roles.setsGroupRole()).toBe(true)
+    roles.setSetsGroupRole(false)
+    expect(settings.account("setGroupRole")).toBe("off")
+    expect(roles.setsGroupRole()).toBe(false)
+    roles.setSetsGroupRole(true)
+    expect(settings.account("setGroupRole")).toBeNil()
+    expect(roles.setsGroupRole()).toBe(true)
+end
+
 @test("labels for the three roles")
 local function labels()
     expect(roles.LABEL).toEqual({

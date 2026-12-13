@@ -1,0 +1,175 @@
+-- Core/Roles for a druid (tests/profiles/druid.json): a Feral druid with a
+-- bear talent (Natural Reaction, Lacerate or Primal Bite) is a tank, else
+-- damage; the other trees go by the tree. The emulator's recorded druid
+-- (config 22147) has 12 points in Restoration; its trees are changed with
+-- mock.setTraitRanks. Its tree has no Lacerate node: Lacerate is read as a
+-- spell the character knows (IsPlayerSpell), the scan's fallback.
+
+import test, expect, afterEach, config from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as DB from "/Core/DB"
+import * as roles from "/Core/Roles"
+import * as settings from "/Core/Settings"
+import * as groupRole from "/Core/Roles/GroupRole"
+import internal assignedRole from "/Core/Roles/GroupRole"
+import * as roleProbe from "/Diagnostics/RoleProbe"
+import expectNoErrors from "../../helpers"
+
+config({ profile = "druid" })
+
+-- The recorded druid's nodes: Feral (posX 5020-6820) and Balance (1020-2820).
+const NATURAL_REACTION = 104954
+const PRIMAL_BITE = 104949
+const THICK_HIDE = 104942
+const FERAL_NODES = { 104938, 104939, 104953 }
+const BALANCE_NODES = { 104923, 104924, 104932, 104933 }
+
+local function config22147(): number
+    return assert(C_ClassTalents.GetActiveConfigID())
+end
+
+-- Ranks by node, then the talents read again (as the game's event does).
+local function ranks(byNode: { [number]: number })
+    mock.setTraitRanks(config22147(), byNode)
+    mock.fireEvent("TRAIT_CONFIG_UPDATED", config22147())
+end
+
+-- 15 points in Feral, more than Restoration's 12.
+local function feral(extra: { [number]: number }?)
+    local r: { [number]: number } = {}
+    for _, n in ipairs(FERAL_NODES) do
+        r[n] = 5
+    end
+    for n, v in pairs(extra or {}) do
+        r[n] = v
+    end
+    ranks(r)
+end
+
+@afterEach
+local function reset()
+    local r: { [number]: number } = { [NATURAL_REACTION] = 0, [PRIMAL_BITE] = 0, [THICK_HIDE] = 0 }
+    for _, n in ipairs(FERAL_NODES) do
+        r[n] = 0
+    end
+    for _, n in ipairs(BALANCE_NODES) do
+        r[n] = 0
+    end
+    ranks(r)
+    if IsInGroup() then
+        if assignedRole() ~= "NONE" then
+            UnitSetRole("player", "NONE")
+        end
+        mock.group:leave()
+    end
+    settings.profiles.setChosenRole("auto")
+    mock.advanceTime(groupRole.JOIN_WINDOW + groupRole.LOGIN_GRACE + 1)
+end
+
+@test("Restoration as recorded: Healer")
+local function resto()
+    expect(roles.spec()).toBe(3)
+    expect(roles.talentRole()).toBe(roles.Role.Healer)
+    expectNoErrors()
+end
+
+@test("Feral without a bear talent: DPS; Thick Hide doesn't count")
+local function feralNone()
+    feral()
+    expect(roles.spec()).toBe(2)
+    expect(roles.talentRole()).toBe(roles.Role.Damager)
+    feral({ [THICK_HIDE] = 3 })
+    expect(roles.talentRole()).toBe(roles.Role.Damager)
+    expectNoErrors()
+end
+
+@test("Feral with Natural Reaction: Tank, from its first rank")
+local function naturalReaction()
+    feral({ [NATURAL_REACTION] = 1 })
+    expect(roles.talentRole()).toBe(roles.Role.Tank)
+    expect(roles.detected()).toBe(roles.Role.Tank)
+    local role, source = roles.current()
+    expect(role).toBe(roles.Role.Tank)
+    expect(source).toBe(roles.RoleSource.Talents)
+    expectNoErrors()
+end
+
+@test("Feral with Primal Bite: Tank")
+local function primalBite()
+    feral({ [PRIMAL_BITE] = 1 })
+    expect(roles.talentRole()).toBe(roles.Role.Tank)
+    expectNoErrors()
+end
+
+@test("a bear talent in another tree's spec: the tree decides")
+local function otherTrees()
+    -- Restoration (12) ahead of 1 point in Feral
+    ranks({ [NATURAL_REACTION] = 1 })
+    expect(roles.spec()).toBe(3)
+    expect(roles.talentRole()).toBe(roles.Role.Healer)
+    -- Balance (20) ahead
+    local r: { [number]: number } = {}
+    for _, n in ipairs(BALANCE_NODES) do
+        r[n] = 5
+    end
+    ranks(r)
+    expect(roles.spec()).toBe(1)
+    expect(roles.talentRole()).toBe(roles.Role.Damager)
+    expectNoErrors()
+end
+
+@test("the bear check is cached with the points until a talent event")
+local function cached()
+    feral()
+    expect(roles.talentRole()).toBe(roles.Role.Damager)
+    mock.setTraitRanks(config22147(), { [NATURAL_REACTION] = 1 })
+    expect(roles.talentRole()).toBe(roles.Role.Damager)
+    mock.fireEvent("PLAYER_TALENT_UPDATE")
+    expect(roles.talentRole()).toBe(roles.Role.Tank)
+    -- unlearned
+    mock.setTraitRanks(config22147(), { [NATURAL_REACTION] = 0 })
+    roles.talentsChanged()
+    expect(roles.talentRole()).toBe(roles.Role.Damager)
+    expectNoErrors()
+end
+
+@test("talentRanks: the bear talents' nodes and ranks (no Lacerate node in the recorded tree)")
+local function talentRanks()
+    feral({ [NATURAL_REACTION] = 2 })
+    expect(roles.talentRanks(roles.BEAR_TALENTS)).toEqual({ [417051] = 2, [407995] = 0 })
+    expectNoErrors()
+end
+
+@test("joining a group as a bear: Set my group role makes you a tank")
+local function joinsAsTank()
+    feral({ [PRIMAL_BITE] = 1 })
+    mock.group:add(mock.spawnUnit({ name = "Member1", player = true, reaction = "friendly" }))
+    mock.advanceTime(groupRole.SETTLE + 0.1)
+    expect(assignedRole()).toBe("TANK")
+    expectNoErrors()
+end
+
+@test("/suu probe role: each bear talent as the game and the node scan read it")
+local function probe()
+    feral({ [NATURAL_REACTION] = 1 })
+    roleProbe.command("")
+    local detect = (DB.probe.role :: any).detect
+    expect(detect.talentRole).toBe("TANK")
+    expect(detect.detected).toBe("TANK")
+    expect(detect.spec).toBe("2 (0/16/12)")
+    expect(detect.bearTalents["Natural Reaction"]).toBe("417051: IsPlayerSpell false, IsSpellKnown false, node ranks 1")
+    expect(detect.bearTalents["Lacerate"]).toBe("1328617: IsPlayerSpell false, IsSpellKnown false, node not found")
+    mock.advanceTime(5)
+    expectNoErrors()
+end
+
+-- (last: a spell learned stays learned)
+@test("Feral with Lacerate, known as a spell (no node teaches it here): Tank")
+local function lacerate()
+    feral()
+    expect(roles.talentRole()).toBe(roles.Role.Damager)
+    mock.player:learn(1328617)
+    mock.fireEvent("TRAIT_CONFIG_UPDATED", config22147())
+    expect(roles.talentRole()).toBe(roles.Role.Tank)
+    expectNoErrors()
+end
