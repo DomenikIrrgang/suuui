@@ -1,9 +1,9 @@
--- Units/Tooltips/Writs: a Craftsman's Writ's quest from QuestieDB's data;
--- on its item tooltip, wherever it shows (an item, a bag slot, a chat link,
--- an auction house row's key), whether this character has done it (the
--- quest turned in, through the emulated game's quest giver) or not yet
--- (OTHER_WRIT: never turned in here, the quest staying done once a test
--- turned it in):
+-- Units/Tooltips/Writs: a Craftsman's Writ's quest from QuestieDB's data
+-- (SuuUI.WritQuest, Core/Writs); on its item tooltip, wherever it shows (an
+-- item, a bag slot, a chat link, an auction house row's key), whether this
+-- character has done it (the quest turned in, through the emulated game's
+-- quest giver) or not yet (OTHER_WRIT: never turned in here, the quest
+-- staying done once a test turned it in):
 -- beside the writ's tier, on that row's right, else a line at the bottom;
 -- nothing on any other item; off by the setting and while the module is off.
 -- The emulated client doesn't know Forever's writ text (its writ tooltip has
@@ -150,10 +150,10 @@ end
 
 @test("a writ's quest from the data; any other item none")
 local function mapping()
-    expect(writs.questOf(WRIT)).toBe(QUEST)
-    expect(writs.questOf(POTION)).toBeNil()
+    expect(SuuUI.WritQuest(WRIT)).toBe(QUEST)
+    expect(SuuUI.WritQuest(POTION)).toBeNil()
     -- the old dash writs aren't among them
-    expect(writs.questOf(22619)).toBeNil()
+    expect(SuuUI.WritQuest(22619)).toBeNil()
     expect((writs.lineFor({ id = POTION }))).toBeNil()
     expect((writs.lineFor({}))).toBeNil()
     expect((writs.lineFor(nil))).toBeNil()
@@ -161,14 +161,14 @@ end
 
 @test("not turned in: 'not completed yet' in fel; turned in: 'already completed' in ember; another item no line")
 local function completion()
-    expect(writs.isCompleted(QUEST)).toBe(false)
+    expect(SuuUI.IsQuestCompleted(QUEST)).toBe(false)
     local line = assert(itemLine(WRIT), "no writ line")
     expect(line.text).toBe(writs.NOT_COMPLETED)
     expect(hasColor(line.fs, "fel")).toBe(true)
     expect(itemLine(POTION)).toBeNil()
     turnIn()
     expect(C_QuestLog.IsQuestFlaggedCompleted(QUEST)).toBe(true)
-    expect(writs.isCompleted(QUEST)).toBe(true)
+    expect(SuuUI.IsQuestCompleted(QUEST)).toBe(true)
     line = assert(itemLine(WRIT), "no writ line")
     expect(line.text).toBe(writs.COMPLETED)
     expect(hasColor(line.fs, "ember-text")).toBe(true)
@@ -218,27 +218,18 @@ local function hidden()
     expect(writs.addLine(tip, { id = POTION })).toBe(false)
 end
 
-@test("the game's answer unread: no line (C_QuestLog's, else the older global; secret or failing)")
+@test("the game's answer unread (failing, secret): no line (Core/Writs tests the answers)")
 local function unanswered()
     mock.stub(C_QuestLog, "IsQuestFlaggedCompleted", function(_: number): boolean
         error("not now")
     end)
-    expect(writs.isCompleted(QUEST)).toBeNil()
+    expect(SuuUI.IsQuestCompleted(QUEST)).toBeNil()
     expect(itemLine(WRIT)).toBeNil()
-    -- no C_QuestLog's: the older global (1 or nil); neither: no answer
-    mock.setField(C_QuestLog, "IsQuestFlaggedCompleted", nil)
-    mock.setField(_G, "IsQuestFlaggedCompleted", function(id: number): number?
-        return id == QUEST and 1 or nil
-    end)
-    expect(writs.isCompleted(QUEST)).toBe(true)
-    expect(writs.isCompleted(94212)).toBe(false)
-    mock.setField(_G, "IsQuestFlaggedCompleted", nil)
-    expect(writs.isCompleted(QUEST)).toBeNil()
-    -- a secret answer: none
     mock.setField(C_QuestLog, "IsQuestFlaggedCompleted", function(_: number): unknown
         return mock.secret(true)
     end)
-    expect(writs.isCompleted(QUEST)).toBeNil()
+    expect(itemLine(WRIT)).toBeNil()
+    expect(writs.addLine(GameTooltip, { id = WRIT })).toBe(false)
 end
 
 @test("beside the tier: 'Not completed' in fel on the tier row's right, no line added; turned in: 'Completed' in ember")

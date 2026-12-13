@@ -17,7 +17,7 @@ import * as itemData from "wowlua:item"
 import trimmed, keyInfo, qualityToken, keyTooltip, QUALITY, sorts from "./Common"
 import TableRow, AuctionTable, ROW_H from "./Tables"
 import ItemView from "./ItemView"
-import WritRow, TIERS from "./Writs"
+import WritRow, TIERS, COMPLETION from "./Writs"
 import type HistoryRow from "./History"
 import type AuctionHouseModule from "../AuctionHouse"
 
@@ -230,8 +230,10 @@ export class BuyPage extends Frame
     listed: BrowseResultInfo[] = {}
     firstDrawn: number = 0
     lastDrawn: number = -1
-    -- the Writs (AuctionHouse/Writs): their tier, their table
+    -- the Writs (AuctionHouse/Writs): their tier, whether this character
+    -- has turned them in, their table
     readonly tierBar: Segmented<string>
+    readonly doneBar: Segmented<string>
     readonly writs: AuctionTable<WritRow>
     readonly empty: Text
     readonly more: SuuButton
@@ -432,7 +434,8 @@ export class BuyPage extends Frame
         self.results.onSort = function(key: string)
             m:SortBy(key)
         end
-        -- the Writs: the tier above their table (cheapest total first)
+        -- the Writs: the tier and the completion above their table
+        -- (cheapest total first)
         local tiers: { value: string, label: string }[] = { { value = "all", label = "All" } }
         for _, tier in ipairs(TIERS) do
             tiers[#tiers + 1] = { value = tier, label = tier }
@@ -447,6 +450,20 @@ export class BuyPage extends Frame
         })
         self.tierBar:SetPoint("TOPLEFT")
         self.tierBar:Hide()
+        -- beside the tier: all, the ones this character hasn't turned in,
+        -- the ones it has
+        self.doneBar = UI.Segmented(main, {
+            options = COMPLETION,
+            value = "all",
+            onChange = function(v: string)
+                m.writDone = v
+                m:Refresh()
+            end,
+        })
+        SuuUI.Layout.Follow(self, function()
+            self.doneBar:SetPoint("LEFT", self.tierBar, "RIGHT", S["space-5"], 0)
+        end)
+        self.doneBar:Hide()
         self.writs = AuctionTable.new(main, {
             { label = "Writ for", sort = "name" },
             { label = "Tier", w = 80, sort = "tier" },

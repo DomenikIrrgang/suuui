@@ -1,0 +1,98 @@
+-- Core/Writs: the quest a Craftsman's Writ starts (QuestieDB's data), and
+-- whether this character has turned a quest in: false before, true once
+-- turned in through the emulated game's quest giver; nil when the game
+-- doesn't answer (failing, secret, neither function there). The same
+-- through the public API (SuuUI.WritQuest, SuuUI.IsQuestCompleted).
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import SuuUI from "/Core/API"
+import * as writs from "/Core/Writs"
+import expectNoErrors from "../../helpers"
+
+-- "Craftsman's Writ: Lesser Mana Potion" and the quest it starts (Forever's
+-- own IDs: the data maps them); another writ's quest, never turned in.
+const WRIT = 264013
+const QUEST = 94213
+const OTHER_QUEST = 94212
+
+local function settle()
+    mock.advanceTime(0.5)
+    mock.advanceFrames(3)
+end
+
+-- The quest taken from a giver and turned in, as in the game (Auto quests
+-- may take either step itself).
+local function turnIn()
+    local giver = mock.spawnUnit({ name = "Artisan Tamsin", level = 30, reaction = "friendly", distance = 3 })
+    mock.defineQuest(QUEST, {
+        title = "Lesser Mana Potion",
+        text = "Bring a potion, $N.",
+        objective = "A potion.",
+        giver = giver,
+        level = 20,
+        header = "Crafting",
+        progress = "Have you got it?",
+        completion = "Well made.",
+    })
+    mock.player:interact(giver)
+    settle()
+    AcceptQuest()
+    settle()
+    mock.player:interact(giver)
+    settle()
+    CompleteQuest()
+    settle()
+    GetQuestReward(1)
+    settle()
+    mock.advanceTime(1)
+    mock.advanceFrames(3)
+end
+
+@afterEach
+local function cleanup()
+    expectNoErrors()
+end
+
+@test("a writ's quest from the data; any other item none, the old dash writs neither")
+local function mapping()
+    expect(writs.writQuest(WRIT)).toBe(QUEST)
+    expect(writs.writQuest(990501)).toBeNil()
+    expect(writs.writQuest(22619)).toBeNil()
+    expect(SuuUI.WritQuest(WRIT)).toBe(QUEST)
+    expect(SuuUI.WritQuest(990501)).toBeNil()
+end
+
+@test("a quest not turned in: false; turned in at its giver: true (the API's the same)")
+local function completion()
+    expect(writs.isQuestCompleted(QUEST)).toBe(false)
+    expect(SuuUI.IsQuestCompleted(QUEST)).toBe(false)
+    turnIn()
+    expect(C_QuestLog.IsQuestFlaggedCompleted(QUEST)).toBe(true)
+    expect(writs.isQuestCompleted(QUEST)).toBe(true)
+    expect(SuuUI.IsQuestCompleted(QUEST)).toBe(true)
+    expect(writs.isQuestCompleted(OTHER_QUEST)).toBe(false)
+end
+
+@test("the game's answer unread: nil (C_QuestLog's failing or secret; without it the older global, 1 or nil; neither)")
+local function unanswered()
+    mock.stub(C_QuestLog, "IsQuestFlaggedCompleted", function(_: number): boolean
+        error("not now")
+    end)
+    expect(writs.isQuestCompleted(QUEST)).toBeNil()
+    -- no C_QuestLog's: the older global (1 or nil); neither: no answer
+    mock.setField(C_QuestLog, "IsQuestFlaggedCompleted", nil)
+    mock.setField(_G, "IsQuestFlaggedCompleted", function(id: number): number?
+        return id == QUEST and 1 or nil
+    end)
+    expect(writs.isQuestCompleted(QUEST)).toBe(true)
+    expect(writs.isQuestCompleted(OTHER_QUEST)).toBe(false)
+    mock.setField(_G, "IsQuestFlaggedCompleted", nil)
+    expect(writs.isQuestCompleted(QUEST)).toBeNil()
+    expect(SuuUI.IsQuestCompleted(QUEST)).toBeNil()
+    -- a secret answer: none
+    mock.setField(C_QuestLog, "IsQuestFlaggedCompleted", function(_: number): unknown
+        return mock.secret(true)
+    end)
+    expect(writs.isQuestCompleted(QUEST)).toBeNil()
+end

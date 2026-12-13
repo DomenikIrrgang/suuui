@@ -5,6 +5,8 @@
 ### New
 
 - Tooltips: a Craftsman's Writ's tooltip says whether this character has already turned it in, beside the writ's tier ("Artisan … Not completed" in green, "Completed" in red; at the bottom of the tooltip when the tier line isn't there), now that each writ can be completed only once. It shows wherever the writ's tooltip does: your bags, the auction house (SuuUI's window too), chat links, merchants, mail and loot. Settings › General › Tooltips › Writ completion turns it off.
+- Auction house: the Writs list can show only the writs this character hasn't turned in yet, or only the ones it has (All · Not completed · Completed, beside the tiers). A writ the game doesn't say anything about shows only under All. Your choice stays while you play, also when you search and come back to the Writs.
+- For plugin authors (API 0.53): `SuuUI.WritQuest(itemID)` tells which quest a Craftsman's Writ starts, and `SuuUI.IsQuestCompleted(questID)` whether this character has turned a quest in.
 
 ## 0.27.0 (2026-12-13)
 

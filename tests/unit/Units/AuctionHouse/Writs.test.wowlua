@@ -1,11 +1,15 @@
 -- Units/AuctionHouse/Writs: WoW Forever's crafting orders from the last Scan
 -- all: each writ with its tier, its price, the requested item's and the two
 -- together, cheapest first; a requested item not on the house is "Not
--- listed"; the tier chosen above the table. The engine's house has no Scan
--- all: stubbed, as the helpers' replicate, with names.
+-- listed"; the tier chosen above the table, and beside it whether this
+-- character has turned the writ in (a real writ's quest turned in through
+-- the emulated game's quest giver; the placeholder writs aren't in the
+-- data: their completion unknown). The engine's house has no Scan all:
+-- stubbed, as the helpers' replicate, with names.
 
 import test, expect, beforeEach, afterEach from "wowlua:test"
 import * as mock from "wowlua:mock"
+import SuuUI from "/Core/API"
 import internal M from "/Units/AuctionHouse"
 import * as writs from "/Units/AuctionHouse/Writs"
 import type WritRow from "/Units/AuctionHouse/Writs"
@@ -35,16 +39,43 @@ local AUCTIONS: Auction[] = {
     { id = BELT, name = "Earthen Silk Belt", buyout = 50000, count = 2 },
 }
 
-local TIER: { [number]: string } = { [VEST_WRIT] = "Artisan", [BELT_WRIT] = "Expert", [HELM_WRIT] = "Artisan" }
+-- Forever's own writs (the data maps them to their quests): the mana
+-- potion's quest turned in by the tests that need it, the healing potion's
+-- never; and the potions they ask for.
+const MANA_WRIT = 264013
+const MANA_QUEST = 94213
+const HEALING_WRIT = 264012
+const MANA = 990421
+const HEALING = 990422
 
--- Scan all: the house's every auction (the list above) read.
-local function scan()
+-- the list above with the two real writs and their potions
+local WITH_REAL: Auction[] = {
+    { id = MANA_WRIT, name = "Craftsman's Writ: Lesser Mana Potion", buyout = 200 },
+    { id = HEALING_WRIT, name = "Craftsman's Writ: Minor Healing Potion", buyout = 250 },
+    { id = MANA, name = "Lesser Mana Potion", buyout = 1000 },
+    { id = HEALING, name = "Minor Healing Potion", buyout = 2000 },
+}
+for _, a in ipairs(AUCTIONS) do
+    WITH_REAL[#WITH_REAL + 1] = a
+end
+
+local TIER: { [number]: string } = {
+    [VEST_WRIT] = "Artisan",
+    [BELT_WRIT] = "Expert",
+    [HELM_WRIT] = "Artisan",
+    [MANA_WRIT] = "Journeyman",
+    [HEALING_WRIT] = "Artisan",
+}
+
+-- Scan all: the house's every auction (`list`, else the list above) read.
+local function scan(list: Auction[]?)
+    local auctions = list or AUCTIONS
     mock.stub(AH, "ReplicateItems", function() end)
     mock.stub(AH, "GetNumReplicateItems", function()
-        return #AUCTIONS
+        return #auctions
     end)
     mock.stub(AH, "GetReplicateItemInfo", function(k: number): ...unknown
-        local a = AUCTIONS[k + 1]
+        local a = auctions[k + 1]
         return a.name, nil, a.count or 1, nil, nil, nil, nil, nil, nil, a.buyout, nil, nil, nil, nil, nil, nil, a.id
     end)
     mock.fake("C_TooltipInfo.GetItemByID", function(id: number): unknown
@@ -70,10 +101,56 @@ local function writsButton(): Button
     error("no Writs in the categories")
 end
 
+-- The mana potion writ's quest taken from a giver and turned in, as in the
+-- game (Auto quests may take either step itself), before the house opens.
+local turnedIn = false
+local function turnIn()
+    if turnedIn then
+        return
+    end
+    turnedIn = true
+    local function settle()
+        mock.advanceTime(0.5)
+        mock.advanceFrames(3)
+    end
+    local giver = mock.spawnUnit({ name = "Artisan Tamsin", level = 30, reaction = "friendly", distance = 3 })
+    mock.defineQuest(MANA_QUEST, {
+        title = "Lesser Mana Potion",
+        text = "Bring a potion, $N.",
+        objective = "A potion.",
+        giver = giver,
+        level = 20,
+        header = "Crafting",
+        progress = "Have you got it?",
+        completion = "Well made.",
+    })
+    mock.player:interact(giver)
+    settle()
+    AcceptQuest()
+    settle()
+    mock.player:interact(giver)
+    settle()
+    CompleteQuest()
+    settle()
+    GetQuestReward(1)
+    settle()
+    mock.advanceTime(1)
+    mock.advanceFrames(3)
+end
+
+-- The rows' names, in order.
+local function names(): string[]
+    local out: string[] = {}
+    for _, r in ipairs(rows()) do
+        out[#out + 1] = r.name:GetText() or ""
+    end
+    return out
+end
+
 @beforeEach
 local function start()
     setUp()
-    for _, a in ipairs(AUCTIONS) do
+    for _, a in ipairs(WITH_REAL) do
         mock.defineItem(a.id, { name = a.name, quality = 2, icon = 134939 })
     end
 end
@@ -203,4 +280,103 @@ local function tiers()
     expect(M.view).toBe("browse")
     expect(buy().writs).never.toBeShown()
     expect(buy().tierBar).never.toBeShown()
+end
+
+@test("completion: All every writ; Not completed the ones this character hasn't turned in; Completed the ones it has; unknown only under All")
+local function completion()
+    turnIn()
+    expect(SuuUI.IsQuestCompleted(MANA_QUEST)).toBe(true)
+    open()
+    scan(WITH_REAL)
+    mock.click(writsButton())
+    expect(buy().doneBar).toBeShown()
+    expect(buy().doneBar.value).toBe("all")
+    -- All: every writ, as before
+    expect(names()).toEqual({
+        "Lesser Mana Potion",
+        "Minor Healing Potion",
+        "Earthen Silk Belt",
+        "Ghostweave Vest",
+        "Heavy Scorpid Helm",
+    })
+    -- Not completed: the healing potion's (the placeholders' unknown: out)
+    mock.click(buy().doneBar.buttons[2])
+    expect(M.writDone).toBe("open")
+    expect(buy().doneBar.value).toBe("open")
+    expect(names()).toEqual({ "Minor Healing Potion" })
+    -- Completed: the mana potion's
+    mock.click(buy().doneBar.buttons[3])
+    expect(M.writDone).toBe("done")
+    expect(names()).toEqual({ "Lesser Mana Potion" })
+    -- with a tier: Completed and Artisan, none; Not completed and Artisan,
+    -- the healing potion's
+    M.writTier = "Artisan"
+    M:Refresh()
+    expect(#rows()).toBe(0)
+    expect(buy().empty).toBeShown()
+    expect(buy().empty:GetText()).toBe("No Artisan writs you've completed in the last scan.")
+    M.writDone = "open"
+    M:Refresh()
+    expect(names()).toEqual({ "Minor Healing Potion" })
+    M.writTier = "Journeyman"
+    M:Refresh()
+    expect(#rows()).toBe(0)
+    expect(buy().empty:GetText()).toBe("No Journeyman writs you haven't completed in the last scan.")
+    M.writTier = "all"
+    M.writDone = "all"
+    M:Refresh()
+    expect(#rows()).toBe(5)
+end
+
+@test("completion kept for the session: a search and back to the Writs, the same choice; the bar only in the Writs")
+local function kept()
+    open()
+    scan(WITH_REAL)
+    mock.click(writsButton())
+    mock.click(buy().doneBar.buttons[2])
+    expect(names()).toEqual({ "Minor Healing Potion" })
+    M:Search("ore")
+    expect(M.view).toBe("browse")
+    expect(buy().doneBar).never.toBeShown()
+    expect(buy().tierBar).never.toBeShown()
+    mock.click(writsButton())
+    expect(buy().doneBar).toBeShown()
+    expect(buy().doneBar.value).toBe("open")
+    expect(names()).toEqual({ "Minor Healing Potion" })
+end
+
+@test("the game doesn't answer for a writ's quest: that writ only under All")
+local function unanswered()
+    open()
+    scan(WITH_REAL)
+    mock.click(writsButton())
+    mock.stub(C_QuestLog, "IsQuestFlaggedCompleted", function(_: number): boolean
+        error("not now")
+    end)
+    expect(writs.passesCompletion(HEALING_WRIT, "all")).toBe(true)
+    expect(writs.passesCompletion(HEALING_WRIT, "open")).toBe(false)
+    expect(writs.passesCompletion(HEALING_WRIT, "done")).toBe(false)
+    M.writDone = "open"
+    M:Refresh()
+    expect(#rows()).toBe(0)
+    expect(buy().empty:GetText()).toBe("No writs you haven't completed in the last scan.")
+    M.writDone = "done"
+    M:Refresh()
+    expect(#rows()).toBe(0)
+    expect(buy().empty:GetText()).toBe("No writs you've completed in the last scan.")
+    M.writDone = "all"
+    M:Refresh()
+    expect(#rows()).toBe(5)
+    -- an item that is no writ in the data: unknown, likewise
+    expect(writs.passesCompletion(VEST_WRIT, "open")).toBe(false)
+    expect(writs.passesCompletion(VEST_WRIT, "all")).toBe(true)
+end
+
+@test("the empty list's text: before a scan, by tier and completion")
+local function emptyText()
+    expect(writs.emptyText(false, "Artisan", "done")).toBe("Scan all to find the writs on the auction house.")
+    expect(writs.emptyText(true, "all", "all")).toBe("No writs in the last scan.")
+    expect(writs.emptyText(true, "Expert", "all")).toBe("No Expert writs in the last scan.")
+    expect(writs.emptyText(true, "all", "open")).toBe("No writs you haven't completed in the last scan.")
+    expect(writs.emptyText(true, "Expert", "done")).toBe("No Expert writs you've completed in the last scan.")
 end

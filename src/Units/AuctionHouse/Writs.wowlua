@@ -9,6 +9,9 @@
 -- A click searches the requested item's name: the writ ("Craftsman's Writ:
 -- <item>") and the item both among the results, bought as any other (a
 -- single auction only through the game's own page; asked 2026-11-16).
+-- Filtered by tier and by whether this character has turned the writ in
+-- (once per character on Forever; asked 2026-12-13): All, Not completed,
+-- Completed; a writ whose completion the game doesn't tell only under All.
 
 import SuuUI from "/Core/API"
 import type ItemSlot, Money, Text from "/Core/API"
@@ -30,6 +33,32 @@ export const WRIT_PREFIX = "Craftsman's Writ: "
 export const TIERS: string[] = { "Journeyman", "Expert", "Artisan" }
 local IS_TIER: { [string]: boolean } = { Journeyman = true, Expert = true, Artisan = true }
 local TIER_RANK: { [string]: number } = { Journeyman = 1, Expert = 2, Artisan = 3 }
+
+-- The completion filter's choices: every writ, the ones this character
+-- hasn't turned in ("open"), the ones it has ("done").
+export const COMPLETION: { value: string, label: string }[] = {
+    { value = "all", label = "All" },
+    { value = "open", label = "Not completed" },
+    { value = "done", label = "Completed" },
+}
+
+-- Whether writ `id` is among the completion filter's `done` ("all", "open",
+-- "done"): one the game doesn't answer for (or no writ in the data) only
+-- under "all".
+export function passesCompletion(id: number, done: string): boolean
+    if done == "all" then
+        return true
+    end
+    local questID = SuuUI.WritQuest(id)
+    if not questID then
+        return false
+    end
+    local completed = SuuUI.IsQuestCompleted(questID)
+    if completed == nil then
+        return false
+    end
+    return completed == (done == "done")
+end
 
 -- A writ the last Scan all found: the item it asks for (its name, and its
 -- itemID when that item was on the house too); its tier once read.
@@ -121,16 +150,17 @@ end
 -- not listed).
 export type WritLine = { id: number, entry: WritEntry, writ: number?, item: number?, total: number? }
 
--- The scanned writs of `tier` ("all": every one), cheapest total first,
--- then the ones whose item isn't listed (cheapest writ first).
-export function writLines(self: AuctionHouseModule, tier: string): WritLine[]
+-- The scanned writs of `tier` ("all": every one) and completion `done`
+-- (COMPLETION's; nil: "all"), cheapest total first, then the ones whose
+-- item isn't listed (cheapest writ first).
+export function writLines(self: AuctionHouseModule, tier: string, done: string?): WritLine[]
     local out: WritLine[] = {}
     local writs = self:Saved().writs or {}
     for id, entry in pairs(writs) do
         if not entry.tier then
             entry.tier = tierOf(id)
         end
-        if tier == "all" or entry.tier == tier then
+        if (tier == "all" or entry.tier == tier) and passesCompletion(id, done or "all") then
             local w = self:LowestSeen(id)
             local targetID = entry.targetID
             local it = targetID and self:LowestSeen(targetID)
@@ -212,6 +242,21 @@ export class WritRow extends TableRow
     end
 end
 
+-- What the Writs say without a row: before any Scan all (`scanned`
+-- false), else what the filters left out.
+export function emptyText(scanned: boolean, tier: string, done: string): string
+    if not scanned then
+        return "Scan all to find the writs on the auction house."
+    end
+    local kind = tier == "all" and "writs" or (tier .. " writs")
+    if done == "open" then
+        return "No " .. kind .. " you haven't completed in the last scan."
+    elseif done == "done" then
+        return "No " .. kind .. " you've completed in the last scan."
+    end
+    return "No " .. kind .. " in the last scan."
+end
+
 export function drawWrits(self: AuctionHouseModule)
     local buy = self.buy
     if not buy then
@@ -219,8 +264,9 @@ export function drawWrits(self: AuctionHouseModule)
     end
     local t = buy.writs
     buy.tierBar:SetValue(self.writTier)
+    buy.doneBar:SetValue(self.writDone)
     t:ShowSort(self.writSortKey, self.writSortReverse)
-    local lines = writLines(self, self.writTier)
+    local lines = writLines(self, self.writTier, self.writDone)
     local n = 0
     for i, w in ipairs(lines) do
         n = i
@@ -272,11 +318,6 @@ export function drawWrits(self: AuctionHouseModule)
     t:Fit(n)
     buy.empty:SetShown(n == 0)
     if n == 0 then
-        local tier = self.writTier
-        buy.empty:SetValue(
-            not self:Saved().writs and "Scan all to find the writs on the auction house." or
-                tier == "all" and "No writs in the last scan." or
-                ("No " .. tier .. " writs in the last scan.")
-        )
+        buy.empty:SetValue(emptyText(self:Saved().writs ~= nil, self.writTier, self.writDone))
     end
 end
