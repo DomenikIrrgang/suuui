@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.27.0 (2026-12-13)
 
 ### New
 
@@ -9,7 +9,9 @@
 - Cast bars: your target's cast bar can be detached from the target frame (Settings › Frames › Cast & swing bars › Target's cast bar). It stays where it is on screen; then move it in edit mode and set its width and height, and the target frame's fading no longer touches it. Only a detached bar can be moved in edit mode; Attach to target frame on its toolbar, or Reset, puts it back under the frame.
 - Trade window: the trade window in SuuUI's look, both sides side by side under their names, with "Accepted" in green once a side has accepted. Under each item's name is its usual price from the auction house prices SuuUI has seen ("~1g 10s each" for a stack), and each side's head shows about what it is worth: its items at their usual prices plus its money ("Worth at least" while an item has no price yet). An item you can't use says so, and an item the other player changes after putting it in shows what changed ("Changed: 2 → 1") until you accept. When the other player has changed their offer, the Trade button turns amber with a warning sign. The trade window opens first in the row of windows under the micro menu, the Character window moving aside. The money you give stays the game's own field: the game doesn't let addons change it.
 - Bags: your bags open when a trade starts and close when it ends, as at a vendor or the mailbox (bags you had open before stay open).
-- For plugin authors (API 0.52): a window can lead the row of windows under the micro menu (`lead` for `SuuUI.UI.SkinWindow`), and your own windows can join that row (`under` and `lead` for `SuuUI.UI.WindowFrame`). Two new glyphs: `trade` and `alert`.
+- Blessings: with the Legacy talent Reagent Economy, the class buttons' left click and Auto buff cast Greater Blessings without a Symbol of Kings, and Auto buff no longer warns about missing Symbols. Paladins with SuuUI tell each other whether they have it: their card in the blessing assignments says "No Symbols needed", and auto-assign gives them the Greater Blessings first.
+- Blessings: a right click on Auto buff casts the normal blessing on whoever in your group needs one of yours most (someone without it, else the one with the least time left). Its left click and key binding work as before.
+- For plugin authors (API 0.52): a window can lead the row of windows under the micro menu (`lead` for `SuuUI.UI.SkinWindow`), and your own windows can join that row (`under` and `lead` for `SuuUI.UI.WindowFrame`); a skinned window can be dragged by its header (`movable`) or go without the tab row (`tabless`). Aura groups can go by the game's own boss and role aura flags (`flags`, `claim`, `lead`, `edge`, `decorate`; `c:AddGroup`, `c:RemoveGroup`), and a unit frame can carry aura containers of yours (`f:AttachAuras`). A line chart's series can bridge its gaps (`bridgeGaps`). `SuuUI.QuestStarts()` and `SuuUI.MapPlaces()` hold your faction's quests and pins. Two new glyphs: `trade` and `alert`.
 - Set my group role (Settings › Profiles › By role, on by default): when you join a group, SuuUI sets your group role to your role (the one you chose under Your role, else the talent tree with the most points; a Feral druid with Natural Reaction, Lacerate or Primal Bite counts as a tank, the same for profiles by role) instead of leaving you on the game's DPS, so the group and your profile by role match your spec. Your role is set first and the profile follows it, so a join loads only one profile, never the DPS one in between. It does so again when your talents or chosen role change while you're in a group, out of combat only; a role you, the leader or a role check pick afterwards stays. If the game doesn't let SuuUI set it, SuuUI says so once.
 - Professions: the window can be moved. Drag it by its title bar; it stays where you put it, also when you close and open it again, until you reload. Moved away from the middle, it no longer closes the Talents or Legacy window (nor they it).
 - Auction house: the Auctions tab shows what your auctions are worth, beside its Auctions and Bids tabs: Sold, the total of the ones that sold (before the house's cut; the money comes by mail), and for sale, the total of the ones still up at their buyout (or their bid when they have no buyout).
@@ -26,6 +28,7 @@
 
 ### Fixed
 
+- Guild window: no more error now and then when it opens in SuuUI's look (the game can answer with a hidden value where SuuUI compared a texture's layer); the right-click menus were safeguarded the same way.
 - Auction house: the Sell page offers Forever's auction durations, 2, 8 and 24 hours (it said 12, 24 and 48). The Ledger's count of items on the house also ends auctions by those lengths when the house tells only how much time is left roughly.
 - Menus: the right-click menu on players and unit frames no longer turns grey now and then. Its shadow sometimes lay over its lines instead of under the menu.
 - World map: each faction sees its own quest givers, quest chains and quest texts. Holiday quests (Lunar Festival, Midsummer, Winter Veil) no longer show the other faction's givers, and the mage book quests show what they ask of you (bring the book to Owen Thadd in Undercity, or to Garion Wendell in Stormwind).
