@@ -17,13 +17,16 @@
 #     hand (seeded from the client's DungeonEncounter table); only those in the
 #     game now (its `live` column)
 #   * tools/data/loot_manual_drops.tsv: loot QuestieDB doesn't have yet, placed
-#     by hand (Hyjal Summit's and Barrow Deeps': from the raid guides on
-#     method.gg and wowtbc.gg, warcraft.wiki.gg's item pages and the client's
+#     by hand (Hyjal Summit's, Barrow Deeps' and Onyxia's: from the raid
+#     guides on method.gg, wowtbc.gg (and for Onyxia gamingcy.com and
+#     timesaver.gg), warcraft.wiki.gg's item and boss pages and the client's
 #     item tables; facts only). Every item must be in the client's ItemSparse
 #     under the name the row gives (checked here). A hand-placed item is
 #     placed: the rules below (notable, world drops, trash) don't take it off
 #     its boss or the trash; its `confirm` goes to the boss's (the trash's:
-#     the instance's)
+#     the instance's). A boss with loot placed by hand lists only that, not
+#     QuestieDB's drops of its creatures (Onyxia's there are the classic
+#     game's: Forever's Onyxia drops other loot)
 #   * tools/data/forever_recipes.json: the professions' recipes
 #     (tools/gen_recipes.py)
 #
@@ -358,9 +361,11 @@ for inst in instances:
     onBoss = set()
     for b in inst['bosses']:
         got = set()
-        for n in b['npcs']:
+        # (a boss with loot placed by hand lists only that: QuestieDB's drops
+        # of a reworked boss's creature are the classic game's, as Onyxia's)
+        for n in [] if b['manual'] else b['npcs']:
             got |= drops.get(n, set())
-        for o in b['objects']:
+        for o in [] if b['manual'] else b['objects']:
             got |= objectDrops.get(o, set())
         b['items'] = [i for i in got if notable(i) and local(i) and not trashToo(i)]
         # (and what is placed by hand, whatever the rules say)
