@@ -327,6 +327,29 @@ block's "all variants" (`isVariant`, by the name `GetItem` answers) are
 tested with stubbed answers; that a random enchant's `GetItem` name is its
 full one ("… of the Eagle") is still to be seen in game.
 
+### V15. Group roles: UnitSetRole works anywhere in the VM, fires only a roster update, and the role outlives the group; no Lacerate node (to compare in game)
+
+In `wowlua test` (0.13.17) `UnitSetRole("player", role)` answers false
+alone and true in a group (in combat too), sets `UnitGroupRolesAssigned`
+at once and fires `GROUP_ROSTER_UPDATE`, never `PLAYER_ROLES_ASSIGNED` or
+`ROLE_CHANGED_INFORM`; a group joined (`mock.group:add`) starts at `NONE`,
+never the game's default DPS, and fires no `GROUP_JOINED`; the role stays
+after the group is left and is there again at the next join. Forever marks
+`UnitSetRole` `HasRestrictions`: whether an addon may call it, which events
+follow and when the game's default DPS arrives after a join is what
+`/suu probe role` records (its join log). "Set my group role"
+(Core/Roles/GroupRole) is tested on the VM's answers: the game's default
+arriving later is played by the test (`UnitSetRole` and
+`PLAYER_ROLES_ASSIGNED`), and its tests put the role back to `NONE`
+before leaving.
+
+The recorded druid's tree (config 22147) has no Lacerate node (spell
+1328617, in Forever's Feral data): a Feral druid with Lacerate is tested
+through the scan's fallback, `IsPlayerSpell` after `mock.player:learn`
+(which answers `IsSpellKnown` false for it). Whether Forever's nodes name
+the three bear talents by their spell IDs, and whether `IsPlayerSpell`
+knows a taken talent, is what `/suu probe role` records for a druid.
+
 ## 2. Compiler and tooling issues
 
 C1–C3 are the original entries. Entries marked *pattern* are by the spec, not

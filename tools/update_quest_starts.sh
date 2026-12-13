@@ -5,7 +5,7 @@
 # services, mailboxes, rares, treasure chests) from QuestieDB's latest Forever data:
 # fetches it into a cache outside the repo, then regenerates the data file.
 #   sh tools/update_quest_starts.sh
-# Check the summary line (quests, pins, maps, entrances) and the diff before
+# Check the summary lines (quests, pins, maps, entrances; each faction's own) and the diff before
 # committing; a new QuestieDB layout shows as errors from the generator.
 set -e
 cd "$(dirname "$0")/.."
@@ -16,7 +16,9 @@ cd "$(dirname "$0")/.."
 # #226, #268, #273, #278, #279) are small prerequisite, breadcrumb and
 # reputation fixes still in review, they come with QuestieDB's main;
 # #245-#248 change the NPC and object layout (services, events): check the
-# generator once they're merged)
+# generator once they're merged; 2026-12-12: #245-#248 closed unmerged, the
+# one open Forever quest fix (#340, Magram quests for the Alliance) opened
+# today)
 PULLS=""
 CACHE=${TMPDIR:-/tmp}/suuui-questiedb-$(date +%Y%m%d%H%M%S)
 sh tools/fetch_quest_starts.sh "$CACHE" $PULLS
