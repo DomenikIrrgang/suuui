@@ -10,7 +10,8 @@
 -- too), and the tabs as pages in the same style: Crafting (one
 -- profession at a time, by skill band, each item with its materials; the
 -- index chooses the profession; its search: the matching recipes of every
--- profession, by profession), Factions (by standing), PvP (by rank), Sets,
+-- profession, by profession), Factions (one faction at a time, the
+-- index chooses it; by standing), PvP (by rank), Sets,
 -- and the Wishlist (by where it drops). A page with an index lists its
 -- sections at the side to jump between them.
 --
@@ -21,7 +22,7 @@
 
 import SuuUI from "/Core/API"
 import type LootCatalog, LootWho, LootSource, LootMaterial from "/Core/API"
-import type LootInstance, LootSet, LootProfession from "/Data/LootTables"
+import type LootInstance, LootSet, LootProfession, LootFaction from "/Data/LootTables"
 import * as order from "./Order"
 
 local DOT = order.DOT
@@ -104,8 +105,9 @@ export type BookPage = {
 -- What a page is made from: the catalog, whether an item is on your
 -- wishlist and yours (the wishlist's: `canWish` while it is on), who
 -- "Usable by me" is for (nil: off), the grid's order, the search typed (the
--- grid's; on Crafting its own), the profession Crafting shows (by name;
--- nil: the first), how many tiles and cards fit a row.
+-- grid's; on Crafting its own), the profession Crafting shows and the
+-- faction Factions shows (by name; nil: the first), how many tiles and
+-- cards fit a row.
 export type View = {
     catalog: LootCatalog,
     canWish: boolean,
@@ -115,6 +117,7 @@ export type View = {
     sort: string,
     query: string,
     profession?: string,
+    faction?: string,
     tilesPerRow: number,
     cardsPerRow: number,
 }
@@ -665,44 +668,67 @@ local function vendorsLine(v: View, vendors: number[]): string?
     return words
 end
 
--- The factions' items, by standing.
+-- The faction Factions shows: the one chosen (by name), else the first.
+export function factionOf(v: View): LootFaction?
+    local list = v.catalog:Factions()
+    for _, fac in ipairs(list) do
+        if fac.name == v.faction then
+            return fac
+        end
+    end
+    return list[1]
+end
+
+-- The factions' items: one faction at a time (the index chooses it), by
+-- the standing each asks.
 export function factions(v: View): BookPage
     local b = Builder.new(v)
-    for fi, fac in ipairs(v.catalog:Factions()) do
+    local chosen = factionOf(v)
+    for _, fac in ipairs(v.catalog:Factions()) do
         local all: number[] = {}
         for _, st in ipairs(fac.standings) do
             for _, id in ipairs(st.items) do
                 all[#all + 1] = id
             end
         end
-        b:Gap()
-        local at = b:Add({
-            kind = "head",
-            key = "fac:" .. fi,
-            text = fac.name,
-            line = vendorsLine(v, fac.vendors),
+        b.index[#b.index + 1] = {
+            key = "fac:" .. fac.name,
+            label = fac.name,
+            at = 1,
             wish = b:Wished(all),
-        })
-        b:Index("fac:" .. fi, fac.name, at, all)
-        local any = false
-        for si, st in ipairs(fac.standings) do
-            local shown = b:Shown(st.items)
-            if #shown > 0 then
-                any = true
-                b:Add({ kind = "sub", key = "fac:" .. fi .. ":" .. si, text = SuuUI.Loot.STANDINGS[st.standing] or "Friendly" })
-                b:Tiles(shown)
+            none = #all == 0,
+            pick = fac.name,
+        }
+        if fac == chosen then
+            b:Add({
+                kind = "head",
+                key = "fac:" .. fac.name,
+                text = fac.name,
+                line = vendorsLine(v, fac.vendors),
+                wish = b:Wished(all),
+            })
+            local any = false
+            for si, st in ipairs(fac.standings) do
+                local shown = b:Shown(st.items)
+                if #shown > 0 then
+                    any = true
+                    b:Add({ kind = "sub", key = "fac:" .. fac.name .. ":" .. si, text = SuuUI.Loot.STANDINGS[st.standing] or "Friendly" })
+                    b:Tiles(shown)
+                end
             end
-        end
-        if not any then
-            b:Add({ kind = "none", key = "fac:" .. fi .. ":none", text = #all > 0 and NONE_USABLE or NONE })
+            if not any then
+                b:Add({ kind = "none", key = "fac:none", text = #all > 0 and NONE_USABLE or NONE })
+            end
         end
     end
     return {
-        id = "factions",
+        id = "factions:" .. (chosen and chosen.name or ""),
         title = "Factions",
         line = "What their quartermasters sell, by the standing it asks",
         entries = b.entries,
         index = b.index,
+        selected = chosen and ("fac:" .. chosen.name) or nil,
+        indexTitle = "FACTIONS",
     }
 end
 
