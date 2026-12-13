@@ -1,0 +1,297 @@
+-- Core/Consumables: Forever's consumables from the client tables
+-- (Data/Consumables), with real item and spell IDs: what an item is, a
+-- buff's stats, the groups kept to one at a time, the warn times, the rank
+-- chains, and whether the buffs you have cover an item (per stat, the
+-- strongest counts; a flask under a flask, a Well Fed under a Well Fed).
+-- The same through the public API (SuuUI.Consumables).
+
+import test, expect, afterEach from "wowlua:test"
+import SuuUI from "/Core/API"
+import * as consumables from "/Core/Consumables"
+import expectNoErrors from "../../helpers"
+
+-- items
+const MONGOOSE = 13452 -- Elixir of the Mongoose: Agi 25, crit 2
+const GREATER_AGILITY = 9187 -- Elixir of Greater Agility: Agi 25
+const AGILITY = 8949 -- Elixir of Agility: Agi 15
+const SCORPOK = 8412 -- Ground Scorpok Assay (Blasted Lands): Agi 25
+const GREATER_INTELLECT = 9179 -- Elixir of Greater Intellect: Int 25
+const CUNNING = 250328 -- Elixir of Cunning (Forever's): Agi 25, Int 25
+const TITANS = 13510 -- Flask of the Titans
+const SUPREME_POWER = 13512 -- Flask of Supreme Power
+const WOLF_STEAK = 18045 -- Tender Wolf Steak: Well Fed, Agi 15
+const RUNN_TUM = 18254 -- Runn Tum Tuber Surprise: Well Fed, Int 15
+const MAJOR_HEALING = 13446
+const MCWEAKSAUCE = 23579 -- the same as a Major Healing Potion
+const SUPERIOR_HEALING = 3928
+const SUPERIOR_HEALING_COPY = 288896 -- Forever's copy of it
+const COMBAT_HEALING = 18839 -- heals as much as a Superior one
+const GREATER_HEALING = 1710
+const MINOR_HEALING = 118
+const HEALTHSTONE = 5509
+const FIRE_PROTECTION = 13457 -- Greater Fire Protection Potion
+const BRILLIANT_WIZARD_OIL = 20749
+const GREATER_FROST_SCROLL = 277501 -- Scroll of Imbue Greater Frost (staves)
+const SPIRIT_OF_ZANZA = 20079
+const JUJU_POWER = 12451 -- Str 30
+const GREATER_STRENGTH = 9206 -- Elixir of Greater Strength (Giants before Forever): Str 25
+const ENDLESS_INTELLECT = 289082
+
+-- buff spells
+const MONGOOSE_BUFF = 17538
+const GREATER_AGILITY_BUFF = 11334
+const AGILITY_BUFF = 11328
+const SCORPOK_BUFF = 10669
+const TITANS_BUFF = 17626
+const WELL_FED_AGI = 1248420 -- every Agility food's Well Fed
+const WELL_FED_STR = 1248422
+const ARCANE_INTELLECT = 10157 -- rank 5: Int 31
+const ARCANE_INTELLECT_1 = 1459 -- rank 1: Int 2
+const ARCANE_BRILLIANCE = 23028 -- Int 31
+const LEADER_OF_THE_PACK = 24932 -- crit 3
+const GRACE_OF_AIR = 25360 -- Agi 89 (the totem's aura)
+const MARK_OF_THE_WILD = 9885 -- rank 7: all stats 16
+const JUJU_POWER_BUFF = 16323
+
+@afterEach
+local function cleanup()
+    expectNoErrors()
+end
+
+--------------------------------------------------------------------------------
+-- What an item is
+--------------------------------------------------------------------------------
+
+@test("info: kind, buffs and stats of an elixir; nil for an item that is no consumable")
+local function infoElixir()
+    local m = consumables.info(MONGOOSE)
+    expect(m and m.kind).toBe("elixir")
+    expect(m and m.buffs).toEqual({ MONGOOSE_BUFF })
+    expect(m and m.stats).toEqual({ agi = 25, crit = 2 })
+    expect(m and m.group).toBeNil()
+    expect(consumables.info(6948)).toBeNil() -- the Hearthstone
+end
+
+@test("info: the kinds, groups and shared cooldowns the bar sorts by")
+local function infoKinds()
+    expect((consumables.info(TITANS) or {}).group).toBe("flask")
+    expect((consumables.info(WOLF_STEAK) or {}).kind).toBe("food")
+    expect((consumables.info(WOLF_STEAK) or {}).group).toBe("wellfed")
+    -- food's amount comes with its trigger: the Well Fed spell itself says 1
+    expect((consumables.info(WOLF_STEAK) or {}).stats).toEqual({ agi = 15 })
+    expect((consumables.info(SPIRIT_OF_ZANZA) or {}).group).toBe("zanza")
+    expect((consumables.info(SCORPOK) or {}).group).toBe("blasted")
+    expect((consumables.info(SCORPOK) or {}).cd).toBe("blasted")
+    expect((consumables.info(JUJU_POWER) or {}).kind).toBe("buff")
+    expect((consumables.info(MAJOR_HEALING) or {}).kind).toBe("potion")
+    expect((consumables.info(MAJOR_HEALING) or {}).cd).toBe("potion")
+    expect((consumables.info(MAJOR_HEALING) or {}).buffs).toBeNil()
+    expect((consumables.info(HEALTHSTONE) or {}).kind).toBe("healthstone")
+    expect((consumables.info(HEALTHSTONE) or {}).cd).toBe("stone")
+    expect((consumables.info(FIRE_PROTECTION) or {}).kind).toBe("protection")
+    expect((consumables.info(FIRE_PROTECTION) or {}).school).toBe("fire")
+    expect((consumables.info(ENDLESS_INTELLECT) or {}).kind).toBe("elixir")
+    expect((consumables.info(ENDLESS_INTELLECT) or {}).stacks).toBe(5)
+end
+
+@test("info: a weapon's enchant, the hands it goes on and the weapons it fits")
+local function infoWeapon()
+    local oil = consumables.info(BRILLIANT_WIZARD_OIL)
+    expect(oil and oil.kind).toBe("weapon")
+    expect(oil and oil.weapon).toEqual({ enchant = 2628, hands = "both", mask = 0 })
+    local scroll = consumables.info(GREATER_FROST_SCROLL)
+    expect(scroll and scroll.weapon).toEqual({ enchant = 8717, hands = "main", mask = 1024 })
+end
+
+@test("buffStats: an item's buff and a class buff that covers; nil for other spells")
+local function buffStats()
+    expect(consumables.buffStats(GREATER_AGILITY_BUFF)).toEqual({ agi = 25 })
+    expect(consumables.buffStats(ARCANE_INTELLECT)).toEqual({ int = 31 })
+    expect(consumables.buffStats(MARK_OF_THE_WILD) and (consumables.buffStats(MARK_OF_THE_WILD) or {}).str).toBe(16)
+    expect(consumables.buffStats(133)).toBeNil() -- Fireball
+end
+
+@test("a Well Fed's amount is its food's: variable, and the least of its foods in the data")
+local function variable()
+    expect(consumables.isVariable(WELL_FED_AGI)).toBe(true)
+    expect(consumables.isVariable(GREATER_AGILITY_BUFF)).toBe(false)
+    expect(consumables.buffStats(WELL_FED_AGI)).toEqual({ agi = 1 })
+end
+
+@test("groupOf and warnAt")
+local function groupsAndWarn()
+    expect(consumables.groupOf(TITANS_BUFF)).toBe("flask")
+    expect(consumables.groupOf(WELL_FED_STR)).toBe("wellfed")
+    expect(consumables.groupOf(SCORPOK_BUFF)).toBe("blasted")
+    expect(consumables.groupOf(GREATER_AGILITY_BUFF)).toBeNil()
+    expect(consumables.warnAt("flask")).toBe(600)
+    expect(consumables.warnAt("elixir")).toBe(300)
+    expect(consumables.warnAt("food")).toBe(120)
+    expect(consumables.warnAt("weapon")).toBe(300)
+    expect(consumables.warnAt("potion")).toBe(0)
+    expect(consumables.warnAt("nonsense")).toBe(0)
+end
+
+--------------------------------------------------------------------------------
+-- Ranks
+--------------------------------------------------------------------------------
+
+@test("rankChain: the healing potions best first, copies sharing a rank")
+local function healingChain()
+    local chain, rank = consumables.rankChain(SUPERIOR_HEALING)
+    expect(chain and chain[1]).toBe(MAJOR_HEALING)
+    expect(rank).toBe(3)
+    expect(select(2, consumables.rankChain(MAJOR_HEALING))).toBe(1)
+    expect(select(2, consumables.rankChain(MCWEAKSAUCE))).toBe(1)
+    expect(select(2, consumables.rankChain(SUPERIOR_HEALING_COPY))).toBe(3)
+    expect(select(2, consumables.rankChain(COMBAT_HEALING))).toBe(3)
+    -- Minor is last of the ranks
+    local _, minor = consumables.rankChain(MINOR_HEALING)
+    expect((minor or 0) > (rank or 0)).toBe(true)
+    -- an item without ranks
+    local none, noRank = consumables.rankChain(MONGOOSE)
+    expect(none).toBeNil()
+    expect(noRank).toBeNil()
+end
+
+@test("fallbacks: its copies and the lower ranks, best first, never a better one")
+local function fallbacks()
+    local f = consumables.fallbacks(SUPERIOR_HEALING)
+    expect(f).toContain(SUPERIOR_HEALING_COPY)
+    expect(f).toContain(COMBAT_HEALING)
+    expect(f).toContain(GREATER_HEALING)
+    expect(f).toContain(MINOR_HEALING)
+    expect(f).never.toContain(MAJOR_HEALING)
+    expect(f).never.toContain(SUPERIOR_HEALING)
+    -- best first: the copies before Greater
+    local at: { [number]: number } = {}
+    for i, id in ipairs(f) do
+        at[id] = i
+    end
+    expect((at[SUPERIOR_HEALING_COPY] or 99) < (at[GREATER_HEALING] or 0)).toBe(true)
+    expect(consumables.fallbacks(MONGOOSE)).toEqual({})
+end
+
+@test("rank chains of elixirs of one stat; the Mongoose's two stats make it no rank of Greater Agility")
+local function elixirChain()
+    local chain = consumables.rankChain(AGILITY)
+    expect(chain and chain[1]).toBe(GREATER_AGILITY)
+    expect(chain).toContain(AGILITY)
+    expect(chain).never.toContain(MONGOOSE)
+end
+
+--------------------------------------------------------------------------------
+-- Covered by the buffs you have
+--------------------------------------------------------------------------------
+
+@test("covers: its own buff makes it up")
+local function ownBuff()
+    local c = consumables.covers({ MONGOOSE_BUFF }, MONGOOSE)
+    expect(c.state).toBe("up")
+    expect(c.by).toBe(MONGOOSE_BUFF)
+end
+
+@test("covers: an equal Agility buff covers Greater Agility, a stronger one Agility, a weaker one nothing")
+local function sameStat()
+    -- Ground Scorpok Assay gives as much as Greater Agility
+    local c = consumables.covers({ SCORPOK_BUFF }, GREATER_AGILITY)
+    expect(c.state).toBe("up")
+    expect(c.by).toBeNil()
+    expect(c.parts).toEqual({ { stat = "agi", amount = 25, by = SCORPOK_BUFF, byAmount = 25 } })
+    -- Greater Agility over Elixir of Agility
+    expect(consumables.covers({ GREATER_AGILITY_BUFF }, AGILITY).state).toBe("up")
+    -- Elixir of Agility gives less than Greater Agility
+    local weak = consumables.covers({ AGILITY_BUFF }, GREATER_AGILITY)
+    expect(weak.state).toBe("missing")
+    expect(weak.parts[1].by).toBeNil()
+    -- the strongest of several is named
+    local strong = consumables.covers({ SCORPOK_BUFF, GRACE_OF_AIR }, GREATER_AGILITY)
+    expect(strong.parts[1].by).toBe(GRACE_OF_AIR)
+    expect(strong.parts[1].byAmount).toBe(89)
+    -- Juju Power (Str 30) over Elixir of Greater Strength (25)
+    expect(consumables.covers({ JUJU_POWER_BUFF }, GREATER_STRENGTH).state).toBe("up")
+end
+
+@test("covers: the Mongoose under Greater Agility is partly covered (its crit isn't); with Leader of the Pack, up")
+local function mongoose()
+    local c = consumables.covers({ GREATER_AGILITY_BUFF }, MONGOOSE)
+    expect(c.state).toBe("partly")
+    expect(c.parts).toEqual({
+        { stat = "agi", amount = 25, by = GREATER_AGILITY_BUFF, byAmount = 25 },
+        { stat = "crit", amount = 2 },
+    })
+    local both = consumables.covers({ GREATER_AGILITY_BUFF, LEADER_OF_THE_PACK }, MONGOOSE)
+    expect(both.state).toBe("up")
+    expect(both.parts[2].by).toBe(LEADER_OF_THE_PACK)
+end
+
+@test("covers: Arcane Intellect covers an Intellect elixir; its first rank doesn't")
+local function arcaneIntellect()
+    local c = consumables.covers({ ARCANE_INTELLECT }, GREATER_INTELLECT)
+    expect(c.state).toBe("up")
+    expect(c.parts[1].by).toBe(ARCANE_INTELLECT)
+    expect(consumables.covers({ ARCANE_INTELLECT_1 }, GREATER_INTELLECT).state).toBe("missing")
+end
+
+@test("covers: a two-stat elixir with one stat given by another buff is partly covered")
+local function twoStats()
+    local c = consumables.covers({ ARCANE_BRILLIANCE }, CUNNING)
+    expect(c.state).toBe("partly")
+    expect(c.parts).toEqual({
+        { stat = "agi", amount = 25 },
+        { stat = "int", amount = 25, by = ARCANE_BRILLIANCE, byAmount = 31 },
+    })
+    expect(consumables.covers({ ARCANE_BRILLIANCE, GREATER_AGILITY_BUFF }, CUNNING).state).toBe("up")
+    -- Mark of the Wild's all stats (16) give less than either
+    expect(consumables.covers({ MARK_OF_THE_WILD }, CUNNING).state).toBe("missing")
+end
+
+@test("covers: a flask under another flask is up, by its group")
+local function flask()
+    local c = consumables.covers({ TITANS_BUFF }, SUPREME_POWER)
+    expect(c.state).toBe("up")
+    expect(c.by).toBe(TITANS_BUFF)
+    expect(c.group).toBe("flask")
+    expect(consumables.covers({ GREATER_AGILITY_BUFF }, SUPREME_POWER).state).toBe("missing")
+end
+
+@test("covers: any Well Fed covers a food of another stat; its amount from the bar when it knows the food")
+local function wellFed()
+    local c = consumables.covers({ WELL_FED_STR }, RUNN_TUM)
+    expect(c.state).toBe("up")
+    expect(c.group).toBe("wellfed")
+    -- the same food's spell: its own buff
+    expect(consumables.covers({ WELL_FED_AGI }, WOLF_STEAK).state).toBe("up")
+    -- an Agility Well Fed of unknown food counts as the least (Agi 1): no cover for Elixir of Agility
+    expect(consumables.covers({ WELL_FED_AGI }, AGILITY).state).toBe("missing")
+    -- the bar knows it was a Tender Wolf Steak (Agi 15)
+    local known = consumables.covers({ { spellID = WELL_FED_AGI, stats = { agi = 15 } } }, AGILITY)
+    expect(known.state).toBe("up")
+    expect(known.parts[1].by).toBe(WELL_FED_AGI)
+end
+
+@test("covers: an item without a buff, or no item, is never covered")
+local function noBuff()
+    expect(consumables.covers({ MONGOOSE_BUFF }, MAJOR_HEALING).state).toBe("missing")
+    expect(consumables.covers({ MONGOOSE_BUFF }, BRILLIANT_WIZARD_OIL).state).toBe("missing")
+    expect(consumables.covers({}, 6948)).toEqual({ state = "missing", parts = {} })
+    expect(consumables.covers({}, MONGOOSE).state).toBe("missing")
+end
+
+--------------------------------------------------------------------------------
+-- The public API
+--------------------------------------------------------------------------------
+
+@test("SuuUI.Consumables answers as the module does")
+local function api()
+    expect(SuuUI.Consumables.Info(MONGOOSE)).toEqual(consumables.info(MONGOOSE))
+    expect(SuuUI.Consumables.BuffStats(ARCANE_INTELLECT)).toEqual({ int = 31 })
+    expect(SuuUI.Consumables.IsVariable(WELL_FED_AGI)).toBe(true)
+    expect(SuuUI.Consumables.GroupOf(TITANS_BUFF)).toBe("flask")
+    expect(SuuUI.Consumables.WarnAt("food")).toBe(120)
+    local chain, rank = SuuUI.Consumables.RankChain(SUPERIOR_HEALING)
+    expect(chain and chain[1]).toBe(MAJOR_HEALING)
+    expect(rank).toBe(3)
+    expect(SuuUI.Consumables.Fallbacks(SUPERIOR_HEALING)).toEqual(consumables.fallbacks(SUPERIOR_HEALING))
+    expect(SuuUI.Consumables.Covers({ GREATER_AGILITY_BUFF }, MONGOOSE).state).toBe("partly")
+end
