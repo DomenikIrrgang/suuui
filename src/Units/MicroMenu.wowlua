@@ -5,6 +5,7 @@
 -- in combat too), plus the design's World map and Bags. Which ones show is
 -- a setting. An arcane diamond marks a button with something to act on
 -- (unspent talent points). The Ledger's button (0.48) while that module is
+-- on; the loot browser's (0.52) after Collections, while that module is
 -- on; Blessing assignments' (0.51) for paladins only, while that module
 -- offers it (its own setting, Micro menu button: not one of the buttons
 -- chosen here, so a non-paladin's list is never touched and the button
@@ -23,6 +24,7 @@ import * as itemData from "wowlua:item"
 
 local UI, T = SuuUI.UI, SuuUI.Tokens
 local LEDGER = SuuUI.Services.LEDGER
+local LOOT_BROWSER = SuuUI.Services.LOOT_BROWSER
 local BLESSINGS = SuuUI.Services.BLESSINGS
 
 local DEFAULTS = {
@@ -40,6 +42,7 @@ local DEFAULTS = {
         "guild",
         "groupfinder",
         "collections",
+        "loot",
         "worldmap",
         "bags",
         "ledger",
@@ -134,6 +137,27 @@ local ITEMS: Item[] = {
         end,
     },
     { key = "collections", glyph = "mount", label = "Collections", click = "CollectionsMicroButton" },
+    -- the loot browser (0.52, design board "Loot browser · B"): its own
+    -- window, through the lootbrowser service, while that module is on; no
+    -- key by default (Key Bindings › SuuUI › Loot browser)
+    {
+        key = "loot",
+        glyph = "chest",
+        label = "Loot browser",
+        bind = "SUUUI_LOOT_BROWSER",
+        onClick = function()
+            local svc = SuuUI.UseService(LOOT_BROWSER)
+            local toggle = svc and svc.Toggle
+            if toggle then
+                toggle()
+            end
+        end,
+        open = function()
+            local svc = SuuUI.UseService(LOOT_BROWSER)
+            local shown = svc and svc.IsShown
+            return shown ~= nil and shown()
+        end,
+    },
     { key = "shop", glyph = "coin", label = "Shop", click = "StoreMicroButton" },
     {
         key = "worldmap",
@@ -307,6 +331,12 @@ local function ledgerOn(): boolean
     return ledger ~= nil and ledger:Setting("enabled") ~= false
 end
 
+-- Whether the loot browser module is on (as the Ledger's).
+local function lootOn(): boolean
+    local loot = SuuUI.GetModule("lootbrowser")
+    return loot ~= nil and loot:Setting("enabled") ~= false
+end
+
 -- Whether Blessing assignments offers its button now (the module on, its
 -- setting, you a paladin).
 local function blessingsOn(): boolean
@@ -320,6 +350,9 @@ end
 local function available(item: Item): boolean
     if item.key == "ledger" then
         return ledgerOn()
+    end
+    if item.key == "loot" then
+        return lootOn()
     end
     if item.key == "blessings" then
         return blessingsOn()
@@ -568,6 +601,10 @@ class MicroMenuModule extends Module<typeof(DEFAULTS)>
                 self:UpdateAlerts()
             end)
         )
+        -- the loot browser's: wishlist items drop where you are
+        local loot = SuuUI.UseService(LOOT_BROWSER)
+        local lootAlert = loot and loot.Alert
+        menu:SetAlert("loot", lootAlert and lootAlert() or nil)
     end
 
     function ApplyShows()
@@ -712,7 +749,9 @@ class MicroMenuModule extends Module<typeof(DEFAULTS)>
         local list: MicroMenuItem[] = {}
         for _, item in ipairs(self.previewItems or {}) do
             local blessings = item.key == "blessings"
-            if (chosen[item.key] or blessings) and (item.key ~= "ledger" or ledgerOn()) and (not blessings or blessingsOn()) then
+            if (chosen[item.key] or blessings) and (item.key ~= "ledger" or ledgerOn())
+                and (item.key ~= "loot" or lootOn())
+                and (not blessings or blessingsOn()) then
                 list[#list + 1] = item
             end
         end
@@ -925,7 +964,7 @@ class MicroMenuModule extends Module<typeof(DEFAULTS)>
             end
             -- (the Ledger turned on or off: its button there, or gone; the
             -- same for Blessing assignments)
-            if name == "ledger" or name == "blessings" then
+            if name == "ledger" or name == "blessings" or name == "lootbrowser" then
                 self:Layout()
             end
             -- (its toggle there now, or gone)
@@ -956,6 +995,12 @@ class MicroMenuModule extends Module<typeof(DEFAULTS)>
         -- a watched item under your price, or no longer
         self:On("SUUUI_LEDGER_CHANGED", function(_, what)
             if what == "watches" or what == "scan" then
+                self:UpdateAlerts()
+            end
+        end)
+        -- wishlist items drop where you are, or you left
+        self:On("SUUUI_LOOT_BROWSER_CHANGED", function(_, what)
+            if what == "alert" then
                 self:UpdateAlerts()
             end
         end)
@@ -1011,4 +1056,24 @@ M:Migrate("ledgerButton", function(values)
         end
     end
     list[#list + 1] = "ledger"
+end)
+
+-- 0.52: the loot browser's button, after Collections (else at the end), in
+-- the buttons of a profile that chose its own before it came
+M:Migrate("lootButton", function(values)
+    local chosen = values.buttons
+    if type(chosen) ~= "table" then
+        return
+    end
+    local list = chosen :: unknown[]
+    local at = #list + 1
+    for i, k in ipairs(list) do
+        if k == "loot" then
+            return
+        end
+        if k == "collections" then
+            at = i + 1
+        end
+    end
+    table.insert(list, at, "loot")
 end)

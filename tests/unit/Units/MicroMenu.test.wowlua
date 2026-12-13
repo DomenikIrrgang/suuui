@@ -22,6 +22,7 @@ import * as visibility from "/UI/Visibility"
 import * as frames from "wowlua:frames"
 import internal M as Ledger from "/Units/Ledger"
 import internal M as Blessings from "/Units/Blessings"
+import internal M as Loot from "/Units/LootBrowser"
 import * as priceStore from "./../Core/Prices/PricesHelpers"
 import migrations as settingMigrations from "/Core/Settings"
 
@@ -441,6 +442,84 @@ local function ledgerMigration()
     -- (the order is the menu's own: after Bags)
     M:Set("buttons", { "character", "bags", "menu", "ledger" })
     expect(keys()).toEqual({ "character", "bags", "ledger", "menu" })
+end
+
+@test("the loot browser's button: after Collections, the chest; a click toggles its window, lit while it's open")
+local function lootButton()
+    local list = keys()
+    local at = 0
+    for i, k in ipairs(list) do
+        if k == "loot" then
+            at = i
+        end
+    end
+    expect(at > 1).toBe(true)
+    expect(list[at - 1]).toBe("collections")
+    local b = button("loot")
+    expect(b.item.glyph).toBe("chest")
+    expect(b.item.label).toBe("Loot browser")
+    expect(b.item.bind).toBe("SUUUI_LOOT_BROWSER")
+    expect(GetBindingKey("SUUUI_LOOT_BROWSER")).toBeNil()
+    mock.click(b)
+    expect(Loot:Shown()).toBe(true)
+    tick()
+    expect(b.active).toBe(true)
+    mock.click(b)
+    tick()
+    expect(Loot:Shown()).toBe(false)
+    expect(b.active).toBe(false)
+end
+
+@test("the loot browser's alert: wishlist items drop where you entered; gone once the window opens")
+local function lootAlert()
+    Loot:SetAlert("1 item on your wishlist drops here: Test Keep")
+    expect(button("loot").alertText).toBe("1 item on your wishlist drops here: Test Keep")
+    Loot:Open()
+    expect(button("loot").alertText).toBeNil()
+    Loot:Toggle()
+end
+
+@test("the loot browser's button gone while its module is off; back with it")
+local function lootOff()
+    settings.set("lootbrowser", "enabled", false)
+    mock.advanceFrames(2)
+    for _, k in ipairs(keys()) do
+        expect(k ~= "loot").toBe(true)
+    end
+    expect(assert(M.menu).buttons.loot).never.toBeShown()
+    local parent = CreateFrame("Frame", nil, UIParent)
+    M:PreviewView(parent)
+    local shown = assert(M.preview).buttons.loot
+    expect(shown == nil or not shown:IsShown()).toBe(true)
+    settings.set("lootbrowser", "enabled", true)
+    mock.advanceFrames(2)
+    expect(button("loot")).toBeShown()
+end
+
+@test("a saved list of buttons from before the loot browser gets its button after Collections (else last)")
+local function lootMigration()
+    local function run(values: { [string]: unknown })
+        local ran = false
+        for _, m in ipairs(settingMigrations()) do
+            if m.namespace == "micromenu" and m.id == "lootButton" then
+                m.fn(values)
+                ran = true
+            end
+        end
+        expect(ran).toBe(true)
+    end
+    local old: { [string]: unknown } = { buttons = { "character", "collections", "bags", "menu" } }
+    run(old)
+    expect(old.buttons).toEqual({ "character", "collections", "loot", "bags", "menu" })
+    local noCollections: { [string]: unknown } = { buttons = { "character", "menu" } }
+    run(noCollections)
+    expect(noCollections.buttons).toEqual({ "character", "menu", "loot" })
+    local has: { [string]: unknown } = { buttons = { "loot", "menu" } }
+    run(has)
+    expect(has.buttons).toEqual({ "loot", "menu" })
+    local none: { [string]: unknown } = { shows = "always" }
+    run(none)
+    expect(none.buttons).toBeNil()
 end
 
 @test("Blessing assignments' button: after Group Finder for a paladin only, by its module's setting; never in a non-paladin's list or chips")
