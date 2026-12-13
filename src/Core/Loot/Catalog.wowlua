@@ -5,7 +5,8 @@
 -- recommended levels (Data/InstanceLevels), every item of an instance,
 -- whether a class and race can use an item (its class and race masks, the
 -- class's armour and weapons), where each item comes from (the reverse
--- index, made on first use), the item sets, the vendors, and the search.
+-- index, made on first use), what a crafted item takes (its materials), the
+-- item sets, the vendors, and the search.
 -- No frames, no game state but what the caller hands in: read and tested
 -- on its own. Core/Loot keeps the one made from SuuUI's own tables.
 --
@@ -45,6 +46,9 @@ export type LootSource = {
     standing?: number,
     rank?: number,
 }
+
+-- A material a crafted item takes: the item, how many.
+export type LootMaterial = { id: number, count: number }
 
 -- Who "can use" asks about: the class's ID and file name ("WARRIOR"), the
 -- race's ID (0: any).
@@ -96,6 +100,16 @@ export function parseItem(id: number, packed: string?): LootItemInfo
         raceMask = field(f[9]),
         setID = field(f[10]),
     }
+end
+
+-- A crafted item's materials from their packed string ("itemID:count,
+-- itemID:count"; a part that isn't one left out).
+export function parseMaterials(packed: string?): LootMaterial[]
+    local out: LootMaterial[] = {}
+    for id, count in (packed or ""):gmatch("(%d+):(%d+)") do
+        out[#out + 1] = { id = tonumber(id) :: number, count = tonumber(count) :: number }
+    end
+    return out
 end
 
 -- What each class can learn to wear and wield (the classic trainers').
@@ -217,6 +231,10 @@ export class LootCatalog
     byKey: { [string]: LootInstance } = {}
     byMap: { [number]: LootInstance } = {}
     byNpc: { [number]: { inst: LootInstance, boss: LootBoss } } = {}
+    -- each profession's items by their place in its lists, and the
+    -- materials read (by "profession:itemID"), both on first use
+    craftAt: { [LootProfession]: { [number]: number } } = {}
+    materials: { [string]: LootMaterial[] } = {}
 
     constructor(t: LootTables, levels: LootLevels)
         self.t = t
@@ -358,6 +376,47 @@ export class LootCatalog
 
     function Set(setID: number): LootSet?
         return self.t.sets[setID]
+    end
+
+    -- Where an item is in a profession's lists (nil: it doesn't make it).
+    function CraftAt(p: LootProfession, id: number): number?
+        local at = self.craftAt[p]
+        if not at then
+            at = {}
+            for i, item in ipairs(p.items) do
+                at[item] = at[item] or i
+            end
+            self.craftAt[p] = at
+        end
+        return at[id]
+    end
+
+    -- What a crafted item takes: its lowest-skill recipe's materials (in
+    -- `profession`, by name, when given: a bar is smelted or transmuted).
+    -- nil: not crafted there, or nothing known of its materials.
+    function Materials(id: number, profession: string?): LootMaterial[]?
+        local best: LootProfession? = nil
+        local bestAt, bestSkill = 0, math.huge
+        for _, p in ipairs(self.t.crafting) do
+            if profession == nil or p.name == profession then
+                local at = self:CraftAt(p, id)
+                local skill = at and (p.skill[at] or 1)
+                if at and skill and skill < bestSkill then
+                    best, bestAt, bestSkill = p, at, skill
+                end
+            end
+        end
+        if not best then
+            return nil
+        end
+        local key = best.name .. ":" .. id
+        local mats = self.materials[key]
+        if not mats then
+            local packed = best.materials and best.materials[bestAt]
+            mats = parseMaterials(packed)
+            self.materials[key] = mats
+        end
+        return #mats > 0 and mats or nil
     end
 
     -- A vendor's name and zone (nil: not known).

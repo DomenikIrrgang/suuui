@@ -9,7 +9,11 @@
 -- boss, the shared loot, the trash; the index at the side).
 -- Esc on a page goes back to the grid, the next Esc closes the window. The
 -- other tabs are pages in the same style; the Wishlist's head can show
--- another of your characters' lists. The foot says what the clicks do.
+-- another of your characters' lists. Crafting shows one profession at a
+-- time: the index at the side chooses it (at first the first of yours, else
+-- the first; kept while the game runs), and its head has a search of its
+-- own (the matching recipes of every profession, by profession). The foot
+-- says what the clicks do.
 --
 -- Until the loot tables are built (Core/Data, a few steps a frame, the
 -- first time it opens) the body shows the loading mark. An item the game
@@ -80,6 +84,7 @@ export class LootWindow implements BookHost
     readonly title: Text
     readonly line: Text
     readonly whose: Select<string>
+    readonly craftSearch: TextField
     readonly book: Book
     readonly loading: LoadingMark
     readonly loadingText: Text
@@ -87,11 +92,14 @@ export class LootWindow implements BookHost
     -- shown while an instance's page is: Esc goes back (UI.Dismissable)
     readonly escape: Frame
     -- the tab, the instance whose page shows (nil: the grid), the search,
-    -- the wishlist shown (nil: yours)
+    -- the wishlist shown (nil: yours), the profession Crafting shows (nil:
+    -- not chosen yet) and Crafting's search
     tab: string = "instances"
     inst: string? = nil
     query: string = ""
     owner: string? = nil
+    profession: string? = nil
+    craftQuery: string = ""
     -- what it shows changed while hidden, or a redraw waits
     dirty: boolean = true
     queued: boolean = false
@@ -208,6 +216,19 @@ export class LootWindow implements BookHost
             end,
         })
         self.whose:SetPoint("RIGHT", 0, 2)
+        -- Crafting's search
+        self.craftSearch = UI.TextField(head, {
+            width = 196,
+            placeholder = "Search every profession",
+            onTextChanged = function(text: string)
+                self:CraftSearch(text)
+            end,
+            onChange = function(text: string)
+                self:CraftSearch(text)
+            end,
+        })
+        self.craftSearch:SetPoint("RIGHT", 0, 2)
+        self.craftSearch:Hide()
 
         -- the book, and the loading mark in its place until the tables are in
         self.book = Book.new(body, self)
@@ -297,6 +318,30 @@ export class LootWindow implements BookHost
         self:Changed(0.15)
     end
 
+    -- Crafting's search typed (drawn a moment after the last key).
+    function CraftSearch(text: string)
+        if text == self.craftQuery then
+            return
+        end
+        self.craftQuery = text
+        self:Changed(0.15)
+    end
+
+    -- The profession Crafting shows: the one chosen, else the first of
+    -- yours the catalog knows, else its first (chosen then, and kept).
+    function Profession(c: LootCatalog): string?
+        local name = self.profession
+        if not name then
+            name = pages.firstOwn(c, self.m:OwnSkillLines())
+            local first = c:Professions()[1]
+            if not name and first then
+                name = first.name
+            end
+            self.profession = name
+        end
+        return name
+    end
+
     ----------------------------------------------------------------------------
     -- Drawing
     ----------------------------------------------------------------------------
@@ -346,7 +391,8 @@ export class LootWindow implements BookHost
             end,
             who = m:View("usable") == true and m:Who() or nil,
             sort = tostring(m:View("sort") or "hi"),
-            query = self.query,
+            query = self.tab == "crafting" and self.craftQuery or self.query,
+            profession = self.tab == "crafting" and self:Profession(c) or nil,
             tilesPerRow = book.TILES,
             cardsPerRow = book.CARDS,
         }
@@ -416,6 +462,7 @@ export class LootWindow implements BookHost
             self.whose:SetOptions(options)
             self.whose:SetValue(self.owner or "")
         end
+        self.craftSearch:SetShown(self.tab == "crafting")
         self.book:ClearAllPoints()
         self.book:SetPoint("TOPLEFT", 0, -((grid and TOOL_H or HEAD_H) + S["space-5"]))
         self.book:SetPoint("BOTTOMRIGHT")
@@ -471,7 +518,7 @@ export class LootWindow implements BookHost
     function TileEnter(tile: ItemTile)
         local d = tile.data
         if d then
-            actions.tooltip(tile, d.id)
+            actions.tooltip(tile, d.id, d.materials)
         end
     end
 
@@ -508,5 +555,13 @@ export class LootWindow implements BookHost
 
     function BookOpen(key: string)
         self:OpenInstance(key)
+    end
+
+    -- A profession chosen in Crafting's index.
+    function BookPick(value: string)
+        if value ~= self.profession then
+            self.profession = value
+            self:Draw()
+        end
     end
 end

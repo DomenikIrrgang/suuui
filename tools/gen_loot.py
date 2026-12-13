@@ -2,7 +2,8 @@
 # What drops where, for SuuUI's loot browser (the instance book, asked
 # 2026-12-12, picked 2026-12-13): every dungeon and raid of WoW Forever, its
 # bosses in kill order with their loot and its trash, what the professions
-# make, what factions and PvP ranks sell, and the item sets. Into
+# make (and the materials each takes), what factions and PvP ranks sell, and
+# the item sets. Into
 # src/Data/LootTables.wowlua (built on first use: tools/lazy_data.py).
 #
 # Sources (SuuUI's own: no drop chances, no other addon's tables):
@@ -315,7 +316,7 @@ for inst in instances:
     inst['trash'] = ordered(i for i in trash if i not in onBoss and notable(i) and local(i))
     used |= set(inst['trash'])
 
-# --- crafting: what each profession's listed recipes make (tools/gen_recipes.py)
+# --- crafting: what each profession's listed recipes make, and from what (tools/gen_recipes.py)
 recipeData = json.load(open(RECIPES, encoding='utf-8'))
 madeBy = collections.OrderedDict()
 for r in recipeData['recipes']:
@@ -332,15 +333,32 @@ for r in recipeData['recipes']:
             rank = num((sparse.get(str(s['itemID'])) or {}).get('RequiredSkillRank'))
             if rank > skill:
                 skill = rank
-    p = madeBy.setdefault(r['profession'], {'skillLine': r['skillLine'], 'items': {}})
+    p = madeBy.setdefault(r['profession'], {'skillLine': r['skillLine'], 'items': {}, 'materials': {}})
     old = p['items'].get(item)
     p['items'][item] = skill if old is None else min(old, skill)
+    # its materials: the lowest-skill recipe's in this profession (an item
+    # two recipes make: the first by skill, then by recipe ID)
+    rank = (skill, r['recipeID'])
+    best = p['materials'].get(item)
+    if best is None or rank < best[0]:
+        p['materials'][item] = (rank, [(str(g['itemID']), g['count']) for g in r.get('reagents') or []])
+
+
+def packMaterials(mats):
+    # "itemID:count,itemID:count"
+    return ','.join('%s:%d' % (i, n) for i, n in mats)
+
+
 crafting = []
 for name in sorted(madeBy):
     p = madeBy[name]
     items = sorted(p['items'], key=lambda i: (p['items'][i], itemName(i), int(i)))
-    crafting.append({'name': name, 'skillLine': p['skillLine'], 'items': items, 'skill': [p['items'][i] for i in items]})
+    mats = [p['materials'][i][1] for i in items]
+    crafting.append({'name': name, 'skillLine': p['skillLine'], 'items': items, 'skill': [p['items'][i] for i in items],
+                     'materials': [packMaterials(m) for m in mats]})
     used |= set(items)
+    # (the materials' names and qualities: in the items table too)
+    used |= {i for m in mats for i, _ in m}
 craftedBy = {}
 for p in crafting:
     for i in p['items']:
@@ -507,8 +525,9 @@ w('    shared: number[],')
 w('    trash: number[],')
 w('    confirm?: string,')
 w('}')
-w('--- a profession: what its recipes make, by the skill they ask (skill[i] for items[i])')
-w('export type LootProfession = { name: string, skillLine: number, items: number[], skill: number[] }')
+w('--- a profession: what its recipes make, by the skill they ask (skill[i] for items[i]), and what each takes')
+w('--- (materials[i]: "itemID:count,itemID:count", its lowest-skill recipe\'s reagents in the profession)')
+w('export type LootProfession = { name: string, skillLine: number, items: number[], skill: number[], materials?: string[] }')
 w('--- a faction: its items by standing (4 Friendly … 7 Exalted), the NPCs that sell them')
 w('export type LootStanding = { standing: number, items: number[] }')
 w('export type LootFaction = { id: number, name: string, standings: LootStanding[], vendors: number[] }')
@@ -554,7 +573,7 @@ for k, inst in enumerate(instances, 1):
 w('    },')
 w('    crafting = {')
 for k, p in enumerate(crafting, 1):
-    w(f'        [{k}] = {lua(collections.OrderedDict([("name", p["name"]), ("skillLine", p["skillLine"]), ("items", nums(p["items"])), ("skill", p["skill"])]))},')
+    w(f'        [{k}] = {lua(collections.OrderedDict([("name", p["name"]), ("skillLine", p["skillLine"]), ("items", nums(p["items"])), ("skill", p["skill"]), ("materials", p["materials"])]))},')
 w('    },')
 w('    factions = {')
 for k, f in enumerate(factions, 1):

@@ -1,7 +1,8 @@
 -- Core/Loot/Catalog: the loot tables read: an item's facts (and what the
 -- game told since), "can use" (class and race masks, armour and weapon
 -- kinds), levels, where items come from (the reverse index, the few
--- words), the search, the instances with no loot known.
+-- words), what a crafted item takes, the search, the instances with no
+-- loot known.
 
 import test, expect from "wowlua:test"
 import * as catalog from "/Core/Loot/Catalog"
@@ -146,6 +147,28 @@ local function where()
     expect(c:Where(h.CLOAK)).toBe("Test Dawn \194\183 Honored")
     expect(c:Where(h.PVP)).toBe("PvP rank 3")
     expect(c:Where(h.NOWHERE)).toBeNil()
+    expectNoErrors()
+end
+
+@test("what a crafted item takes: its lowest-skill recipe's materials, or a profession's; none for what isn't crafted")
+local function materials()
+    expect(catalog.parseMaterials("12:2,34:1")).toEqual({ { id = 12, count = 2 }, { id = 34, count = 1 } })
+    expect(catalog.parseMaterials("")).toEqual({})
+    expect(catalog.parseMaterials(nil)).toEqual({})
+    local c = h.catalog()
+    expect(c:Materials(h.FLASK)).toEqual({ { id = h.HERB, count = 2 }, { id = h.VIAL, count = 1 } })
+    -- made by two professions: Mining's (skill 1) before Alchemy's (200), unless asked
+    expect(c:Materials(h.BAR)).toEqual({ { id = h.ORE, count = 2 } })
+    expect(c:Materials(h.BAR, "Alchemy")).toEqual({ { id = h.HERB, count = 1 } })
+    expect(c:Materials(h.BAR, "Mining")).toEqual({ { id = h.ORE, count = 2 } })
+    expect(c:Materials(h.FLASK, "Mining")).toBeNil()
+    expect(c:Materials(h.SWORD)).toBeNil()
+    -- read once
+    expect(c:Materials(h.FLASK) == c:Materials(h.FLASK)).toBe(true)
+    -- a profession without materials in its data: none known
+    local t = h.tables()
+    t.crafting[1].materials = nil
+    expect(catalog.LootCatalog.new(t, h.LEVELS):Materials(h.FLASK)).toBeNil()
     expectNoErrors()
 end
 

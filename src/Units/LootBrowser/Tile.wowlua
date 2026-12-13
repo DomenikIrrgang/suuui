@@ -8,11 +8,17 @@
 -- ("Legs · Mail"). Never a drop chance. Hovered: surface-raised with a
 -- gilt-faint edge. A row of tiles fills the page's width (TileRow).
 --
+-- On the Crafting page an item also shows what it takes: under the slot and
+-- the name, its materials as small icons with their counts ("×2"), four to
+-- a line, one or two lines (a taller tile; the tiles of a row as tall as
+-- the one with the most lines); its tooltip lists them in full.
+--
 -- What a click does is the window's (its host): the tile only tells it.
 
 import SuuUI from "/Core/API"
-import type ItemSlot, Text, Border, LootCatalog from "/Core/API"
+import type ItemSlot, Text, Border, LootCatalog, LootMaterial, Icon from "/Core/API"
 import type TileData from "./Pages"
+import * as order from "./Order"
 
 local UI, T = SuuUI.UI, SuuUI.Tokens
 local S = T.space
@@ -23,6 +29,17 @@ local NAME_LINE = T.type.label.lineHeight
 local SUB_LINE = T.type.caption.lineHeight
 -- the corner marks' size
 local MARK = 15
+-- a material's icon, and a line of them (the icon and the space under it);
+-- the first line's top: under the slot and a name on two lines with the
+-- line under it
+local MAT_ICON = T.size["icon-sm"]
+local MAT_LINE = MAT_ICON + S["space-2"]
+local MAT_TOP = TILE_H
+
+-- A tile's height with `lines` lines of materials under it.
+export function tileHeight(lines: number?): number
+    return TILE_H + (lines or 0) * MAT_LINE
+end
 
 -- The item qualities' names (the game's numbers).
 export const QUALITY: { [number]: string } = {
@@ -68,6 +85,11 @@ export function kindOf(id: number): string
     return kind
 end
 
+-- "×2"
+export function countText(n: number): string
+    return "\195\151" .. n
+end
+
 -- What a tile tells the window.
 export interface TileHost
     function TileEnter(tile: ItemTile)
@@ -105,13 +127,17 @@ export class ItemTile extends Button
     readonly starGlyph: Texture
     readonly ownDisc: Texture
     readonly ownGlyph: Texture
+    -- the materials' icons and counts (none but on a crafting row's tiles)
+    readonly matIcons: Icon[] = {}
+    readonly matCounts: Text[] = {}
     data?: TileData
     hovered: boolean = false
 
-    constructor(parent: Frame, host: TileHost)
+    -- `lines`: the lines of materials it can show (a crafting row's).
+    constructor(parent: Frame, host: TileHost, lines: number?)
         super(nil, parent)
         self.host = host
-        self:SetHeight(TILE_H)
+        self:SetHeight(tileHeight(lines))
         self:RegisterForClicks("LeftButtonUp", "RightButtonUp")
         self.hoverBg = UI.Fill(self, "surface-raised", "BACKGROUND")
         self.hoverBg:SetAllPoints()
@@ -121,7 +147,7 @@ export class ItemTile extends Button
         local slot = UI.ItemSlot(self, T.size["slot"])
         self.slot = slot
         slot:EnableMouse(false)
-        slot:SetPoint("LEFT", 2, 0)
+        slot:SetPoint("TOPLEFT", 2, -math.floor((TILE_H - T.size["slot"]) / 2))
         self.name = UI.Text(self, "label", "ink")
         self.name:SetJustifyH("LEFT")
         self.name:SetJustifyV("TOP")
@@ -135,8 +161,20 @@ export class ItemTile extends Button
         self.sub:SetHeight(SUB_LINE)
         self.sub:SetPoint("TOPLEFT", self.name, "BOTTOMLEFT", 0, -1)
         self.sub:SetPoint("RIGHT", self, "RIGHT", -6, 0)
+        for i = 1, (lines or 0) * order.MATERIALS_PER_LINE do
+            local icon = UI.Icon(self, MAT_ICON)
+            icon:Hide()
+            self.matIcons[i] = icon
+            local count = UI.Text(self, "caption", "ink-muted")
+            count:SetJustifyH("LEFT")
+            count:SetWordWrap(false)
+            count:SetPoint("LEFT", icon, "RIGHT", S["space-1"], 0)
+            count:Hide()
+            self.matCounts[i] = count
+        end
         self:SetScript("OnSizeChanged", function()
             self:FitText()
+            self:LayMaterials()
         end)
         -- the star: a button of its own on the icon's top corner
         local star = CreateFrame("Button", nil, self)
@@ -195,6 +233,42 @@ export class ItemTile extends Button
         name:SetPoint("RIGHT", self, "RIGHT", -6, 0)
     end
 
+    -- The materials in their lines, each an equal part of the width under
+    -- the slot and the name.
+    function LayMaterials()
+        local per = order.MATERIALS_PER_LINE
+        local w = math.max(0, (self:GetWidth() - 2 - 6) / per)
+        for i, icon in ipairs(self.matIcons) do
+            local col = (i - 1) % per
+            local line = math.floor((i - 1) / per)
+            icon:ClearAllPoints()
+            icon:SetPoint("TOPLEFT", self, "TOPLEFT", 2 + math.floor(col * w), -(MAT_TOP + line * MAT_LINE))
+            self.matCounts[i]:SetWidth(math.max(1, w - MAT_ICON - S["space-1"] - S["space-2"]))
+        end
+    end
+
+    -- Its materials' icons and counts (as many as it has room for; the
+    -- tooltip lists them all).
+    function SetMaterials(list: LootMaterial[])
+        local c = self.host:TileCatalog()
+        for i, icon in ipairs(self.matIcons) do
+            local m = list[i]
+            local count = self.matCounts[i]
+            if m then
+                icon:SetArt(C_Item.GetItemIconByID(m.id))
+                local q = c:Item(m.id).quality
+                local name = q and q >= 2 and QUALITY[q] or nil
+                icon:SetBorder(name and ("quality-" .. name) or nil)
+                count:SetValue(countText(m.count))
+                icon:Show()
+                count:Show()
+            else
+                icon:Hide()
+                count:Hide()
+            end
+        end
+    end
+
     -- Hovered while the mouse is over the tile or its star.
     function Hover(on: boolean)
         local now = on or self:IsMouseOver()
@@ -233,21 +307,26 @@ export class ItemTile extends Button
         self:FitText()
         self.ownDisc:SetShown(d.own)
         self.ownGlyph:SetShown(d.own)
+        if #self.matIcons > 0 then
+            self:LayMaterials()
+            self:SetMaterials(d.materials or {})
+        end
         self:DrawStar()
     end
 end
 
--- A row of tiles across the page: `per` tiles, space-4 apart.
+-- A row of tiles across the page: `per` tiles, space-4 apart (`lines`:
+-- the lines of materials its tiles show, a crafting row's).
 export class TileRow extends Frame
     readonly tiles: ItemTile[] = {}
     per: number
 
-    constructor(parent: Frame, host: TileHost, per: number)
+    constructor(parent: Frame, host: TileHost, per: number, lines: number?)
         super(nil, parent)
         self.per = per
-        self:SetHeight(TILE_H + S["space-3"])
+        self:SetHeight(tileHeight(lines) + S["space-3"])
         for i = 1, per do
-            self.tiles[i] = ItemTile.new(self, host)
+            self.tiles[i] = ItemTile.new(self, host, lines)
         end
         self:SetScript("OnSizeChanged", function()
             self:Lay()

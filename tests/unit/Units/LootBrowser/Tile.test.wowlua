@@ -1,7 +1,8 @@
 -- Units/LootBrowser/Tile: an item's tile (its slot in its quality, the
 -- name in its colour, the line under it, the wishlist star, the owned
 -- check; an item the game hasn't told of asked for), its hover, clicks and
--- star; a row of tiles.
+-- star; a crafted item's materials under it (a taller tile); a row of
+-- tiles.
 
 import test, expect from "wowlua:test"
 import * as mock from "wowlua:mock"
@@ -55,6 +56,59 @@ local function longName()
     t:FitText()
     expect(t.name:GetHeight()).toBe(one)
     expect(t.sub:GetBottom() >= t:GetBottom()).toBe(true)
+    expectNoErrors()
+end
+
+@test("a crafted item: its materials' icons and counts under the slot and the name, inside the tile; a rare one edged")
+local function materials()
+    local host = bh.TestHost.new(h.catalog())
+    local t = ItemTile.new(newParent(), host, 1)
+    t:SetSize(186, tile.tileHeight(1))
+    t:SetPoint("CENTER")
+    expect(tile.tileHeight(1) > tile.TILE_H).toBe(true)
+    expect(#t.matIcons).toBe(4)
+    t:SetData({
+        id = h.FLASK,
+        sub = "Skill 160",
+        wish = false,
+        own = false,
+        materials = { { id = h.HERB, count = 2 }, { id = h.ORE, count = 12 } },
+    })
+    expect(t.sub:GetText()).toBe("Skill 160")
+    expect(t.matIcons[1]).toBeShown()
+    expect(t.matCounts[1]:GetText()).toBe("\195\1512")
+    expect(t.matCounts[2]:GetText()).toBe("\195\15112")
+    expect(t.matIcons[3]).never.toBeShown()
+    expect(t.matCounts[3]).never.toBeShown()
+    expect(t.matIcons[2].borderToken).toBe("quality-rare")
+    expect(t.matIcons[1].borderToken).toBeNil()
+    -- under the slot and the words, side by side, inside the tile
+    local icon = t.matIcons[1]
+    expect(icon:GetTop() <= t.slot:GetBottom()).toBe(true)
+    expect(icon:GetTop() <= t.sub:GetBottom()).toBe(true)
+    expect(icon:GetBottom() >= t:GetBottom()).toBe(true)
+    expect(t.matIcons[2]:GetLeft() > icon:GetRight()).toBe(true)
+    -- a long name on two lines: still above them
+    t.name:SetValue("Formula: Enchant Bracer - Mana Regeneration of the Long Name")
+    t:FitText()
+    expect(t.sub:GetBottom() >= icon:GetTop()).toBe(true)
+    -- more than it has room for: the first four (the tooltip lists all)
+    t:SetData({
+        id = h.FLASK,
+        wish = false,
+        own = false,
+        materials = {
+            { id = h.HERB, count = 1 },
+            { id = h.VIAL, count = 1 },
+            { id = h.ORE, count = 1 },
+            { id = h.BAR, count = 1 },
+            { id = h.SWORD, count = 1 },
+        },
+    })
+    expect(t.matIcons[4]).toBeShown()
+    -- a tile without materials: none shown
+    t:SetData({ id = h.FLASK, wish = false, own = false })
+    expect(t.matIcons[1]).never.toBeShown()
     expectNoErrors()
 end
 
@@ -112,5 +166,36 @@ local function row()
     expect(r.tiles[3]).never.toBeShown()
     expect(r.tiles[3].data).toBeNil()
     expect(math.floor(r.tiles[1]:GetWidth() + 0.5)).toBe(math.floor((800 - 3 * 8) / 4 + 0.5))
+    expectNoErrors()
+end
+
+@test("a crafting row: its tiles as tall as two lines of materials, a line of four each")
+local function craftRow()
+    local host = bh.TestHost.new(h.catalog())
+    local r = TileRow.new(newParent(800, 300), host, 4, 2)
+    r:SetPoint("TOPLEFT")
+    r:SetWidth(800)
+    r:Lay()
+    expect(r:GetHeight() > tile.tileHeight(2)).toBe(true)
+    expect(r.tiles[1]:GetHeight()).toBe(tile.tileHeight(2))
+    expect(#r.tiles[1].matIcons).toBe(8)
+    r:SetData({ {
+        id = h.FLASK,
+        wish = false,
+        own = false,
+        materials = {
+            { id = h.HERB, count = 1 },
+            { id = h.VIAL, count = 1 },
+            { id = h.ORE, count = 1 },
+            { id = h.BAR, count = 1 },
+            { id = h.SWORD, count = 1 },
+        },
+    } })
+    local icons = r.tiles[1].matIcons
+    expect(icons[5]).toBeShown()
+    -- the fifth on the second line, under the first
+    expect(math.floor(icons[5]:GetLeft() + 0.5)).toBe(math.floor(icons[1]:GetLeft() + 0.5))
+    expect(icons[5]:GetTop() <= icons[1]:GetBottom()).toBe(true)
+    expect(icons[5]:GetBottom() >= r.tiles[1]:GetBottom()).toBe(true)
     expectNoErrors()
 end

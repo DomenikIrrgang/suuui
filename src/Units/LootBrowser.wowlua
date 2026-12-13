@@ -19,8 +19,15 @@
 -- bosses) the book says so: "No data yet", "No loot known yet". No drop
 -- chances anywhere.
 --
+-- Crafting shows one profession at a time (its index chooses which; at
+-- first the first of your own), by skill band, each item with the skill it
+-- asks and its materials (icons and counts on the tile, in full on its
+-- tooltip with how many you have); its own search finds recipes in every
+-- profession.
+--
 -- The parts:
---   LootBrowser/Order    the grid's groups and orders, the skill bands, words
+--   LootBrowser/Order    the grid's groups and orders, the skill bands, the
+--                        materials' lines, words
 --   LootBrowser/Pages    what each page shows (the grid, an instance, the
 --                        tabs, the wishlist) as entries
 --   LootBrowser/Book, Tile, Card   the pages drawn
@@ -29,14 +36,16 @@
 --   LootBrowser/Keys     the key binding and /suu loot
 --
 -- What it keeps: per character (M:CharData()) the grid's view (`view`:
--- sort, usable). No settings of its own (turned on and off in Settings ›
--- Modules).
+-- sort, usable); the profession Crafting shows only while the game runs.
+-- No settings of its own (turned on and off in Settings › Modules).
 --
 -- Others reach it through the lootbrowser service (SuuUI.Services.
 -- LOOT_BROWSER): the micro menu's button (Toggle, IsShown), the wishlist's
 -- note (Open on an instance).
 
 import SuuUI, Module from "/Core/API"
+import * as errors from "wowlua:errors"
+import * as secret from "wowlua:secret"
 import type LootCatalog, LootWho, WishlistService, WishOwner from "/Core/API"
 import LootWindow from "./LootBrowser/Window"
 import * as keys from "./LootBrowser/Keys"
@@ -90,6 +99,24 @@ export class LootBrowserModule extends Module<{}>
     -- Who "Usable by me" is for.
     function Who(): LootWho
         return SuuUI.Loot.Player()
+    end
+
+    -- Your professions' skill lines, in the game's order (your two primary
+    -- ones first; none learned: empty).
+    function OwnSkillLines(): number[]
+        local out: number[] = {}
+        local slots = { errors.try(GetProfessions) }
+        for i = 1, 6 do
+            local index = secret.asNumber(slots[i])
+            if index then
+                local info = { errors.try(GetProfessionInfo, index) }
+                local line = secret.asNumber(info[7])
+                if line then
+                    out[#out + 1] = line
+                end
+            end
+        end
+        return out
     end
 
     -- The grid's view (sort, usable), kept per character.

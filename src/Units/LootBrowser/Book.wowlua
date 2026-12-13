@@ -5,15 +5,19 @@
 -- and for a page with an index, the index at the left: "Jump to", a line
 -- per section (its wishlist count, "no data" where nothing is known), the
 -- one you are reading marked (an arcane edge on arcane-soft); a click
--- scrolls there. The rows: a group's head ("Dungeons · 9"), a
+-- scrolls there. An index that chooses (Crafting's professions, "Professions")
+-- marks the one chosen, and a click hands it to the window, which shows
+-- that page instead. The rows: a group's head ("Dungeons · 9"), a
 -- section's head (a boss: its name and line; on the wishlist an
 -- instance's, gilt, a click opens its page), a part's head (a skill band,
--- a standing), a row of tiles or cards, "No loot known yet", a note.
+-- a standing), a row of tiles (on Crafting, taller: their materials) or
+-- cards, "No loot known yet", a note.
 
 import SuuUI from "/Core/API"
 import type VirtualList, Text from "/Core/API"
 import type BookEntry, BookPage, IndexEntry from "./Pages"
 import TileRow from "./Tile"
+import * as tile from "./Tile"
 import type TileHost from "./Tile"
 import CardRow from "./Card"
 import type CardHost from "./Card"
@@ -28,9 +32,11 @@ export const INDEX_W = 204
 local INDEX_ROW = 24
 
 -- What the book tells the window besides its tiles and cards: a section
--- head that opens an instance's page (the wishlist's).
+-- head that opens an instance's page (the wishlist's), an index line that
+-- chooses what the page shows (a profession).
 export interface BookHost extends TileHost, CardHost
     function BookOpen(key: string)
+    function BookPick(value: string)
 end
 
 -- A group's head on the grid: caption ink-muted over a gilt-faint rule.
@@ -209,7 +215,7 @@ export class IndexRow extends Button
         self:SetScript("OnClick", function()
             local e = self.entry
             if e then
-                self.book:Jump(e)
+                self.book:Choose(e)
             end
         end)
     end
@@ -237,6 +243,24 @@ end
 
 local function gapHeight(): number
     return S["space-6"]
+end
+
+-- A kind of row in the book's list.
+type RowKind = { height: () -> number, make: () -> Frame, bind: (row: Frame, e: BookEntry) -> () }
+
+-- A row of crafted items' tiles with `lines` lines of materials.
+local function craftKind(parent: Frame, host: BookHost, lines: number): RowKind
+    return {
+        height = function(): number
+            return tile.tileHeight(lines) + S["space-3"]
+        end,
+        make = function(): Frame
+            return TileRow.new(parent, host, TILES, lines)
+        end,
+        bind = function(row: Frame, e: BookEntry)
+            (row :: TileRow):SetData(e.tiles or {})
+        end,
+    }
 end
 
 export class Book extends Frame
@@ -311,7 +335,7 @@ export class Book extends Frame
                 },
                 tiles = {
                     height = function(): number
-                        return 46 + S["space-3"]
+                        return tile.TILE_H + S["space-3"]
                     end,
                     make = function(): Frame
                         return TileRow.new(self, host, TILES)
@@ -320,6 +344,8 @@ export class Book extends Frame
                         (row :: TileRow):SetData(e.tiles or {})
                     end,
                 },
+                crafts1 = craftKind(self, host, 1),
+                crafts2 = craftKind(self, host, 2),
                 cards = {
                     height = function(): number
                         return 74 + S["space-4"]
@@ -383,14 +409,25 @@ export class Book extends Frame
         end
         self.list:SetItems(page.entries)
         self.indexList:SetItems(index or {})
+        self.jumpTo:SetValue(page.indexTitle or "JUMP TO")
         self:Mark()
     end
 
-    -- The section in sight marked in the index.
+    -- The section in sight marked in the index (an index that chooses: the
+    -- line chosen).
     function Mark()
         local page = self.page
         local index = page and page.index
-        if not (index and #index > 0) then
+        if not (page and index and #index > 0) then
+            return
+        end
+        local selected = page.selected
+        if selected then
+            for _, e in ipairs(index) do
+                if e.key == selected then
+                    self:Select(e)
+                end
+            end
             return
         end
         local top = self.list.scroll:GetVerticalScroll()
@@ -408,6 +445,17 @@ export class Book extends Frame
         if self.current ~= e.key then
             self.current = e.key
             self.indexList:SetSelected(e.key)
+        end
+    end
+
+    -- An index line clicked: what it chooses handed to the window, else its
+    -- section scrolled to.
+    function Choose(e: IndexEntry)
+        local pick = e.pick
+        if pick then
+            self.host:BookPick(pick)
+        else
+            self:Jump(e)
         end
     end
 

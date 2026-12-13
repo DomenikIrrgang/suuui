@@ -6,8 +6,10 @@
 -- they drop, then a note of what the search can't reach), an instance's
 -- page (each boss in kill order with its loot as tiles, what most bosses
 -- share, the trash; "No loot known yet" where nothing is known, never a
--- drop chance), and the tabs as pages in the same style: Crafting (by
--- profession and skill band), Factions (by standing), PvP (by rank), Sets,
+-- drop chance), and the tabs as pages in the same style: Crafting (one
+-- profession at a time, by skill band, each item with its materials; the
+-- index chooses the profession; its search: the matching recipes of every
+-- profession, by profession), Factions (by standing), PvP (by rank), Sets,
 -- and the Wishlist (by where it drops). A page with an index lists its
 -- sections at the side to jump between them.
 --
@@ -17,16 +19,24 @@
 -- away (`canWish`).
 
 import SuuUI from "/Core/API"
-import type LootCatalog, LootWho, LootSource from "/Core/API"
-import type LootInstance, LootSet from "/Data/LootTables"
+import type LootCatalog, LootWho, LootSource, LootMaterial from "/Core/API"
+import type LootInstance, LootSet, LootProfession from "/Data/LootTables"
 import * as order from "./Order"
 
 local DOT = order.DOT
 
 -- An item's tile: its ID, the line under its name (nil: its kind, "Legs ·
--- Mail", read from the game as it's drawn), on your wishlist, yours, and
--- whether its star can put it there (the wishlist on).
-export type TileData = { id: number, sub?: string, wish: boolean, own: boolean, canWish?: boolean }
+-- Mail", read from the game as it's drawn), on your wishlist, yours,
+-- whether its star can put it there (the wishlist on), and on the Crafting
+-- page what it takes (its materials, under the name and in its tooltip).
+export type TileData = {
+    id: number,
+    sub?: string,
+    wish: boolean,
+    own: boolean,
+    canWish?: boolean,
+    materials?: LootMaterial[],
+}
 
 -- An instance's card: the line under its name, how many wishlist items
 -- drop there, the foot's words ("No data yet", "3 items known", "2
@@ -44,7 +54,8 @@ export type CardData = {
 -- One entry: "group" (the grid's group heads), "head" (a section: a boss,
 -- an instance on the wishlist; `open`: clicking it opens that instance's
 -- page), "sub" (a part of a section: a skill band, a standing), "tiles",
--- "cards", "none" (No loot known yet), "note", "gap".
+-- "crafts1" and "crafts2" (tiles with one or two lines of materials under
+-- their names: taller), "cards", "none" (No loot known yet), "note", "gap".
 export type BookEntry = {
     kind: string,
     key: string,
@@ -57,11 +68,15 @@ export type BookEntry = {
 }
 
 -- An index line: what it says, the entry it jumps to, its wishlist count,
--- whether nothing is known there.
-export type IndexEntry = { key: string, label: string, at: number, wish?: number, none?: boolean }
+-- whether nothing is known there; `pick`: a line that chooses what the
+-- page shows instead (a profession, by name: a click hands it to the
+-- window).
+export type IndexEntry = { key: string, label: string, at: number, wish?: number, none?: boolean, pick?: string }
 
 -- A page: its head (title, line, Back), its entries and
--- index; `count` the toolbar's words (the grid).
+-- index; `count` the toolbar's words (the grid). An index that chooses
+-- (Crafting's professions): `selected` the line marked (it stays, whatever
+-- is in sight), `indexTitle` its heading (else "Jump to").
 export type BookPage = {
     id: string,
     title?: string,
@@ -70,12 +85,15 @@ export type BookPage = {
     entries: BookEntry[],
     index?: IndexEntry[],
     count?: string,
+    selected?: string,
+    indexTitle?: string,
 }
 
 -- What a page is made from: the catalog, whether an item is on your
 -- wishlist and yours (the wishlist's: `canWish` while it is on), who
--- "Usable by me" is for (nil: off), the grid's order and search, how many
--- tiles and cards fit a row.
+-- "Usable by me" is for (nil: off), the grid's order, the search typed (the
+-- grid's; on Crafting its own), the profession Crafting shows (by name;
+-- nil: the first), how many tiles and cards fit a row.
 export type View = {
     catalog: LootCatalog,
     canWish: boolean,
@@ -84,6 +102,7 @@ export type View = {
     who?: LootWho,
     sort: string,
     query: string,
+    profession?: string,
     tilesPerRow: number,
     cardsPerRow: number,
 }
@@ -153,25 +172,37 @@ class Builder
         return n
     end
 
-    -- Tiles in rows; `sub(id)` the line under each name (nil: its kind).
-    function Tiles(ids: number[], sub: ((id: number) -> string?)?)
+    -- Tiles in rows; `sub(id)` the line under each name (nil: its kind),
+    -- `materials(id)` what each takes (a row as tall as its tile with the
+    -- most lines of them: "crafts1", "crafts2").
+    function Tiles(ids: number[], sub: ((id: number) -> string?)?, materials: ((id: number) -> LootMaterial[]?)?)
         local per = math.max(1, self.v.tilesPerRow)
         local row: TileData[] = {}
+        local lines = 0
+        local function flush()
+            self:Add({ kind = lines > 0 and ("crafts" .. lines) or "tiles", key = "tiles:" .. self.n, tiles = row })
+            row = {}
+            lines = 0
+        end
         for _, id in ipairs(ids) do
+            local mats = materials and materials(id) or nil
             row[#row + 1] = {
                 id = id,
                 sub = sub and sub(id) or nil,
                 wish = self.v.wished(id),
                 own = self.v.own(id),
                 canWish = self.v.canWish,
+                materials = mats,
             }
+            if mats then
+                lines = math.max(lines, order.materialLines(#mats))
+            end
             if #row == per then
-                self:Add({ kind = "tiles", key = "tiles:" .. self.n, tiles = row })
-                row = {}
+                flush()
             end
         end
         if #row > 0 then
-            self:Add({ kind = "tiles", key = "tiles:" .. self.n, tiles = row })
+            flush()
         end
     end
 
@@ -417,21 +448,123 @@ end
 -- The tabs
 --------------------------------------------------------------------------------
 
--- What the professions make, by skill band.
+-- The profession Crafting shows: the one chosen (by name), else the first.
+export function professionOf(v: View): LootProfession?
+    local list = v.catalog:Professions()
+    for _, p in ipairs(list) do
+        if p.name == v.profession then
+            return p
+        end
+    end
+    return list[1]
+end
+
+-- The first of your professions (their skill lines, in the game's order)
+-- that the catalog knows, by name (nil: none).
+export function firstOwn(c: LootCatalog, lines: number[]): string?
+    for _, line in ipairs(lines) do
+        for _, p in ipairs(c:Professions()) do
+            if p.skillLine == line then
+                return p.name
+            end
+        end
+    end
+    return nil
+end
+
+-- A crafted item's tile: the skill it asks under its name, its materials.
+local function craftTiles(b: Builder, p: LootProfession, ids: number[], skill: { [number]: number })
+    b:Tiles(ids, function(id: number): string?
+        return "Skill " .. tostring(skill[id] or 1)
+    end, function(id: number): LootMaterial[]?
+        return b.v.catalog:Materials(id, p.name)
+    end)
+end
+
+-- The skills `p` asks for its items, by item.
+local function skillsOf(p: LootProfession): { [number]: number }
+    local out: { [number]: number } = {}
+    for i, id in ipairs(p.items) do
+        out[id] = out[id] or p.skill[i] or 1
+    end
+    return out
+end
+
+-- Crafting's search: the recipes whose item's name holds the text, of
+-- every profession, a section each (the index jumps between them).
+local function craftingSearch(v: View, query: string): BookPage
+    local b = Builder.new(v)
+    local q = query:lower()
+    local found = 0
+    for _, p in ipairs(v.catalog:Professions()) do
+        local ids: number[] = {}
+        for _, id in ipairs(p.items) do
+            local name = v.catalog:Item(id).name
+            if name and name:lower():find(q, 1, true) then
+                ids[#ids + 1] = id
+            end
+        end
+        local shown = b:Shown(ids)
+        if #shown > 0 then
+            b:Gap()
+            local key = "prof:" .. p.name
+            local at = b:Add({
+                kind = "head",
+                key = key,
+                text = p.name,
+                line = itemsLine({}, shown, b:Wished(shown)),
+                wish = b:Wished(shown),
+            })
+            b:Index(key, p.name, at, shown)
+            craftTiles(b, p, shown, skillsOf(p))
+            found += #shown
+        end
+    end
+    if found == 0 then
+        b:Add({ kind = "note", key = "note:nothing", text = "No recipe makes anything named \226\128\156" .. query .. "\226\128\157." })
+    end
+    return {
+        id = "crafting:search",
+        title = "Crafting",
+        line = order.plural(found, "matching recipe", "matching recipes") .. " in " ..
+            order.plural(#b.index, "profession", "professions"),
+        entries = b.entries,
+        index = b.index,
+    }
+end
+
+-- What the professions make: one profession at a time (the index chooses
+-- it), by skill band, the skill and the materials with each item; while a
+-- search is typed, the matching recipes of every profession.
 export function crafting(v: View): BookPage
+    local query = v.query:gsub("^%s+", ""):gsub("%s+$", "")
+    if query ~= "" then
+        return craftingSearch(v, query)
+    end
     local b = Builder.new(v)
     local total = 0
-    for pi, p in ipairs(v.catalog:Professions()) do
-        b:Gap()
-        local at = b:Add({
+    local chosen = professionOf(v)
+    for _, p in ipairs(v.catalog:Professions()) do
+        total += #p.items
+        b.index[#b.index + 1] = {
+            key = "prof:" .. p.name,
+            label = p.name,
+            at = 1,
+            wish = b:Wished(p.items),
+            none = #p.items == 0,
+            pick = p.name,
+        }
+    end
+    if chosen then
+        local p = chosen
+        b:Add({
             kind = "head",
-            key = "prof:" .. pi,
+            key = "prof:" .. p.name,
             text = p.name,
             line = itemsLine({}, p.items, b:Wished(p.items)),
             wish = b:Wished(p.items),
         })
-        b:Index("prof:" .. pi, p.name, at, p.items)
-        total += #p.items
+        local any = false
         for bi, band in ipairs(order.BANDS) do
             local ids: number[] = {}
             local skill: { [number]: number } = {}
@@ -444,23 +577,27 @@ export function crafting(v: View): BookPage
             end
             local shown = b:Shown(ids)
             if #shown > 0 then
+                any = true
                 b:Add({
                     kind = "sub",
-                    key = "prof:" .. pi .. ":" .. bi,
+                    key = "prof:" .. p.name .. ":" .. bi,
                     text = band.label .. DOT .. "skill " .. band.from .. order.DASH .. band.to,
                 })
-                b:Tiles(shown, function(id: number): string?
-                    return "Skill " .. tostring(skill[id] or band.from)
-                end)
+                craftTiles(b, p, shown, skill)
             end
+        end
+        if not any then
+            b:Add({ kind = "none", key = "prof:none", text = #p.items > 0 and NONE_USABLE or NONE })
         end
     end
     return {
-        id = "crafting",
+        id = "crafting:" .. (chosen and chosen.name or ""),
         title = "Crafting",
         line = "What the professions make" .. DOT .. order.plural(total, "recipe", "recipes"),
         entries = b.entries,
         index = b.index,
+        selected = chosen and ("prof:" .. chosen.name) or nil,
+        indexTitle = "PROFESSIONS",
     }
 end
 

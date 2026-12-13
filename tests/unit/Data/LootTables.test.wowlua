@@ -2,7 +2,7 @@
 -- through Core/Data on first use: every dungeon and raid in the game now with
 -- its bosses in kill order, their loot, what most of them share and the
 -- trash's, Forever's own flagged; every item named anywhere in `items`;
--- crafting, factions, PvP ranks and item sets.
+-- crafting (with each item's materials), factions, PvP ranks and item sets.
 
 import test, expect from "wowlua:test"
 import * as data from "/Core/Data"
@@ -104,8 +104,15 @@ local function itemsComplete()
     end
     for _, p in ipairs(t.crafting) do
         expect(#p.skill).toBe(#p.items)
+        expect(#(p.materials or {})).toBe(#p.items)
         for _, id in ipairs(p.items) do
             check(id)
+        end
+        -- (the materials too)
+        for _, packed in ipairs(p.materials or {}) do
+            for id in packed:gmatch("(%d+):%d+") do
+                check(tonumber(id) :: number)
+            end
         end
     end
     for _, f in ipairs(t.factions) do
@@ -257,11 +264,16 @@ local function seasonOfDiscovery()
     expect(t.items[228114]).toBeNil()
     expect(t.items[220794]).toBeNil() -- Knight's Plate Hauberk (its PvP gear)
     -- (what stays of that range: what the traces saw, as Head of Rend
-    -- Blackhand from Rend, and what the professions' recipes make)
+    -- Blackhand from Rend, and what the professions' recipes make and take)
     local crafted: { [number]: boolean } = {}
     for _, p in ipairs(t.crafting) do
         for _, id in ipairs(p.items) do
             crafted[id] = true
+        end
+        for _, packed in ipairs(p.materials or {}) do
+            for id in packed:gmatch("(%d+):%d+") do
+                crafted[tonumber(id) :: number] = true
+            end
         end
     end
     local rend = bossNamed(instanceNamed("Blackrock Spire") :: LootInstance, "Warchief Rend Blackhand") :: LootBoss
@@ -361,5 +373,38 @@ local function wingsAndSets()
     expect(defias.from).toEqual({ "deadmines" })
     -- (Battlegear of Might: Molten Core's, not in the game yet)
     expect((t.sets[209] :: LootSet).from).toEqual({})
+    expectNoErrors()
+end
+
+@test("what each crafted item takes: a material or more each, at most two lines of four; the lowest-skill recipe's, per profession")
+local function materials()
+    local t = tables()
+    local function packedOf(prof: string, id: number): string?
+        for _, p in ipairs(t.crafting) do
+            if p.name == prof then
+                for i, item in ipairs(p.items) do
+                    if item == id then
+                        return (p.materials or {})[i]
+                    end
+                end
+            end
+        end
+        return nil
+    end
+    for _, p in ipairs(t.crafting) do
+        for _, packed in ipairs(p.materials or {}) do
+            local n = 0
+            for _, count in packed:gmatch("(%d+):(%d+)") do
+                n += 1
+                expect((tonumber(count) or 0) > 0).toBe(true)
+            end
+            expect(n >= 1 and n <= 8).toBe(true)
+        end
+    end
+    -- Arcanite Bar: a Thorium Bar and an Arcane Crystal
+    expect(packedOf("Alchemy", 12360)).toBe("12359:1,12363:1")
+    -- Gold Bar: smelted from Gold Ore, transmuted from an Iron Bar
+    expect(packedOf("Mining", 3577)).toBe("2776:1")
+    expect(packedOf("Alchemy", 3577)).toBe("3575:1")
     expectNoErrors()
 end

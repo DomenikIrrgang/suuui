@@ -1,7 +1,9 @@
 -- Units/LootBrowser/Book: a page drawn: its entries in one scrolling list,
 -- the index at the side for a page with one (marked where you read, a
 -- click scrolls there), none for the grid; the same page again keeps its
--- scroll; a wishlist instance head opens its page.
+-- scroll; a wishlist instance head opens its page; Crafting's index
+-- chooses a profession (the one shown stays marked), its rows taller with
+-- their materials.
 
 import test, expect from "wowlua:test"
 import * as mock from "wowlua:mock"
@@ -46,6 +48,32 @@ local function index()
     expect(row.label:GetText()).toBe("Trash")
     mock.click(row)
     expect(b.current).toBe("trash")
+    expectNoErrors()
+end
+
+@test("Crafting: the index chooses (Professions, the one shown marked whatever is in sight, a click tells the window); its rows with materials")
+local function crafting()
+    local b, host = book()
+    b:SetPage(pages.crafting(bh.view(host.c, { profession = "Mining" })))
+    mock.advanceFrames(1)
+    expect(b.indexPane).toBeShown()
+    expect(b.jumpTo:GetText()).toBe("PROFESSIONS")
+    expect(b.current).toBe("prof:Mining")
+    b.list.scroll:SetVerticalScroll(0)
+    b:Mark()
+    expect(b.current).toBe("prof:Mining")
+    expect(#b.list:Rows("crafts1")).toBe(1)
+    local alchemy = assert((assert(b.page)).index)[1]
+    local row = IndexRow.new(newParent(), b)
+    row:SetData(alchemy, false)
+    mock.click(row)
+    expect(host.picked).toEqual({ "Alchemy" })
+    -- (the page doesn't change by itself: the window shows the chosen one)
+    expect(b.current).toBe("prof:Mining")
+    -- another page with an index: jumps again, "Jump to"
+    b:SetPage(pages.instance(bh.view(host.c), assert(host.c:Instance("testkeep"))))
+    expect(b.jumpTo:GetText()).toBe("JUMP TO")
+    expect(b.current).toBe("boss:1")
     expectNoErrors()
 end
 

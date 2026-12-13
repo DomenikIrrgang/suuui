@@ -1,8 +1,10 @@
 -- Units/LootBrowser/Pages: what each page shows, as entries: the grid
 -- (groups of cards, Usable by me, the search's results and its notes), an
 -- instance's page (each boss, the shared loot, the trash, the index, the
--- head's line; "No loot known yet"), Crafting by skill band, Factions by
--- standing, PvP by rank, Sets, the wishlist by where items drop.
+-- head's line; "No loot known yet"), Crafting (one profession by skill
+-- band, the index choosing it, each item's materials; its search across
+-- every profession), Factions by standing, PvP by rank, Sets, the wishlist
+-- by where items drop.
 
 import test, expect from "wowlua:test"
 import * as pages from "/Units/LootBrowser/Pages"
@@ -10,6 +12,7 @@ import type BookEntry, BookPage from "/Units/LootBrowser/Pages"
 import expectNoErrors from "../../../helpers"
 import * as h from "../../Core/Loot/LootHelpers"
 import * as bh from "./BrowserHelpers"
+import LootCatalog from "/Core/Loot/Catalog"
 
 local DOT = " \194\183 "
 
@@ -183,13 +186,88 @@ local function none()
     expectNoErrors()
 end
 
-@test("Crafting: each profession, by skill band, the skill under each item")
+@test("Crafting: one profession (at first the first), by skill band, the skill and the materials with each item; the index chooses")
 local function crafting()
     local c = h.catalog()
     local page = pages.crafting(bh.view(c))
-    expect(outline(page)).toEqual({ "head:Alchemy", "sub:Expert" .. DOT .. "skill 151\226\128\147225", "tiles:" .. h.FLASK })
-    expect(assert(page.entries[3].tiles)[1].sub).toBe("Skill 160")
-    expect(page.line).toBe("What the professions make" .. DOT .. "1 recipe")
+    expect(page.id).toBe("crafting:Alchemy")
+    expect(outline(page)).toEqual({
+        "head:Alchemy",
+        "sub:Expert" .. DOT .. "skill 151\226\128\147225",
+        "crafts1:" .. h.FLASK .. "," .. h.BAR,
+    })
+    local tiles = assert(page.entries[3].tiles)
+    expect(tiles[1].sub).toBe("Skill 160")
+    expect(tiles[1].materials).toEqual({ { id = h.HERB, count = 2 }, { id = h.VIAL, count = 1 } })
+    -- (the bar as Alchemy makes it: transmuted)
+    expect(tiles[2].sub).toBe("Skill 200")
+    expect(tiles[2].materials).toEqual({ { id = h.HERB, count = 1 } })
+    expect(page.entries[1].line).toBe("2 items")
+    expect(page.line).toBe("What the professions make" .. DOT .. "3 recipes")
+    -- the index: every profession, each a choice; the one shown marked
+    expect(page.indexTitle).toBe("PROFESSIONS")
+    expect(page.selected).toBe("prof:Alchemy")
+    expect(page.index).toEqual({
+        { key = "prof:Alchemy", label = "Alchemy", at = 1, wish = 0, none = false, pick = "Alchemy" },
+        { key = "prof:Mining", label = "Mining", at = 1, wish = 0, none = false, pick = "Mining" },
+    })
+    -- another chosen: only its items; an unknown name: the first
+    page = pages.crafting(bh.view(c, { profession = "Mining", wished = { h.BAR } }))
+    expect(page.id).toBe("crafting:Mining")
+    expect(outline(page)).toEqual({ "head:Mining", "sub:Apprentice" .. DOT .. "skill 1\226\128\14775", "crafts1:" .. h.BAR })
+    expect(assert(page.entries[3].tiles)[1].materials).toEqual({ { id = h.ORE, count = 2 } })
+    expect(page.entries[1].line).toBe("1 item" .. DOT .. "1 on your wishlist")
+    expect(page.selected).toBe("prof:Mining")
+    expect(assert(page.index)[2].wish).toBe(1)
+    expect(pages.crafting(bh.view(c, { profession = "Nothingcraft" })).id).toBe("crafting:Alchemy")
+    expectNoErrors()
+end
+
+@test("Crafting's rows: as tall as their tile with the most lines of materials; a profession with nothing known says so")
+local function craftingRows()
+    local t = h.tables()
+    -- (five materials: two lines)
+    t.crafting[2].materials = { "1:1,2:1,3:1,4:1,5:1" }
+    t.crafting[3] = { name = "Fishing", skillLine = 356, items = {}, skill = {}, materials = {} }
+    local c = LootCatalog.new(t, h.LEVELS)
+    expect(outline(pages.crafting(bh.view(c, { profession = "Mining" })))[3]).toBe("crafts2:" .. h.BAR)
+    -- (no materials known: a plain row)
+    t.crafting[1].materials = nil
+    c = LootCatalog.new(t, h.LEVELS)
+    expect(outline(pages.crafting(bh.view(c)))[3]).toBe("tiles:" .. h.FLASK .. "," .. h.BAR)
+    local fishing = pages.crafting(bh.view(c, { profession = "Fishing" }))
+    expect(outline(fishing)).toEqual({ "head:Fishing", "none:" .. pages.NONE })
+    expect(assert(fishing.index)[3].none).toBe(true)
+    expectNoErrors()
+end
+
+@test("Crafting's search: the matching recipes of every profession, a section each, the index jumping between them")
+local function craftingSearch()
+    local c = h.catalog()
+    local page = pages.crafting(bh.view(c, { query = " sample ", profession = "Mining" }))
+    expect(page.id).toBe("crafting:search")
+    expect(outline(page)).toEqual({ "head:Alchemy", "crafts1:" .. h.BAR, "head:Mining", "crafts1:" .. h.BAR })
+    -- each with its own profession's materials
+    expect(assert(page.entries[2].tiles)[1].materials).toEqual({ { id = h.HERB, count = 1 } })
+    expect(assert(page.entries[5].tiles)[1].materials).toEqual({ { id = h.ORE, count = 2 } })
+    expect(page.line).toBe("2 matching recipes in 2 professions")
+    local index = assert(page.index)
+    expect(#index).toBe(2)
+    expect(index[2].pick).toBeNil()
+    expect(index[2].at).toBe(4)
+    expect(page.selected).toBeNil()
+    expect(outline(pages.crafting(bh.view(c, { query = "FLASK" })))).toEqual({ "head:Alchemy", "crafts1:" .. h.FLASK })
+    page = pages.crafting(bh.view(c, { query = "zzz" }))
+    expect(outline(page)).toEqual({ "note:No recipe makes anything named \226\128\156zzz\226\128\157." })
+    expectNoErrors()
+end
+
+@test("your first profession the catalog knows, by its skill line")
+local function firstOwn()
+    local c = h.catalog()
+    expect(pages.firstOwn(c, { 186, 171 })).toBe("Mining")
+    expect(pages.firstOwn(c, { 999, 171 })).toBe("Alchemy")
+    expect(pages.firstOwn(c, {})).toBeNil()
     expectNoErrors()
 end
 
