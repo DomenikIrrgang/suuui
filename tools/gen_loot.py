@@ -10,10 +10,11 @@
 #     (`useHotfixes=1`: Forever's own items are only there): ItemSparse, Item,
 #     ItemSet, Faction, Toy
 #   * QuestieDB's Forever data (github.com/Questie/QuestieDB, no license
-#     stated): who drops and sells each item, NPCs' zones
-#     (tools/extract_questie.lua)
+#     stated): who drops and sells each item, NPCs' zones, what its in-game
+#     traces saw (tools/extract_questie.lua)
 #   * tools/data/loot_instances.tsv: the instances and their bosses, kept by
-#     hand (seeded from the client's DungeonEncounter table)
+#     hand (seeded from the client's DungeonEncounter table); only those in the
+#     game now (its `live` column)
 #   * tools/data/forever_recipes.json: the professions' recipes
 #     (tools/gen_recipes.py)
 #
@@ -25,12 +26,28 @@
 # better; anything else of rare quality or better that isn't a quest item;
 # any epic (raid tokens are quest items); gear the client tables lack (many
 # classic items: no quality there, the game tells it at run time). Quest items
-# and everyday goods stay out. A world drop (dropped by more than WORLD NPCs outside the instance, as
-# tools/gen_collection_sources.py counts them) is no instance's. Trash: the
-# notable drops of the instance's other NPCs (its zones' NPCs) that no boss
-# of it drops. Shared: what more than half of its bosses drop (at least
-# SHARED_MIN of them: Forever's patterns and plans for a level band), listed
-# once instead of on each boss.
+# and everyday goods stay out. A world drop is no instance's: dropped by more
+# than WORLD NPCs outside the instance (as tools/gen_collection_sources.py
+# counts them), or, in a classic instance, the classic game's uncommon
+# bind-on-equip weapons and armour (worldGreen: the random greens; QuestieDB
+# records them from a boss or two, the game drops them anywhere of their level;
+# the classic dungeons' own loot is rare or bind on pickup; 70 such greens sat
+# on classic bosses, 18 in Wailing Caverns). Trash: the notable drops of the
+# instance's other NPCs (its zones' NPCs), and what at least TRASH_MIN of them
+# drop that a boss drops too (the trash's loot that QuestieDB also records
+# from a boss; a boss's helpers, as Ruuzlu, count with them). Shared: what
+# more than half of its bosses drop (at least SHARED_MIN of them: Forever's
+# patterns and plans for a level band), listed once instead of on each boss.
+#
+# Season of Discovery: QuestieDB's generated Forever base
+# (src/corrections/Forever/generated) lists the client's items and NPCs, and
+# the client carries Season of Discovery's (items 200000-239999: plans on
+# Drakkisath, Gandling, Rivendare, Onyxia, its cards, its PvP and faction
+# gear), which Forever doesn't have. Forever's own items are 240000 and up, the
+# classic game's below 30000. An item in SOD_ITEMS counts only as QuestieDB's
+# in-game traces (src/corrections/Forever/traces) saw it: its drops only from
+# the NPCs and objects they saw drop it, its vendors and other sources only if
+# they saw the item at all.
 import collections, csv, json, os, re, subprocess, sys
 
 DIR, OUT = sys.argv[1:3]
@@ -42,6 +59,14 @@ HOT = os.path.join(DIR, 'wago-hotfix')
 SOURCES = dict(l.rstrip('\n').split('\t', 1) for l in open(os.path.join(DIR, 'SOURCES')))
 
 WORLD = 12
+# an item at least this many of an instance's other NPCs drop is the trash's,
+# not its bosses' (2 would take bosses' own loot that two trash mobs also
+# drop: The Vault's and The Seven's Deathdealer Breastplate and Hammer of
+# Grace in Blackrock Depths; 4 would leave trash items on bosses: Excavation
+# Site's Thicket Bindings, Zul'Farrak's Brainlash and Bloodletter Scalpel)
+TRASH_MIN = 3
+# Season of Discovery's item IDs (see above)
+SOD_ITEMS = range(200000, 240000)
 # an item more than half of an instance's bosses drop, at least this many:
 # the instance's `shared` list
 SHARED_MIN = 3
@@ -49,6 +74,8 @@ SHARED_MIN = 3
 RECIPE, QUEST, MISC = 9, 12, 15
 PET, MOUNT = 2, 5
 QUALITY_UNCOMMON, QUALITY_RARE, QUALITY_EPIC = 2, 3, 4
+WEAPON, ARMOR = 2, 4
+BIND_ON_EQUIP = 2
 
 
 def rows(path):
@@ -78,6 +105,7 @@ toys = {r['ItemID'] for r in rows(os.path.join(DIR, 'wago', 'Toy.csv'))}
 # --- QuestieDB
 qitems = {r['id']: r for r in tsv('questie_items.tsv')}
 qnpcs = {r['id']: r for r in tsv('questie_npcs.tsv')}
+traced = {r['id']: r for r in tsv('questie_item_traces.tsv')}
 area = {r['ID']: r['AreaName_lang'] for r in rows(os.path.join(DIR, 'wago', 'AreaTable.csv'))}
 ZONE_FIXES = {'1585': 'Blackrock Depths'}
 
@@ -93,11 +121,25 @@ def zone(z):
 droppers = collections.defaultdict(set)  # item -> NPCs that drop it
 drops = collections.defaultdict(set)  # NPC -> items it drops
 objectDrops = collections.defaultdict(set)  # object -> items in it
+sodLeftOut = set()  # Season of Discovery's items left out (no trace of them)
+
+
+def sod(i):
+    return num(i) in SOD_ITEMS
+
+
 for i, r in qitems.items():
+    seen = traced.get(i) or {}
     for n in ids(r['npcDrops']):
+        if sod(i) and n not in ids(seen.get('npcDrops')):
+            sodLeftOut.add(i)
+            continue
         droppers[i].add(n)
         drops[n].add(i)
     for o in ids(r['objectDrops']):
+        if sod(i) and o not in ids(seen.get('objectDrops')):
+            sodLeftOut.add(i)
+            continue
         objectDrops[o].add(i)
 
 
@@ -141,6 +183,14 @@ def inventoryType(i):
     return num(c['InventoryType']) if c else 0
 
 
+def worldGreen(i):
+    """The classic game's uncommon bind-on-equip weapons and armour (the
+    random world drops)."""
+    s = sparse.get(i)
+    return bool(s) and num(i) < SOD_ITEMS.start and quality(i) == QUALITY_UNCOMMON \
+        and num(s['Bonding']) == BIND_ON_EQUIP and inventoryType(i) != 0 and klass(i)[0] in (WEAPON, ARMOR)
+
+
 def startsQuest(i):
     s = sparse.get(i)
     return bool((s and num(s['StartQuestID'])) or (qitems.get(i) or {}).get('startQuest'))
@@ -171,32 +221,43 @@ def notable(i):
 unknownNpcs = {}  # instance -> its bosses' NPCs QuestieDB doesn't have (no loot known)
 levelNames = set(re.findall(r'^\s+\["(.+?)"\] = \{', open(LEVELS, encoding='utf-8').read(), re.M))
 instances = []
+notLive = set()  # instances not in the game yet (live: no): left out
 for line in open(INSTANCES, encoding='utf-8'):
     if line.startswith('#') or not line.strip():
         continue
     f = line.rstrip('\n').split('\t')
-    f += [''] * (8 - len(f))
+    f += [''] * (9 - len(f))
     if f[0] == 'instance':
-        _, key, name, kind, era, mp, zones, confirm = f[:8]
-        if kind not in ('dungeon', 'raid') or era not in ('classic', 'forever'):
-            raise SystemExit('gen_loot: %s: kind %r, era %r' % (key, kind, era))
+        _, key, name, kind, era, live, mp, zones, confirm = f[:9]
+        if kind not in ('dungeon', 'raid') or era not in ('classic', 'forever') or live not in ('yes', 'no'):
+            raise SystemExit('gen_loot: %s: kind %r, era %r, live %r' % (key, kind, era, live))
+        if live == 'no':
+            notLive.add(key)
+            continue
         if name not in levelNames:
             print('gen_loot: %s (%s) has no levels in Data/InstanceLevels' % (key, name))
         instances.append({'key': key, 'name': name, 'kind': kind, 'forever': era == 'forever', 'map': int(mp),
                           'zones': set(ids(zones)), 'confirm': confirm, 'bosses': []})
     elif f[0] == 'boss':
         _, key, enc, name, npcs, objects, wing, confirm = f[:8]
+        if key in notLive:
+            continue
         inst = instances[-1] if instances else None
         if not inst or inst['key'] != key:
             raise SystemExit('gen_loot: boss %s outside its instance %s' % (name, key))
+        # (`+id`: a helper, fought with the boss outside the encounter)
+        helpers = [n[1:] for n in ids(npcs) if n.startswith('+')]
+        npcs = ','.join(n.lstrip('+') for n in ids(npcs))
         missing = [n for n in ids(npcs) if n not in qnpcs]
         if missing:
             unknownNpcs[key] = unknownNpcs.get(key, 0) + len(missing)
-        inst['bosses'].append({'name': name, 'encounter': num(enc) or None, 'npcs': ids(npcs),
+        inst['bosses'].append({'name': name, 'encounter': num(enc) or None, 'npcs': ids(npcs), 'helpers': helpers,
                                'objects': ids(objects), 'wing': wing, 'confirm': confirm})
     else:
         raise SystemExit('gen_loot: a row neither instance nor boss: %r' % line)
 
+if notLive:
+    print('gen_loot: not in the game yet, left out:', ', '.join(sorted(notLive)))
 for key, n in unknownNpcs.items():
     print('gen_loot: %s: %d boss NPCs not in QuestieDB (no loot known for them)' % (key, n))
 
@@ -213,8 +274,18 @@ for inst in instances:
     own |= bossNpcs
 
     def local(i):
-        # (not a world drop: few droppers outside the instance)
+        # (not a world drop: few droppers outside the instance, not a random
+        # green in a classic instance)
+        if not inst['forever'] and worldGreen(i):
+            return False
         return len(droppers[i] - own) <= WORLD
+    others = own - bossNpcs
+    # (helpers drop trash loot too: they count with the other NPCs here)
+    trashTest = others | {n for b in inst['bosses'] for n in b['helpers']}
+
+    def trashToo(i):
+        # (the trash's: at least TRASH_MIN of the instance's other NPCs drop it)
+        return len(droppers[i] & trashTest) >= TRASH_MIN
 
     def ordered(items):
         # the best first: quality, item level, then name
@@ -226,7 +297,7 @@ for inst in instances:
             got |= drops.get(n, set())
         for o in b['objects']:
             got |= objectDrops.get(o, set())
-        b['items'] = [i for i in got if notable(i) and local(i)]
+        b['items'] = [i for i in got if notable(i) and local(i) and not trashToo(i)]
         onBoss |= set(b['items'])
         used |= set(b['items'])
     # what most of its bosses drop (Forever's patterns and plans for the
@@ -238,7 +309,7 @@ for inst in instances:
     for b in inst['bosses']:
         b['items'] = ordered(i for i in b['items'] if i not in shared)
     trash = set()
-    for n in own - bossNpcs:
+    for n in others:
         trash |= drops.get(n, set())
     inst['trash'] = ordered(i for i in trash if i not in onBoss and notable(i) and local(i))
     used |= set(inst['trash'])
@@ -289,6 +360,8 @@ def npcRef(n):
 
 
 def known(i):
+    if sod(i) and i not in traced:
+        return False
     q = qitems.get(i)
     return bool(q and (q['vendors'] or q['npcDrops'] or q['objectDrops'] or q['questRewards'] or q['itemDrops']))
 
@@ -417,11 +490,12 @@ w('--- items[itemID]: "name|quality|inventoryType|classID|subclassID|itemLevel|r
 w('--- (the client\'s values; empty: unknown or none; classMask, raceMask empty: everyone). Icons come from the game.')
 w('export type LootItems = { [number]: string }')
 w('--- a boss in kill order: the game\'s encounter name and ID, its creatures, the wing (Data/InstanceLevels\'),')
-w('--- its notable drops (the best first), and what to check in game (`confirm`)')
+w('--- its notable drops (the best first), and what to check in game (`confirm`); no encounter: an optional')
+w('--- rare elite, after the encounters')
 w('export type LootBoss = { name: string, encounter?: number, npcs: number[], wing?: string, items: number[], confirm?: string }')
-w('--- an instance: key, name (Data/InstanceLevels\' entrance name), kind ("dungeon" or "raid"), Forever\'s own,')
-w('--- its map ID (GetInstanceInfo), bosses, shared (what more than half of its bosses drop, listed once),')
-w('--- trash (the other NPCs\' notable drops)')
+w('--- an instance in the game now: key, name (Data/InstanceLevels\' entrance name), kind ("dungeon" or "raid"),')
+w('--- Forever\'s own, its map ID (GetInstanceInfo), bosses, shared (what more than half of its bosses drop,')
+w('--- listed once), trash (the other NPCs\' notable drops)')
 w('export type LootInstance = {')
 w('    key: string,')
 w('    name: string,')
@@ -510,7 +584,8 @@ open(OUT, 'w', encoding='utf-8').write('\n'.join(out) + '\n')
 # what came out
 bosses = sum(len(i['bosses']) for i in instances)
 withLoot = sum(1 for i in instances for b in i['bosses'] if b['items'])
-print('instances', len(instances), 'bosses', bosses, 'with loot', withLoot)
+print('instances', len(instances), 'bosses', bosses, 'with loot', withLoot,
+      'Season of Discovery items left out (drops without a trace)', len(sodLeftOut))
 for inst in instances:
     print('  %-16s %-7s %-7s bosses %2d, with loot %2d, boss items %3d, shared %2d, trash %3d' % (
         inst['key'], inst['kind'], 'forever' if inst['forever'] else 'classic', len(inst['bosses']),
