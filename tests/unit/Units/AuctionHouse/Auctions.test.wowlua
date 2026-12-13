@@ -59,6 +59,7 @@ local function ownedAuctions()
     expect(a.bidsT).never.toBeShown()
     expect(a.mineT.empty:GetText()).toBe("You have no auctions.")
     expect(a.mineT.empty).toBeShown()
+    expect(a.totals).never.toBeShown()
     expect(a.cancel:IsEnabled()).toBe(false)
     expect(tipText(a.cancel)).toBe("Choose one of your auctions.")
     postBlade()
@@ -71,6 +72,10 @@ local function ownedAuctions()
     expect(mock.textOf(r.time):find("^%d+ h$") ~= nil).toBe(true)
     expect(r.firstText:GetText()).toBe("no bids")
     expect(r.tag:GetText()).toBe("")
+    -- the totals: nothing sold, the blade for sale at its buyout
+    expect(a.totals).toBeShown()
+    expect(a.sold.copper).toBe(0)
+    expect(a.forSale.copper).toBe(47000)
     -- its tooltip: the item's link
     local link = mock.stub(GameTooltip, "SetHyperlink", function() end)
     mock.hover(r)
@@ -139,6 +144,15 @@ local function ownedStates()
     expect(rows[3].time:GetText()).toBe("1 min")
     expect(rows[3].secondText:GetText()).toBe("")
     expect(rows[4].time:GetText()).toBe("Medium")
+    -- the totals: the ring sold for 30s; the ore up for its 40s buyout (not its bid)
+    expect(a.totals).toBeShown()
+    expect(a.sold.copper).toBe(3000)
+    expect(a.forSale.copper).toBe(4000)
+    -- the bids sub-tab: no totals
+    M:SetAuctionsTab("bids")
+    expect(a.totals).never.toBeShown()
+    M:SetAuctionsTab("auctions")
+    expect(a.totals).toBeShown()
     -- sold: nothing to cancel
     mock.click(rows[1])
     expect(a.cancel:IsEnabled()).toBe(false)
@@ -198,6 +212,39 @@ local function ownedStates()
     expect(byID).toHaveBeenCalledWith(GameTooltip, ORE)
     mock.hover(nil)
     rawset(GameTooltip, "SetItemKey", had)
+end
+
+@test("your auctions' totals: sold and for sale, each at its buyout, else its bid, else nothing")
+local function totals()
+    local S = Enum.AuctionStatus
+    local sold, forSale = ahAuctions.ownedTotals({
+        { auctionID = 1, itemKey = key(RING), status = S.Sold, buyoutAmount = 3000, bidAmount = 1000 },
+        { auctionID = 2, itemKey = key(RING), status = S.Sold, bidAmount = 1500 },
+        { auctionID = 3, itemKey = key(ORE), status = S.Active, buyoutAmount = 4000, bidAmount = 2000 },
+        { auctionID = 4, itemKey = key(GEM), status = S.Active, bidAmount = 700 },
+        { auctionID = 5, itemKey = key(BAUBLE), status = S.Active },
+    })
+    expect(sold).toBe(4500)
+    expect(forSale).toBe(4700)
+    expect({ ahAuctions.ownedTotals({}) }).toEqual({ 0, 0 })
+    expectNoErrors()
+end
+
+@test("kept auctions told only a band: ended by its longest, Forever's 2, 8 and 24 hours")
+local function ownedBands()
+    local Band = Enum.AuctionHouseTimeLeftBand
+    local owned: OwnedAuctionInfo[] = {
+        { auctionID = 51, itemKey = key(ORE), status = Enum.AuctionStatus.Active, quantity = 1, timeLeft = Band.Long },
+        { auctionID = 52, itemKey = key(GEM), status = Enum.AuctionStatus.Active, quantity = 1, timeLeft = Band.VeryLong },
+    }
+    mock.stub(AH, "GetNumOwnedAuctions", function()
+        return #owned
+    end)
+    mock.stub(AH, "GetOwnedAuctionInfo", function(i: number)
+        return owned[i]
+    end)
+    expect(ahAuctions.readOwned(1000).a).toEqual({ ORE, 1, 1000 + 28800, GEM, 1, 1000 + 86400 })
+    expectNoErrors()
 end
 
 @test("your bids: highest or outbid (said once), your own bid shown; choose one to bid again or buy out; why not")

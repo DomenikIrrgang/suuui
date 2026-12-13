@@ -257,6 +257,66 @@ local function contextMenus()
     reskinMenu(nil)
 end
 
+-- The game's menu frames are pooled and open at their owner's frame level
+-- (+500). The panel's shadow (black at 40%) was a frame of its own a level
+-- under the panel, and in game it came out over the rows of a unit frame's
+-- menu: every line grey (found 2026-12-12; the emulator keeps child levels in
+-- step, so the order is held by draw layers, which it does check).
+@test("reskinMenu: the shadow under the panel's ground on the panel itself, the panel under the rows at any level")
+local function menuRelevel()
+    local low = host()
+    low:SetFrameLevel(2)
+    local high = CreateFrame("Frame", nil, UIParent)
+    high:SetSize(100, 40)
+    high:SetPoint("CENTER")
+    high:SetFrameLevel(400)
+    local function open(owner: Frame): Frame
+        MenuUtil.CreateContextMenu(owner, function(_, root)
+            root:CreateTitle("Tamsin Ashford")
+            root:CreateButton("Whisper", function() end)
+            root:CreateButton("Invite", function() end)
+        end)
+        local menu = assert(openMenu())
+        reskinMenu(menu)
+        return menu
+    end
+    local function check(menu: Frame)
+        local st = assert(menus[menu])
+        expect(st.panel:GetFrameLevel()).toBe(menu:GetFrameLevel())
+        -- the ground: the panel's glass, the lowest of its own textures
+        local ground: Texture? = nil
+        for _, t in ipairs(frames.textures(st.panel)) do
+            if tokenOf(t) == "surface-glass" then
+                ground = t
+            end
+        end
+        local _, groundSub = assert(ground):GetDrawLayer()
+        expect(#st.shadow).toBe(9)
+        for _, t in ipairs(st.shadow) do
+            expect(t:GetParent()).toBe(st.panel)
+            local layer, sub = t:GetDrawLayer()
+            expect(layer).toBe("BACKGROUND")
+            expect(sub < groundSub).toBe(true)
+        end
+        for _, row in ipairs(st.rows) do
+            expect(row:GetFrameLevel() > st.panel:GetFrameLevel()).toBe(true)
+        end
+    end
+    local first = open(low)
+    check(first)
+    Menu.GetManager():CloseMenus()
+    mock.advanceFrames(1)
+    local again = open(high)
+    -- (the pool hands the same frame back: SuuUI's panel from before)
+    expect(again).toBe(first)
+    check(again)
+    Menu.GetManager():CloseMenus()
+    mock.advanceFrames(1)
+    check(open(low))
+    Menu.GetManager():CloseMenus()
+    high:Hide()
+end
+
 @test("reskinMenu on a menu's parts: a tick, a submenu arrow, text in a child, a scrolling list, a spacer")
 local function menuParts()
     -- a stand-in with the parts the game's menu frames have (probed

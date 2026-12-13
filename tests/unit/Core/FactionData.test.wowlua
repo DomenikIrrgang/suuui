@@ -1,0 +1,223 @@
+-- Core/FactionData: the world map's data per faction: what both factions
+-- have alike, with the player's faction's own merged in (rows and texts by
+-- ID, a pin's quests at the same spot and giver, places added); the other
+-- faction's part gone. Small stand-ins, then the shipped data built for a
+-- Horde and an Alliance character.
+
+import test, expect from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as factionData from "/Core/FactionData"
+import questStartsSteps from "/Data/QuestStarts"
+import mapPlacesSteps from "/Data/MapPlaces"
+import type QuestStarts, QuestStartsFaction from "/Data/QuestStarts"
+import type MapPlaces, MapPlacesFaction from "/Data/MapPlaces"
+import expectNoErrors from "../../helpers"
+
+local function noQuests(): QuestStartsFaction
+    return { quests = {}, objectives = {}, tags = {}, group = {}, maps = {}, drops = {}, items = {}, givers = {}, routes = {} }
+end
+
+-- Quest data, small: a chain's quest whose next step differs per faction,
+-- a holiday giver at a shared spot with a quest each faction has and one
+-- only the Horde has, a giver only the Alliance has, a book quest whose
+-- text names each faction's city.
+local function starts(): QuestStarts
+    local horde, alliance = noQuests(), noQuests()
+    horde.quests[9101] = { "A Shared Chain", 30, 40, 0, nil, nil, nil, nil, 9102 }
+    alliance.quests[9101] = { "A Shared Chain", 30, 40, 0, nil, nil, nil, nil, 9103 }
+    horde.objectives[9201] = "Bring the book to the keeper in Undercity."
+    alliance.objectives[9201] = "Bring the book to the keeper in Stormwind."
+    horde.maps[1454] = { { 42.6, 34.2, 301, 9302, 9304 } }
+    alliance.maps[1453] = { { 49.4, 71.9, 302, 9305 } }
+    horde.drops[1454] = { { 10, 10, 401, 7001, 9401 } }
+    horde.givers[301] = "Fire Keeper"
+    alliance.givers[302] = "Lamp Keeper"
+    return {
+        quests = { [9201] = { "A Book Returned", 10, 20 } },
+        objectives = {},
+        tags = {},
+        group = {},
+        maps = { [1454] = { { 42.6, 34.2, 301, 9301, 9303 }, { 50, 50, 303, 9306 } } },
+        drops = {},
+        items = { [7001] = "A Torn Page" },
+        givers = { [303] = "A Guard" },
+        entrances = {},
+        routes = {},
+        factions = { Horde = horde, Alliance = alliance },
+    }
+end
+
+local function noPlaces(): MapPlacesFaction
+    return { npcs = {}, services = {}, rares = {}, mailboxes = {}, treasures = {}, routes = {} }
+end
+
+local function places(): MapPlaces
+    local horde, alliance = noPlaces(), noPlaces()
+    horde.services[1454] = { 41.3, 32.4, 501 }
+    alliance.services[1453] = { 37.3, 64.0, 501 }
+    alliance.npcs[502] = { "Lamp Vendor", "Holiday Goods", "A", "vendor" }
+    return {
+        npcs = { [501] = { "Festival Emissary", nil, "AH", "vendor" } },
+        services = { [1454] = { 40, 40, 503 } },
+        rares = {},
+        mailboxes = {},
+        treasures = {},
+        routes = {},
+        factions = { Horde = horde, Alliance = alliance },
+    }
+end
+
+-- The shipped data as its steps build it, on a table of its own (the
+-- steps are Core/Data's until it builds them: nothing has here).
+local function shipped<T>(steps: ((t: T) -> ())[]): T
+    expect(steps[1] ~= nil).toBe(true)
+    local t = {} :: unknown :: T
+    for _, step in ipairs(steps) do
+        step(t)
+    end
+    return t
+end
+
+-- The pin at this spot and giver on a map, or nil.
+local function pinAt(rows: number[][]?, x: number, y: number, giver: number): number[]?
+    for _, r in ipairs(rows or {}) do
+        if r[1] == x and r[2] == y and r[3] == giver then
+            return r
+        end
+    end
+    return nil
+end
+
+-- A quest's row (the test fails without it).
+local function row(t: QuestStarts, id: number): unknown[]
+    local r = t.quests[id]
+    assert(r, "no quest " .. id)
+    return r
+end
+
+-- Whether a quest's objectives text says this.
+local function says(t: QuestStarts, id: number, text: string): boolean
+    local o = t.objectives[id]
+    return o ~= nil and o:find(text, 1, true) ~= nil
+end
+
+local function has(list: number[], v: number): boolean
+    for _, x in ipairs(list) do
+        if x == v then
+            return true
+        end
+    end
+    return false
+end
+
+@test("a Horde character: the Horde's chain, text, pins and givers; the Alliance's gone")
+local function horde()
+    local t = starts()
+    factionData.mergeQuestStarts(t, "Horde")
+    expect(row(t, 9101)[9]).toBe(9102)
+    expect(row(t, 9201)[1]).toBe("A Book Returned")
+    expect(t.objectives[9201]).toBe("Bring the book to the keeper in Undercity.")
+    -- (the holiday quest joins the shared pin at its spot, in the order of the IDs)
+    expect(pinAt(t.maps[1454], 42.6, 34.2, 301)).toEqual({ 42.6, 34.2, 301, 9301, 9302, 9303, 9304 })
+    expect(pinAt(t.maps[1454], 50, 50, 303)).toEqual({ 50, 50, 303, 9306 })
+    expect(t.maps[1453]).toBeNil()
+    expect(t.drops[1454]).toEqual({ { 10, 10, 401, 7001, 9401 } })
+    expect(t.givers[301]).toBe("Fire Keeper")
+    expect(t.givers[302]).toBeNil()
+    expect(next(t.factions)).toBeNil()
+    expectNoErrors()
+end
+
+@test("an Alliance character: the Alliance's chain, text, pin and giver; the Horde's gone")
+local function alliance()
+    local t = starts()
+    factionData.mergeQuestStarts(t, "Alliance")
+    expect(row(t, 9101)[9]).toBe(9103)
+    expect(t.objectives[9201]).toBe("Bring the book to the keeper in Stormwind.")
+    expect(pinAt(t.maps[1454], 42.6, 34.2, 301)).toEqual({ 42.6, 34.2, 301, 9301, 9303 })
+    expect(t.maps[1453]).toEqual({ { 49.4, 71.9, 302, 9305 } })
+    expect(t.drops[1454]).toBeNil()
+    expect(t.givers[302]).toBe("Lamp Keeper")
+    expect(t.givers[301]).toBeNil()
+    expect(next(t.factions)).toBeNil()
+    expectNoErrors()
+end
+
+@test("no faction known: what both have alike, neither faction's own")
+local function neither()
+    local t = starts()
+    factionData.mergeQuestStarts(t, nil)
+    expect(t.quests[9101]).toBeNil()
+    expect(t.objectives[9201]).toBeNil()
+    expect(pinAt(t.maps[1454], 42.6, 34.2, 301)).toEqual({ 42.6, 34.2, 301, 9301, 9303 })
+    expect(next(t.factions)).toBeNil()
+    local p = places()
+    factionData.mergeMapPlaces(p, "Neutral")
+    expect(p.services[1454]).toEqual({ 40, 40, 503 })
+    expect(next(p.factions)).toBeNil()
+    expectNoErrors()
+end
+
+@test("places: the faction's spots added after the shared ones, its NPCs by ID")
+local function placesMerged()
+    local h = places()
+    factionData.mergeMapPlaces(h, "Horde")
+    expect(h.services[1454]).toEqual({ 40, 40, 503, 41.3, 32.4, 501 })
+    expect(h.services[1453]).toBeNil()
+    expect(h.npcs[502]).toBeNil()
+    local a = places()
+    factionData.mergeMapPlaces(a, "Alliance")
+    expect(a.services[1454]).toEqual({ 40, 40, 503 })
+    expect(a.services[1453]).toEqual({ 37.3, 64.0, 501 })
+    expect(a.npcs[502] ~= nil).toBe(true)
+    expectNoErrors()
+end
+
+@test("the shipped data for a Horde and an Alliance character: each its own givers, chains, texts and holiday spots")
+local function shippedPerFaction()
+    local horde, alliance = shipped(questStartsSteps), shipped(questStartsSteps)
+    mock.setPlayer({ race = "Orc", class = "WARRIOR" })
+    local faction = UnitFactionGroup("player")
+    expect(faction).toBe("Horde")
+    factionData.mergeQuestStarts(horde, faction)
+    mock.setPlayer({ race = "Human", class = "WARRIOR" })
+    faction = UnitFactionGroup("player")
+    expect(faction).toBe("Alliance")
+    factionData.mergeQuestStarts(alliance, faction)
+
+    -- Theldurin the Lost after Breaking the Keystone's Horde or Alliance step
+    expect(row(horde, 687)[7]).toEqual({ 688 })
+    expect(row(alliance, 687)[7]).toEqual({ 653 })
+    -- the mage book quests: brought to Owen Thadd in Undercity, or to Garion Wendell in Stormwind
+    expect(says(horde, 78124, "Owen Thadd in Undercity")).toBe(true)
+    expect(says(horde, 78124, "Garion Wendell")).toBe(false)
+    expect(says(alliance, 78124, "Garion Wendell in Stormwind")).toBe(true)
+    expect(says(alliance, 78124, "Owen Thadd")).toBe(false)
+    -- Midsummer's Festival Flamekeeper (16788): in Orgrimmar for the Horde, in Stormwind for the Alliance
+    local orgrimmar = pinAt(horde.maps[1454], 42.6, 34.2, 16788)
+    expect(orgrimmar ~= nil and has(orgrimmar, 9322)).toBe(true)
+    expect(pinAt(alliance.maps[1454], 42.6, 34.2, 16788)).toBeNil()
+    local stormwind = pinAt(alliance.maps[1453], 49.4, 71.9, 16788)
+    expect(stormwind ~= nil and has(stormwind, 9322)).toBe(true)
+    expect(pinAt(horde.maps[1453], 49.4, 71.9, 16788)).toBeNil()
+    expect(next(horde.factions)).toBeNil()
+
+    -- the Lunar Festival Emissary (15898) in the Horde's or the Alliance's capitals
+    local hp, ap = shipped(mapPlacesSteps), shipped(mapPlacesSteps)
+    factionData.mergeMapPlaces(hp, "Horde")
+    factionData.mergeMapPlaces(ap, "Alliance")
+    local function spotOf(list: number[]?, id: number): boolean
+        local l = list or {}
+        for i = 1, #l, 3 do
+            if l[i + 2] == id then
+                return true
+            end
+        end
+        return false
+    end
+    expect(spotOf(hp.services[1454], 15898)).toBe(true)
+    expect(spotOf(ap.services[1454], 15898)).toBe(false)
+    expect(spotOf(ap.services[1453], 15898)).toBe(true)
+    expect(spotOf(hp.services[1453], 15898)).toBe(false)
+    expectNoErrors()
+end
