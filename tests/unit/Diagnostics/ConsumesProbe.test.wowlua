@@ -1,0 +1,236 @@
+-- Diagnostics/ConsumesProbe: "/suu probe consumes" records a snapshot (own
+-- buffs, enchants, counts, cooldowns, absorb, instance, APIs), builds the
+-- test bar out of combat, and keeps recording on the events (buffs added
+-- and removed, counts, UI errors, casts, blocked actions, fights with the
+-- lockdown test) into bounded rings; "snap", "bar", "off" and "reset".
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import field from "wowlua:table"
+import * as DB from "/Core/DB"
+import * as probe from "/Diagnostics/ConsumesProbe"
+import * as bar from "/Diagnostics/ConsumesProbe/Bar"
+import LOG_CAP from "/Diagnostics/ConsumesProbe/Store"
+import type Store, Snapshot from "/Diagnostics/ConsumesProbe/Store"
+import internal onEvent from "/Diagnostics/ConsumesProbe"
+import command as probeCommand, TOPICS from "/Diagnostics/Probe"
+import expectNoErrors from "../../helpers"
+
+const MONGOOSE = 13452
+const MAJOR_HEALING = 13446
+const STONE = 12404
+
+mock.defineItem(MONGOOSE, { name = "Test Elixir", quality = 1, classID = 0, subclassID = 2, stackCount = 20, icon = 134400 })
+mock.defineItem(MAJOR_HEALING, { name = "Test Potion", quality = 1, classID = 0, subclassID = 1, stackCount = 5, icon = 134830 })
+mock.defineItem(STONE, { name = "Test Sharpening Stone", quality = 1, classID = 0, subclassID = 8, stackCount = 20, icon = 135250 })
+
+local function store(): Store
+    return assert(field(DB.probe, "consumes")) :: Store
+end
+
+local function lastSnapshot(): Snapshot
+    local list = store().snapshots
+    return assert(list[#list])
+end
+
+-- the auras a test put on the player (taken off after it)
+local applied: number[] = {}
+local function applyMongoose()
+    applied[#applied + 1] = mock.player:applyAura({
+        spellId = 17538,
+        name = "Elixir of the Mongoose",
+        duration = 3600,
+        points = { 25, 2 },
+    })
+end
+
+local function printedText(): string
+    return table.concat(mock.printed(), "\n")
+end
+
+local function anyLine(list: string[], needle: string): boolean
+    for _, l in ipairs(list) do
+        if l:find(needle, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+local function bags()
+    mock.setBag(0, {
+        slots = 16,
+        items = {
+            [1] = { id = MONGOOSE, count = 3 },
+            [2] = { id = MAJOR_HEALING, count = 2 },
+            [3] = { id = STONE, count = 5 },
+        },
+    })
+end
+
+@afterEach
+local function cleanup()
+    if InCombatLockdown() then
+        mock.player:leaveCombat()
+        mock.advanceTime(1)
+    end
+    probe.command("reset")
+    for _, id in ipairs(applied) do
+        mock.player:removeAura(id)
+    end
+    applied = {}
+    mock.player:setAbsorb(0)
+    mock.advanceTime(2)
+    expectNoErrors()
+end
+
+@test("registered as a /suu probe topic; the start: a snapshot, the bar, the how-to")
+local function registered()
+    expect(table.concat(TOPICS, " "):find("consumes", 1, true) ~= nil).toBe(true)
+    bags()
+    mock.printed()
+    probeCommand("consumes")
+    local s = store()
+    expect(s.armed).toBe(true)
+    expect(#s.sessions).toBe(1)
+    expect(lastSnapshot().what).toBe("start")
+    expect(lastSnapshot().combat).toBe(false)
+    expect(s.api["C_Item.GetItemCount"]).toBe("function")
+    expect(bar.shown()).toBe(true)
+    local text = printedText()
+    expect(text:find("Consumes probe: recording", 1, true)).never.toBeNil()
+    expect(text:find("/reload", 1, true)).never.toBeNil()
+end
+
+@test("the snapshot: own buffs with spell ID and points, counts of the bag's consumables, the absorb, the instance")
+local function snapshot()
+    bags()
+    applyMongoose()
+    mock.player:setAbsorb(120)
+    probe.command("")
+    local snap = lastSnapshot()
+    expect(snap.auraRead).toBe("ok")
+    expect(anyLine(snap.auras, "17538 Elixir of the Mongoose")).toBe(true)
+    expect(snap.counts:find(MONGOOSE .. ":3", 1, true)).never.toBeNil()
+    expect(snap.counts:find(MAJOR_HEALING .. ":2", 1, true)).never.toBeNil()
+    -- (the emulated client hides the absorb: secret)
+    expect(snap.absorb == "120" or snap.absorb == "secret").toBe(true)
+    expect(snap.instance:find("kind none", 1, true)).never.toBeNil()
+    expect(snap.bySpell.none).never.toBeNil()
+    expect(snap.cdApis.sample).never.toBeNil()
+    -- the bags' consumables listed with what they are
+    expect(anyLine(store().bags, tostring(MONGOOSE))).toBe(true)
+end
+
+@test("own buffs as they come and go: added, removed, their points changed")
+local function auraChanges()
+    probe.command("")
+    applyMongoose()
+    mock.advanceTime(0.5)
+    mock.player:removeAura(assert(table.remove(applied)))
+    mock.advanceTime(0.5)
+    local changes = store().auraChanges
+    expect(anyLine(changes, "+ 17538 Elixir of the Mongoose")).toBe(true)
+    expect(anyLine(changes, "- 17538 Elixir of the Mongoose")).toBe(true)
+end
+
+@test("UI errors, casts, blocked actions and the cursor go to the log")
+local function events()
+    probe.command("")
+    mock.fireEvent("UI_ERROR_MESSAGE", 50, "A more powerful spell is already active")
+    mock.fireEvent("ADDON_ACTION_BLOCKED", "SomeAddon", "UseAction()")
+    onEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "Cast-1", 17538)
+    local log = store().log
+    expect(anyLine(log, "UI error out of combat: 50 A more powerful spell is already active")).toBe(true)
+    expect(anyLine(log, "ADDON_ACTION_BLOCKED SomeAddon UseAction()")).toBe(true)
+    expect(anyLine(log, "cast SUCCEEDED 17538")).toBe(true)
+    expect(store().counts.UI_ERROR_MESSAGE).toBe(1)
+end
+
+@test("counts as the bags change, on BAG_UPDATE_DELAYED")
+local function counts()
+    bags()
+    probe.command("")
+    mock.setBag(0, {
+        slots = 16,
+        items = { [1] = { id = MONGOOSE, count = 2 }, [2] = { id = MAJOR_HEALING, count = 2 } },
+    })
+    expect(anyLine(store().log, ("counts %d 3->2"):format(MONGOOSE))).toBe(true)
+end
+
+@test("a fight: snapshots 1 s and 5 s in and after it, the lockdown test, the instance kind")
+local function fight()
+    bags()
+    probe.command("")
+    mock.enterInstance("party", { name = "Deadmines", maxPlayers = 5 })
+    mock.advanceTime(1.5)
+    mock.player:enterCombat()
+    mock.advanceTime(1.5)
+    local s = store()
+    expect(s.fights).toBe(1)
+    local found = false
+    for _, snap in ipairs(s.snapshots) do
+        if snap.what == "fight 1, 1 s in" then
+            found = true
+            expect(snap.combat).toBe(true)
+            expect(snap.instance:find("kind party", 1, true)).never.toBeNil()
+        end
+    end
+    expect(found).toBe(true)
+    -- the test's changes to the secure button, refused (expected)
+    expect(#mock.refusals() > 0).toBe(true)
+    local lock = assert(s.lockdown[1])
+    expect(lock.fight).toBe(1)
+    expect(lock.results.combat).toBe("true")
+    expect((lock.results["SetAttribute probe-value"] or ""):find("blocked", 1, true)).never.toBeNil()
+    expect(lock.results.Hide).never.toBeNil()
+    -- (the state driver's answer is the game's to give)
+    expect(lock.results["combat-only button shown"]).never.toBeNil()
+    mock.advanceTime(5)
+    mock.player:leaveCombat()
+    mock.advanceTime(1)
+    expect(lastSnapshot().what).toBe("fight 1, after it")
+    expect(anyLine(s.log, "fight 1 ends")).toBe(true)
+    mock.leaveInstance()
+end
+
+@test("the rings stay bounded")
+local function bounded()
+    probe.command("")
+    for i = 1, LOG_CAP + 50 do
+        onEvent("UI_ERROR_MESSAGE", 1, "error " .. i)
+    end
+    local log = store().log
+    expect(#log).toBe(LOG_CAP)
+    expect(anyLine(log, "error " .. (LOG_CAP + 50))).toBe(true)
+    expect(anyLine(log, "error 1 ")).toBe(false)
+end
+
+@test("snap in combat, bar with IDs, off and reset")
+local function verbs()
+    bags()
+    probe.command("")
+    mock.player:enterCombat()
+    mock.printed()
+    probe.command("snap")
+    expect(lastSnapshot().what).toBe("snap")
+    expect(lastSnapshot().combat).toBe(true)
+    -- the bar waits for the fight's end
+    probe.command("bar 3928")
+    expect(printedText():find("after the fight", 1, true)).never.toBeNil()
+    mock.player:leaveCombat()
+    mock.advanceTime(1)
+    probe.command("bar 3928 929")
+    local b = store().bar
+    expect(assert(b[1]).attrs:find("item=item:3928", 1, true)).never.toBeNil()
+    expect(assert(b[2]).attrs:find("item=item:929", 1, true)).never.toBeNil()
+    probe.command("off")
+    expect(store().armed).toBe(false)
+    expect(bar.shown()).toBe(false)
+    -- off: nothing more recorded
+    local n = #store().log
+    mock.fireEvent("UI_ERROR_MESSAGE", 1, "ignored")
+    expect(#store().log).toBe(n)
+    probe.command("reset")
+    expect(#store().snapshots).toBe(0)
+end
