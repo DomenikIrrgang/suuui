@@ -10,8 +10,8 @@
 -- too), and the tabs as pages in the same style: Crafting (one
 -- profession at a time, by skill band, each item with its materials; the
 -- index chooses the profession; its search: the matching recipes of every
--- profession, by profession), Factions (one faction at a time, the
--- index chooses it; by standing), PvP (by rank), Sets,
+-- profession, by profession), Factions (by standing), PvP (by rank), Sets (one
+-- faction, rank or set at a time, the index chooses it),
 -- and the Wishlist (by where it drops). A page with an index lists its
 -- sections at the side to jump between them.
 --
@@ -22,7 +22,7 @@
 
 import SuuUI from "/Core/API"
 import type LootCatalog, LootWho, LootSource, LootMaterial from "/Core/API"
-import type LootInstance, LootSet, LootProfession, LootFaction from "/Data/LootTables"
+import type LootInstance, LootSet, LootProfession from "/Data/LootTables"
 import * as order from "./Order"
 
 local DOT = order.DOT
@@ -105,9 +105,9 @@ export type BookPage = {
 -- What a page is made from: the catalog, whether an item is on your
 -- wishlist and yours (the wishlist's: `canWish` while it is on), who
 -- "Usable by me" is for (nil: off), the grid's order, the search typed (the
--- grid's; on Crafting its own), the profession Crafting shows and the
--- faction Factions shows (by name; nil: the first), how many tiles and
--- cards fit a row.
+-- grid's; on Crafting its own), the profession Crafting shows (by name),
+-- the line chosen in the index of Factions, PvP or Sets (its `pick`; nil
+-- or gone: the first), how many tiles and cards fit a row.
 export type View = {
     catalog: LootCatalog,
     canWish: boolean,
@@ -117,7 +117,7 @@ export type View = {
     sort: string,
     query: string,
     profession?: string,
-    faction?: string,
+    pick?: string,
     tilesPerRow: number,
     cardsPerRow: number,
 }
@@ -236,6 +236,18 @@ class Builder
             self:Add({ kind = "none", key = key .. ":none", text = #ids > 0 and NONE_USABLE or NONE })
         end
         return at
+    end
+
+    -- An index line that chooses what the page shows (its `pick`).
+    function Pick(key: string, label: string, ids: number[], pick: string)
+        self.index[#self.index + 1] = {
+            key = key,
+            label = label,
+            at = 1,
+            wish = self:Wished(ids),
+            none = #ids == 0,
+            pick = pick,
+        }
     end
 
     function Index(key: string, label: string, at: number, ids: number[], indent: boolean?)
@@ -668,22 +680,26 @@ local function vendorsLine(v: View, vendors: number[]): string?
     return words
 end
 
--- The faction Factions shows: the one chosen (by name), else the first.
-export function factionOf(v: View): LootFaction?
-    local list = v.catalog:Factions()
-    for _, fac in ipairs(list) do
-        if fac.name == v.faction then
-            return fac
+-- Which of a page's choices it shows: the one picked, else the first
+-- (nil: none).
+local function chosenOf(v: View, picks: string[]): string?
+    for _, p in ipairs(picks) do
+        if p == v.pick then
+            return p
         end
     end
-    return list[1]
+    return picks[1]
 end
 
 -- The factions' items: one faction at a time (the index chooses it), by
 -- the standing each asks.
 export function factions(v: View): BookPage
     local b = Builder.new(v)
-    local chosen = factionOf(v)
+    local names: string[] = {}
+    for _, fac in ipairs(v.catalog:Factions()) do
+        names[#names + 1] = fac.name
+    end
+    local chosen = chosenOf(v, names)
     for _, fac in ipairs(v.catalog:Factions()) do
         local all: number[] = {}
         for _, st in ipairs(fac.standings) do
@@ -691,15 +707,8 @@ export function factions(v: View): BookPage
                 all[#all + 1] = id
             end
         end
-        b.index[#b.index + 1] = {
-            key = "fac:" .. fac.name,
-            label = fac.name,
-            at = 1,
-            wish = b:Wished(all),
-            none = #all == 0,
-            pick = fac.name,
-        }
-        if fac == chosen then
+        b:Pick("fac:" .. fac.name, fac.name, all, fac.name)
+        if fac.name == chosen then
             b:Add({
                 kind = "head",
                 key = "fac:" .. fac.name,
@@ -722,29 +731,39 @@ export function factions(v: View): BookPage
         end
     end
     return {
-        id = "factions:" .. (chosen and chosen.name or ""),
+        id = "factions:" .. (chosen or ""),
         title = "Factions",
         line = "What their quartermasters sell, by the standing it asks",
         entries = b.entries,
         index = b.index,
-        selected = chosen and ("fac:" .. chosen.name) or nil,
+        selected = chosen and ("fac:" .. chosen) or nil,
         indexTitle = "FACTIONS",
     }
 end
 
--- The PvP ranks' items.
+-- The PvP ranks' items: one rank at a time (the index chooses it).
 export function pvp(v: View): BookPage
     local b = Builder.new(v)
+    local picks: string[] = {}
     for _, r in ipairs(v.catalog:Ranks()) do
-        local at = b:Section("rank:" .. r.rank, "Rank " .. r.rank, itemsLine({}, r.items, b:Wished(r.items)), r.items)
-        b:Index("rank:" .. r.rank, "Rank " .. r.rank, at, r.items)
+        picks[#picks + 1] = tostring(r.rank)
+    end
+    local chosen = chosenOf(v, picks)
+    for _, r in ipairs(v.catalog:Ranks()) do
+        local key = "rank:" .. r.rank
+        b:Pick(key, "Rank " .. r.rank, r.items, tostring(r.rank))
+        if tostring(r.rank) == chosen then
+            b:Section(key, "Rank " .. r.rank, itemsLine({}, r.items, b:Wished(r.items)), r.items)
+        end
     end
     return {
-        id = "pvp",
+        id = "pvp:" .. (chosen or ""),
         title = "PvP",
         line = "What each honor rank lets you buy",
         entries = b.entries,
         index = b.index,
+        selected = chosen and ("rank:" .. chosen) or nil,
+        indexTitle = "RANKS",
     }
 end
 
@@ -773,7 +792,8 @@ export function setFrom(v: View, s: LootSet): string?
     return #out > 0 and table.concat(out, ", ") or nil
 end
 
--- The item sets, by name.
+-- The item sets, by name: one set at a time (the index chooses it; a set
+-- with nothing you can use left out of it while "Usable by me" is on).
 export function sets(v: View): BookPage
     local b = Builder.new(v)
     local ids: number[] = {}
@@ -788,10 +808,19 @@ export function sets(v: View): BookPage
         end
         return x < y
     end)
+    local listed: number[] = {}
+    local picks: string[] = {}
     for _, id in ipairs(ids) do
+        if #b:Shown(assert(all[id]).items) > 0 then
+            listed[#listed + 1] = id
+            picks[#picks + 1] = tostring(id)
+        end
+    end
+    local chosen = chosenOf(v, picks)
+    for _, id in ipairs(listed) do
         local s = assert(all[id])
-        local shown = b:Shown(s.items)
-        if #shown > 0 then
+        b:Pick("set:" .. id, s.name, s.items, tostring(id))
+        if tostring(id) == chosen then
             local have = 0
             for _, item in ipairs(s.items) do
                 if v.own(item) then
@@ -804,16 +833,20 @@ export function sets(v: View): BookPage
                 parts[#parts + 1] = from
             end
             parts[#parts + 1] = order.plural(#s.items, "piece", "pieces") .. (have > 0 and (", you have " .. have) or "")
-            local at = b:Section("set:" .. id, s.name, table.concat(parts, DOT), s.items)
-            b:Index("set:" .. id, s.name, at, s.items)
+            b:Section("set:" .. id, s.name, table.concat(parts, DOT), s.items)
         end
     end
+    if not chosen then
+        b:Add({ kind = "none", key = "set:none", text = #ids > 0 and NONE_USABLE or NONE })
+    end
     return {
-        id = "sets",
+        id = "sets:" .. (chosen or ""),
         title = "Sets",
         line = "Item sets and where their pieces come from",
         entries = b.entries,
         index = b.index,
+        selected = chosen and ("set:" .. chosen) or nil,
+        indexTitle = "SETS",
     }
 end
 
