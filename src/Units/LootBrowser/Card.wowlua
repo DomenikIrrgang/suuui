@@ -1,13 +1,12 @@
 -- Units/LootBrowser/Card.wowlua
 -- An instance as a card on the instance book's start (design board "Loot
--- browser · B", InstanceCard): art-free, tinted in tokens by its group
--- (Forever arcane, a Forever raid a touch more with gilt under it, a classic
--- raid a touch of gilt, a classic dungeon plain); the glyph (the swirl for a
--- dungeon, the crown for a raid), the name and, gilt, the star with how
--- many wishlist items drop there; the level, raid and boss count; the
--- Forever chip and the foot's words ("No data yet" faint, the name muted;
--- "3 items known"; while searching "2 matching items"). One button: a click
--- opens the instance's page. Five cards to a row (CardRow).
+-- browser · B", InstanceCard): art-free, one look for every card (sunk,
+-- a faint gilt edge, gilt on hover); the glyph (the swirl for a dungeon,
+-- the crown for a raid), the name and, gilt, the star with how many
+-- wishlist items drop there; the level, raid and boss count; the foot's
+-- words ("No data yet" faint, the name muted; while searching "2 matching
+-- items"). One button: a click opens the instance's page. Five cards to a
+-- row (CardRow).
 
 import SuuUI from "/Core/API"
 import type Text, Border from "/Core/API"
@@ -18,14 +17,6 @@ local S = T.space
 
 export const CARD_H = 74
 
--- Each group's tint: the gradient's colour and strength (top), and the edge.
-type Tint = { color?: string, alpha: number, edge: string, edgeAlpha: number, glyph: string }
-local TINTS: { [string]: Tint } = {
-    fd = { color = "arcane", alpha = 0.13, edge = "arcane", edgeAlpha = 0.28, glyph = "arcane" },
-    fr = { color = "arcane", alpha = 0.2, edge = "arcane", edgeAlpha = 0.36, glyph = "arcane" },
-    cd = { alpha = 0, edge = "gilt-faint", edgeAlpha = 1, glyph = "gilt-text" },
-    cr = { color = "gilt", alpha = 0.12, edge = "gilt-line", edgeAlpha = 1, glyph = "gilt-text" },
-}
 
 export interface CardHost
     function CardClick(card: InstanceCard)
@@ -34,15 +25,12 @@ end
 export class InstanceCard extends Button
     readonly host: CardHost
     readonly base: Texture
-    readonly tint: Texture
     readonly edge: Border
     readonly glyph: Texture
     readonly name: Text
     readonly star: Texture
     readonly wish: Text
     readonly line: Text
-    readonly chip: Frame
-    readonly chipText: Text
     readonly none: Texture
     readonly foot: Text
     data?: CardData
@@ -53,9 +41,6 @@ export class InstanceCard extends Button
         self:SetHeight(CARD_H)
         self.base = UI.Fill(self, "surface-sunk", "BACKGROUND")
         self.base:SetAllPoints()
-        self.tint = self:CreateTexture(nil, "BACKGROUND", nil, 1)
-        self.tint:SetAllPoints()
-        self.tint:SetColorTexture(1, 1, 1, 1)
         self.edge = UI.Border(self, "gilt-faint")
         local pad = S["space-4"]
         self.glyph = self:CreateTexture(nil, "ARTWORK")
@@ -78,17 +63,7 @@ export class InstanceCard extends Button
         self.line:SetWordWrap(false)
         self.line:SetPoint("TOPLEFT", self.glyph, "BOTTOMLEFT", 0, -S["space-2"])
         self.line:SetPoint("RIGHT", self, "RIGHT", -pad, 0)
-        -- the foot: the Forever chip, the words
-        local chip = CreateFrame("Frame", nil, self)
-        self.chip = chip
-        chip:SetHeight(16)
-        chip:SetPoint("BOTTOMLEFT", pad, S["space-3"])
-        UI.Fill(chip, "surface-raised", "BACKGROUND"):SetAllPoints()
-        UI.Border(chip, "gilt")
-        self.chipText = UI.Text(chip, "micro", "gilt-text")
-        self.chipText:SetPoint("CENTER", 0, 0)
-        self.chipText:SetValue("Forever")
-        chip:SetWidth(math.ceil(self.chipText:GetUnboundedStringWidth()) + S["space-3"] * 2)
+        -- the foot: its words
         self.none = self:CreateTexture(nil, "ARTWORK")
         UI.Glyph(self.none, "chest")
         UI.Paint(self.none, "ink-faint")
@@ -98,7 +73,7 @@ export class InstanceCard extends Button
         self.foot:SetWordWrap(false)
         self:SetScript("OnEnter", function()
             local d = self.data
-            self.edge:SetColor(d and d.group ~= "cd" and "gilt" or "gilt-line")
+            self.edge:SetColor("gilt")
             if d then
                 UI.ShowTooltip(self, { title = d.name, description = self:Words() })
             end
@@ -112,33 +87,22 @@ export class InstanceCard extends Button
         end)
     end
 
-    -- The tint and edge of its group.
+    -- The edge and the glyph at rest.
     function Paint()
-        local d = self.data
-        local tint = assert(TINTS[d and d.group or "cd"] or TINTS.cd)
-        local color = tint.color
-        if color then
-            self.tint:Show()
-            UI.PaintGradient(self.tint, "VERTICAL", "surface-sunk", color, 0, tint.alpha)
-        else
-            self.tint:Hide()
-        end
-        self.edge:SetColor(tint.edge, tint.edgeAlpha)
-        UI.Paint(self.glyph, tint.glyph)
+        self.edge:SetColor("gilt-faint")
+        UI.Paint(self.glyph, "gilt-text")
     end
 
     function SetData(d: CardData)
         self.data = d
         self:Paint()
-        UI.Glyph(self.glyph, (d.group == "fr" or d.group == "cr") and "crown" or "swirl")
+        UI.Glyph(self.glyph, d.group == "raid" and "crown" or "swirl")
         self.name:SetValue(d.name)
         self.name:SetColor(d.none and "ink-muted" or "ink")
         self.wish:SetValue(d.wish > 0 and tostring(d.wish) or "")
         self.wish:SetShown(d.wish > 0)
         self.star:SetShown(d.wish > 0)
         self.line:SetValue(d.line)
-        local forever = d.group == "fd" or d.group == "fr"
-        self.chip:SetShown(forever)
         local foot = d.foot
         self.foot:SetShown(foot ~= nil)
         self.foot:SetValue(foot or "")
@@ -149,12 +113,7 @@ export class InstanceCard extends Button
         self.none:ClearAllPoints()
         self.foot:ClearAllPoints()
         local first: Region = noData and self.none or self.foot
-        if forever then
-            first:SetPoint("LEFT", self.chip, "RIGHT", S["space-3"], 0)
-        else
-            -- (no chip: on the chip's line)
-            first:SetPoint("LEFT", self, "BOTTOMLEFT", S["space-4"], S["space-3"] + 8)
-        end
+        first:SetPoint("LEFT", self, "BOTTOMLEFT", S["space-4"], S["space-3"] + 8)
         if noData then
             self.foot:SetPoint("LEFT", self.none, "RIGHT", S["space-2"], 0)
         end

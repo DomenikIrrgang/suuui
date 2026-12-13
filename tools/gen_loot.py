@@ -236,7 +236,8 @@ for line in open(INSTANCES, encoding='utf-8'):
             continue
         if name not in levelNames:
             print('gen_loot: %s (%s) has no levels in Data/InstanceLevels' % (key, name))
-        instances.append({'key': key, 'name': name, 'kind': kind, 'forever': era == 'forever', 'map': int(mp),
+        # (era: only for the world-drop rule below; not in the data)
+        instances.append({'key': key, 'name': name, 'kind': kind, 'old': era == 'classic', 'map': int(mp),
                           'zones': set(ids(zones)), 'confirm': confirm, 'bosses': []})
     elif f[0] == 'boss':
         _, key, enc, name, npcs, objects, wing, confirm = f[:8]
@@ -276,7 +277,7 @@ for inst in instances:
     def local(i):
         # (not a world drop: few droppers outside the instance, not a random
         # green in a classic instance)
-        if not inst['forever'] and worldGreen(i):
+        if inst['old'] and worldGreen(i):
             return False
         return len(droppers[i] - own) <= WORLD
     others = own - bossNpcs
@@ -494,13 +495,12 @@ w('--- its notable drops (the best first), and what to check in game (`confirm`)
 w('--- rare elite, after the encounters')
 w('export type LootBoss = { name: string, encounter?: number, npcs: number[], wing?: string, items: number[], confirm?: string }')
 w('--- an instance in the game now: key, name (Data/InstanceLevels\' entrance name), kind ("dungeon" or "raid"),')
-w('--- Forever\'s own, its map ID (GetInstanceInfo), bosses, shared (what more than half of its bosses drop,')
-w('--- listed once), trash (the other NPCs\' notable drops)')
+w('--- its map ID (GetInstanceInfo), bosses, shared (what more than half of its bosses drop, listed once),')
+w('--- trash (the other NPCs\' notable drops)')
 w('export type LootInstance = {')
 w('    key: string,')
 w('    name: string,')
 w('    kind: string,')
-w('    forever: boolean,')
 w('    map: number,')
 w('    bosses: LootBoss[],')
 w('    shared: number[],')
@@ -533,7 +533,7 @@ w('    instances = {')
 for k, inst in enumerate(instances, 1):
     w(f'        [{k}] = {{')
     w(f'            key = {lua(inst["key"])}, name = {lua(inst["name"])}, kind = {lua(inst["kind"])}, '
-      f'forever = {lua(inst["forever"])}, map = {inst["map"]},' + (f' confirm = {lua(inst["confirm"])},' if inst['confirm'] else ''))
+      f'map = {inst["map"]},' + (f' confirm = {lua(inst["confirm"])},' if inst['confirm'] else ''))
     w('            bosses = {')
     for b in inst['bosses']:
         d = collections.OrderedDict()
@@ -588,7 +588,7 @@ print('instances', len(instances), 'bosses', bosses, 'with loot', withLoot,
       'Season of Discovery items left out (drops without a trace)', len(sodLeftOut))
 for inst in instances:
     print('  %-16s %-7s %-7s bosses %2d, with loot %2d, boss items %3d, shared %2d, trash %3d' % (
-        inst['key'], inst['kind'], 'forever' if inst['forever'] else 'classic', len(inst['bosses']),
+        inst['key'], inst['kind'], 'classic' if inst['old'] else 'new', len(inst['bosses']),
         sum(1 for b in inst['bosses'] if b['items']), sum(len(b['items']) for b in inst['bosses']),
         len(inst['shared']), len(inst['trash'])))
 print('boss items', sum(len(b['items']) for i in instances for b in i['bosses']),
