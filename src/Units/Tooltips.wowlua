@@ -20,6 +20,9 @@
 -- auras at all (see the plan's client facts), so a small panel under the
 -- tooltip shows them instead, drawn by the game's own aura container: icons
 -- and timers, no names.
+--
+-- A Craftsman's Writ's tooltip says whether this character has turned it in
+-- (Units/Tooltips/Writs: on Forever each writ can be done once).
 
 import SuuUI, Module from "/Core/API"
 import type SettingsSection, Panel, Color, Position, UnitAuras, Text from "/Core/API"
@@ -27,6 +30,7 @@ import hook, hookScript from "wowlua:hooks"
 import * as secret from "wowlua:secret"
 import * as frames from "wowlua:frames"
 import * as tbl from "wowlua:table"
+import * as writs from "./Tooltips/Writs"
 
 local openRoot = SuuUI.UI.OpenRoot
 
@@ -36,6 +40,7 @@ local DEFAULTS = {
     nameColors = true,
     groupAuras = true,
     ids = true, -- spell IDs, and who cast a buff or debuff
+    writs = true, -- on a Craftsman's Writ: whether this character turned it in
     anchor = "suuui", -- "suuui" (its own place, above the bags) or "blizzard"
     unitMenus = true, -- the game's right-click menus on units in SuuUI's look
     position = { point = "BOTTOMRIGHT", x = -30, y = 260 } :: Position,
@@ -235,6 +240,12 @@ local SECTION: SettingsSection = {
                     label = "Spell IDs and casters",
                     control = "toggle",
                     description = "A spell's or ability's ID at the foot of its tooltip; on a buff or debuff also who cast it, in their class colour.",
+                },
+                {
+                    key = "writs",
+                    label = "Writ completion",
+                    control = "toggle",
+                    description = "On a Craftsman's Writ: whether this character has turned it in (each writ can be done once).",
                 },
                 {
                     key = "unitMenus",
@@ -630,6 +641,14 @@ class TooltipsModule extends Module<typeof(DEFAULTS)>
         tooltip:Show()
     end
 
+    -- On a Craftsman's Writ, wherever its tooltip shows: done or not yet.
+    function AddWrit(tooltip: GameTooltip, data: unknown)
+        if not self:Get("writs") or tooltip:IsForbidden() then
+            return
+        end
+        writs.addLine(tooltip, data)
+    end
+
     -- After SetUnitAura & co: "From" and the caster in their class colour.
     function AddSource(tooltip: GameTooltip, unit: unknown, auraInstanceID: unknown, index: unknown, filter: unknown)
         if not self:Get("ids") then
@@ -797,6 +816,11 @@ class TooltipsModule extends Module<typeof(DEFAULTS)>
                     end)
                 end
                 self:HookAuraSources()
+                postCall(Enum.TooltipDataType.Item, function(tooltip: GameTooltip, data: unknown)
+                    if self:IsEnabled() then
+                        self:Guard(self.AddWrit)(self, tooltip, data)
+                    end
+                end)
                 postCall(Enum.TooltipDataType.Unit, function(tooltip: GameTooltip, _: unknown)
                     if not self:IsEnabled() then
                         return

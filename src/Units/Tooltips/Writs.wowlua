@@ -1,0 +1,77 @@
+-- Units/Tooltips/Writs.wowlua
+-- A Craftsman's Writ's line (Units/Tooltips): WoW Forever's crafting orders,
+-- "Craftsman's Writ: <item>", each start a quest that a character can turn
+-- in only once (they were daily before). On a writ's item tooltip, wherever
+-- the game shows it (bags, the auction house, chat links, a merchant, mail,
+-- loot), one line says whether this character has turned it in. Which
+-- quest each writ starts is QuestieDB's (Data/Writs); the old "Craftsman's
+-- Writ - <item>" ones aren't among them.
+
+import SuuUI from "/Core/API"
+import type Color from "/Core/API"
+import writs from "/Data/Writs"
+import * as secret from "wowlua:secret"
+import * as tbl from "wowlua:table"
+
+local T = SuuUI.Tokens
+
+export const COMPLETED = "Writ already completed"
+export const NOT_COMPLETED = "Writ not completed yet"
+
+-- The quest a writ starts (nil: the item is no writ).
+export function questOf(itemID: number): number?
+    return writs[itemID]
+end
+
+-- Whether this character has turned the quest in (nil: the game didn't
+-- say, or said it secretly). C_QuestLog's, else the older global.
+export function isCompleted(questID: number): boolean?
+    local fn = tbl.field(tbl.field(_G, "C_QuestLog"), "IsQuestFlaggedCompleted")
+    if type(fn) ~= "function" then
+        fn = tbl.field(_G, "IsQuestFlaggedCompleted")
+    end
+    if type(fn) ~= "function" then
+        return nil
+    end
+    local ok: boolean, done: unknown = pcall(fn :: (questID: number) -> unknown, questID)
+    if not ok or secret.isSecret(done) then
+        return nil
+    end
+    -- (the older global answers 1 or nil)
+    return done == true or done == 1
+end
+
+-- The line for an item tooltip's data (the game's TooltipDataProcessor
+-- `data`, its `id` the item's): its text and colour token, nil for an item
+-- that is no writ or a quest the game didn't answer for.
+export function lineFor(data: unknown): (string?, string?)
+    local itemID = secret.asNumber(tbl.field(data, "id"))
+    local questID = itemID and questOf(itemID)
+    if not questID then
+        return nil
+    end
+    local done = isCompleted(questID)
+    if done == nil then
+        return nil
+    end
+    if done then
+        return COMPLETED, "ember-text"
+    end
+    return NOT_COMPLETED, "fel"
+end
+
+-- The line added to `tooltip` (true: added).
+export function addLine(tooltip: GameTooltip, data: unknown): boolean
+    local text, token = lineFor(data)
+    if not (text and token) then
+        return false
+    end
+    local colors: { [string]: Color } = T.color
+    local c = assert(colors[token])
+    tooltip:AddLine(text, c[1], c[2], c[3])
+    -- (resized when shown; a hidden one, as a scan's, stays hidden)
+    if tooltip:IsShown() then
+        tooltip:Show()
+    end
+    return true
+end

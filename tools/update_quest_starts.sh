@@ -2,7 +2,8 @@
 # tools/update_quest_starts.sh
 # Refreshes src/Data/QuestStarts.wowlua (where quests are picked up, and the
 # dungeon entrances, for the world map) and src/Data/MapPlaces.wowlua (town
-# services, mailboxes, rares, treasure chests) from QuestieDB's latest Forever data:
+# services, mailboxes, rares, treasure chests) and src/Data/Writs.wowlua (the
+# quest each Craftsman's Writ starts, for item tooltips) from QuestieDB's latest Forever data:
 # fetches it into a cache outside the repo, then regenerates the data file.
 #   sh tools/update_quest_starts.sh
 # Check the summary lines (quests, pins, maps, entrances; each faction's own) and the diff before
@@ -22,4 +23,4 @@ cd "$(dirname "$0")/.."
 PULLS=""
 CACHE=${TMPDIR:-/tmp}/suuui-questiedb-$(date +%Y%m%d%H%M%S)
 sh tools/fetch_quest_starts.sh "$CACHE" $PULLS
-lua tools/gen_quest_starts.lua "$CACHE" src/Data/QuestStarts.wowlua src/Data/MapPlaces.wowlua
+lua tools/gen_quest_starts.lua "$CACHE" src/Data/QuestStarts.wowlua src/Data/MapPlaces.wowlua src/Data/Writs.wowlua

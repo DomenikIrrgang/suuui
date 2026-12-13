@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- Tooltips: a Craftsman's Writ's tooltip says whether this character has already turned it in ("Writ already completed" in red, "Writ not completed yet" in green), now that each writ can be completed only once. It shows wherever the writ's tooltip does: your bags, the auction house (SuuUI's window too), chat links, merchants, mail and loot. Settings › General › Tooltips › Writ completion turns it off.
+
 ## 0.27.0 (2026-12-13)
 
 ### New
