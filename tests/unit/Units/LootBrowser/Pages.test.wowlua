@@ -124,7 +124,7 @@ local function search()
     expectNoErrors()
 end
 
-@test("an instance's page: each boss (its wing, items, wishlist), the shared loot, the trash; the index; the head")
+@test("an instance's page: each boss (items, wishlist; its wing over it), the shared loot, the trash; the index; the head")
 local function instance()
     local c = h.catalog()
     local v = bh.view(c, { wished = { h.CLOTH }, owned = { h.SWORD } })
@@ -136,6 +136,7 @@ local function instance()
     expect(outline(page)).toEqual({
         "head:Grimtooth",
         "tiles:" .. h.SWORD .. "," .. h.PLATE .. "," .. h.CLOTH,
+        "group:Upper" .. DOT .. "1 boss",
         "head:Overseer",
         "tiles:" .. h.CLOTH .. "," .. h.PALADIN_ONLY,
         "head:Shared loot",
@@ -146,14 +147,75 @@ local function instance()
     local grim = entry(page, "boss:1")
     expect(grim.line).toBe("3 items" .. DOT .. "1 on your wishlist")
     expect(grim.wish).toBe(1)
-    expect(entry(page, "boss:2").line).toBe("Upper" .. DOT .. "2 items" .. DOT .. "1 on your wishlist")
+    -- (the wing in its heading, not in the boss's line)
+    expect(entry(page, "boss:2").line).toBe("2 items" .. DOT .. "1 on your wishlist")
     local tiles = assert(page.entries[2].tiles)
     expect(tiles[1]).toEqual({ id = h.SWORD, wish = false, own = true, canWish = true })
     expect(tiles[3].wish).toBe(true)
     local index = assert(page.index)
-    expect(#index).toBe(4)
+    expect(#index).toBe(5)
     expect(index[1]).toEqual({ key = "boss:1", label = "Grimtooth", at = 1, wish = 1, none = false })
-    expect(index[4].key).toBe("trash")
+    expect(index[2]).toEqual({ key = "wing:2", label = "Upper", at = 4, heading = true })
+    expect(index[3]).toEqual({ key = "boss:2", label = "Overseer", at = 5, wish = 1, none = false, indent = true })
+    expect(index[5].key).toBe("trash")
+    expectNoErrors()
+end
+
+@test("wings: a wing's bosses one after another under its heading (how many), set in under it in the index; bosses without one as before")
+local function wings()
+    local t = h.tables()
+    t.instances[1].bosses = {
+        { name = "Gatekeeper", npcs = { 1 }, items = { h.SWORD } },
+        { name = "North Warden", npcs = { 2 }, wing = "North", items = { h.PLATE } },
+        { name = "North Keeper", npcs = { 5 }, wing = "North", items = {} },
+        { name = "South Warden", npcs = { 6 }, wing = "South", items = { h.CLOTH } },
+        { name = "Last Keeper", npcs = { 7 }, items = { h.PALADIN_ONLY } },
+    }
+    local c = LootCatalog.new(t, h.LEVELS)
+    local page = pages.instance(bh.view(c), assert(c:Instance("testkeep")))
+    expect(outline(page)).toEqual({
+        "head:Gatekeeper",
+        "tiles:" .. h.SWORD,
+        "group:North" .. DOT .. "2 bosses",
+        "head:North Warden",
+        "tiles:" .. h.PLATE,
+        "head:North Keeper",
+        "none:" .. pages.NONE,
+        "group:South" .. DOT .. "1 boss",
+        "head:South Warden",
+        "tiles:" .. h.CLOTH,
+        "head:Last Keeper",
+        "tiles:" .. h.PALADIN_ONLY,
+        "head:Shared loot",
+        "tiles:" .. h.RING,
+        "head:Trash",
+        "tiles:" .. h.TRASH,
+    })
+    -- (a wing's head right over its first boss: no gap between; one before it)
+    local kinds: string[] = {}
+    for _, e in ipairs(page.entries) do
+        kinds[#kinds + 1] = e.kind
+    end
+    expect(table.concat(kinds, ",", 1, 6)).toBe("head,tiles,gap,group,head,tiles")
+    expect(entry(page, "boss:2").line).toBe("1 item")
+    local labels: string[] = {}
+    for _, e in ipairs(assert(page.index)) do
+        labels[#labels + 1] = (e.heading and "# " or (e.indent and "  " or "")) .. e.label
+    end
+    expect(labels).toEqual({
+        "Gatekeeper",
+        "# North",
+        "  North Warden",
+        "  North Keeper",
+        "# South",
+        "  South Warden",
+        "Last Keeper",
+        "Shared loot",
+        "Trash",
+    })
+    -- (a heading jumps to its wing's head)
+    local north = assert(page.index)[2]
+    expect(page.entries[north.at].key).toBe("wing:2")
     expectNoErrors()
 end
 
@@ -182,7 +244,7 @@ local function none()
     local keep = pages.instance(bh.view(c, { who = true }), assert(c:Instance("testkeep")))
     local overseer = outline(keep)
     expect(overseer[2]).toBe("tiles:" .. h.SWORD .. "," .. h.CLOTH)
-    expect(overseer[4]).toBe("tiles:" .. h.CLOTH)
+    expect(overseer[5]).toBe("tiles:" .. h.CLOTH)
     expectNoErrors()
 end
 

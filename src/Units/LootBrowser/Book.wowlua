@@ -3,15 +3,16 @@
 -- page's entries (Pages) in one scrolling list that makes only what is in
 -- sight (UI.VirtualList: Blackrock Depths' 21 bosses, the sets' hundreds),
 -- and for a page with an index, the index at the left: "Jump to", a line
--- per section (its wishlist count, "no data" where nothing is known), the
--- one you are reading marked (an arcane edge on arcane-soft); a click
--- scrolls there. An index that chooses (Crafting's professions, "Professions")
--- marks the one chosen, and a click hands it to the window, which shows
--- that page instead. The rows: a group's head ("Dungeons · 9"), a
--- section's head (a boss: its name and line; on the wishlist an
--- instance's, gilt, a click opens its page), a part's head (a skill band,
--- a standing), a row of tiles (on Crafting, taller: their materials) or
--- cards, "No loot known yet", a note.
+-- per section (its wishlist count, "no data" where nothing is known; a
+-- wing's name over its bosses' lines, set in under it), the one you are
+-- reading marked (an arcane edge on arcane-soft); a click scrolls there.
+-- An index that chooses (Crafting's professions, "Professions") marks the
+-- one chosen, and a click hands it to the window, which shows that page
+-- instead. The rows: a group's head ("Dungeons · 9", a wing's
+-- "Undergrove · 3 bosses"), a section's head (a boss: its name and line;
+-- on the wishlist an instance's, gilt, a click opens its page), a part's
+-- head (a skill band, a standing), a row of tiles (on Crafting, taller:
+-- their materials) or cards, "No loot known yet", a note.
 
 import SuuUI from "/Core/API"
 import type VirtualList, Text from "/Core/API"
@@ -30,6 +31,7 @@ export const TILES = 4
 export const CARDS = 5
 export const INDEX_W = 204
 local INDEX_ROW = 24
+local INDEX_HEAD = 22
 
 -- What the book tells the window besides its tiles and cards: a section
 -- head that opens an instance's page (the wishlist's), an index line that
@@ -203,7 +205,6 @@ export class IndexRow extends Button
         self.label = UI.Text(self, "body", "ink")
         self.label:SetJustifyH("LEFT")
         self.label:SetWordWrap(false)
-        self.label:SetPoint("LEFT", S["space-3"] + 2, 0)
         self:SetScript("OnEnter", function()
             if not self.bg:IsShown() then
                 UI.Paint(self.label, "gilt-text")
@@ -230,6 +231,8 @@ export class IndexRow extends Button
         self.bg:SetShown(selected)
         self.edge:SetShown(selected)
         self.label:SetValue(e.label)
+        -- (a wing's boss: set in under the wing's name)
+        self.label:SetPoint("LEFT", S["space-3"] + 2 + (e.indent and S["space-4"] or 0), 0)
         local wish = e.wish or 0
         self.wish:SetShown(wish > 0)
         self.star:SetShown(wish > 0)
@@ -238,6 +241,22 @@ export class IndexRow extends Button
         local right: Region = wish > 0 and self.star or (e.none and self.none or self)
         self.label:SetPoint("RIGHT", right, right == self and "RIGHT" or "LEFT", -S["space-3"], 0)
         self:Draw()
+    end
+end
+
+-- A wing's name in the index, over its bosses' lines: caption gilt-text,
+-- as a part's head in the book (nothing to choose).
+export class IndexHeadRow extends Frame
+    readonly label: Text
+
+    constructor(parent: Frame)
+        super(nil, parent)
+        self:SetHeight(INDEX_HEAD)
+        self.label = UI.Text(self, "caption", "gilt-text")
+        self.label:SetJustifyH("LEFT")
+        self.label:SetWordWrap(false)
+        self.label:SetPoint("BOTTOMLEFT", S["space-3"] + 2, 4)
+        self.label:SetPoint("RIGHT", -S["space-3"], 0)
     end
 end
 
@@ -297,6 +316,20 @@ export class Book extends Frame
             end,
             bind = function(row: Frame, e: IndexEntry, selected: boolean)
                 (row :: IndexRow):SetData(e, selected)
+            end,
+            kinds = {
+                head = {
+                    height = INDEX_HEAD,
+                    make = function(): Frame
+                        return IndexHeadRow.new(pane)
+                    end,
+                    bind = function(row: Frame, e: IndexEntry)
+                        (row :: IndexHeadRow).label:SetValue(e.label)
+                    end,
+                },
+            },
+            kindOf = function(e: IndexEntry): string
+                return e.heading and "head" or "row"
             end,
             key = function(e: IndexEntry): unknown
                 return e.key
@@ -432,13 +465,16 @@ export class Book extends Frame
         end
         local top = self.list.scroll:GetVerticalScroll()
         local at = self.list:Find(top + 1)
-        local chosen = index[1]
+        -- (a wing's name is no line to mark: its first boss is)
+        local chosen: IndexEntry? = nil
         for _, e in ipairs(index) do
-            if e.at <= at + 1 then
+            if not e.heading and (chosen == nil or e.at <= at + 1) then
                 chosen = e
             end
         end
-        self:Select(chosen)
+        if chosen then
+            self:Select(chosen)
+        end
     end
 
     function Select(e: IndexEntry)

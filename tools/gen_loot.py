@@ -16,6 +16,14 @@
 #   * tools/data/loot_instances.tsv: the instances and their bosses, kept by
 #     hand (seeded from the client's DungeonEncounter table); only those in the
 #     game now (its `live` column)
+#   * tools/data/loot_manual_drops.tsv: loot QuestieDB doesn't have yet, placed
+#     by hand (Hyjal Summit's and Barrow Deeps': from the raid guides on
+#     method.gg and wowtbc.gg, warcraft.wiki.gg's item pages and the client's
+#     item tables; facts only). Every item must be in the client's ItemSparse
+#     under the name the row gives (checked here). A hand-placed item is
+#     placed: the rules below (notable, world drops, trash) don't take it off
+#     its boss or the trash; its `confirm` goes to the boss's (the trash's:
+#     the instance's)
 #   * tools/data/forever_recipes.json: the professions' recipes
 #     (tools/gen_recipes.py)
 #
@@ -54,6 +62,7 @@ import collections, csv, json, os, re, subprocess, sys
 DIR, OUT = sys.argv[1:3]
 HERE = os.path.dirname(os.path.abspath(__file__))
 INSTANCES = os.path.join(HERE, 'data', 'loot_instances.tsv')
+MANUAL = os.path.join(HERE, 'data', 'loot_manual_drops.tsv')
 RECIPES = os.path.join(HERE, 'data', 'forever_recipes.json')
 LEVELS = os.path.join(HERE, '..', 'src', 'Data', 'InstanceLevels.wowlua')
 HOT = os.path.join(DIR, 'wago-hotfix')
@@ -261,7 +270,61 @@ for line in open(INSTANCES, encoding='utf-8'):
 if notLive:
     print('gen_loot: not in the game yet, left out:', ', '.join(sorted(notLive)))
 for key, n in unknownNpcs.items():
-    print('gen_loot: %s: %d boss NPCs not in QuestieDB (no loot known for them)' % (key, n))
+    print('gen_loot: %s: %d boss NPCs not in QuestieDB (no drops of theirs known there)' % (key, n))
+
+# --- loot placed by hand (tools/data/loot_manual_drops.tsv)
+placed = set()  # every item placed by hand
+byKey = {inst['key']: inst for inst in instances}
+for inst in instances:
+    inst['manualTrash'] = set()
+    inst['trashConfirm'] = []
+    for b in inst['bosses']:
+        b['manual'] = set()
+        b['itemConfirm'] = []
+for line in open(MANUAL, encoding='utf-8'):
+    if line.startswith('#') or not line.strip():
+        continue
+    f = line.rstrip('\n').split('\t')
+    f += [''] * (6 - len(f))
+    key, boss, item, name, _sources, confirm = f[:6]
+    if key in notLive:
+        continue
+    inst = byKey.get(key)
+    if not inst:
+        raise SystemExit('gen_loot: loot_manual_drops: no instance %r' % key)
+    if item not in sparse or itemName(item) != name:
+        raise SystemExit('gen_loot: loot_manual_drops: item %s is %r in the client, not %r' % (
+            item, itemName(item) if item in sparse else None, name))
+    if boss == 'trash':
+        target, notes = inst['manualTrash'], inst['trashConfirm']
+    else:
+        found = [b for b in inst['bosses'] if b['encounter'] == num(boss)]
+        if len(found) != 1:
+            raise SystemExit('gen_loot: loot_manual_drops: %s has no boss with encounter %r' % (key, boss))
+        target, notes = found[0]['manual'], found[0]['itemConfirm']
+    if item in target:
+        raise SystemExit('gen_loot: loot_manual_drops: %s %s twice on %s' % (key, item, boss))
+    target.add(item)
+    placed.add(item)
+    if confirm:
+        notes.append((confirm, name))
+
+
+def withNotes(confirm, notes):
+    # the hand-placed items' notes after the row's own, the items with the
+    # same note together: "A, B: only wowtbc.gg lists it"
+    grouped = collections.OrderedDict()
+    for note, name in notes:
+        grouped.setdefault(note, []).append(name)
+    parts = [confirm] if confirm else []
+    parts += ['%s: %s' % (', '.join(names), note) for note, names in grouped.items()]
+    return '; '.join(parts)
+
+
+for inst in instances:
+    inst['confirm'] = withNotes(inst['confirm'], inst['trashConfirm'])
+    for b in inst['bosses']:
+        b['confirm'] = withNotes(b['confirm'], b['itemConfirm'])
 
 used = set()  # every item named anywhere below
 for inst in instances:
@@ -300,6 +363,8 @@ for inst in instances:
         for o in b['objects']:
             got |= objectDrops.get(o, set())
         b['items'] = [i for i in got if notable(i) and local(i) and not trashToo(i)]
+        # (and what is placed by hand, whatever the rules say)
+        b['items'] += [i for i in b['manual'] if i not in b['items']]
         onBoss |= set(b['items'])
         used |= set(b['items'])
     # what most of its bosses drop (Forever's patterns and plans for the
@@ -313,7 +378,7 @@ for inst in instances:
     trash = set()
     for n in others:
         trash |= drops.get(n, set())
-    inst['trash'] = ordered(i for i in trash if i not in onBoss and notable(i) and local(i))
+    inst['trash'] = ordered({i for i in trash if i not in onBoss and notable(i) and local(i)} | inst['manualTrash'])
     used |= set(inst['trash'])
 
 # --- crafting: what each profession's listed recipes make, and from what (tools/gen_recipes.py)
@@ -379,6 +444,8 @@ def npcRef(n):
 
 
 def known(i):
+    if i in placed:
+        return True
     if sod(i) and i not in traced:
         return False
     q = qitems.get(i)

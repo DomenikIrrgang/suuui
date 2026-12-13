@@ -7,7 +7,7 @@
 
 import test, expect from "wowlua:test"
 import * as mock from "wowlua:mock"
-import Book, HeadRow, IndexRow from "/Units/LootBrowser/Book"
+import Book, HeadRow, IndexRow, IndexHeadRow from "/Units/LootBrowser/Book"
 import * as pages from "/Units/LootBrowser/Pages"
 import expectNoErrors, newParent from "../../../helpers"
 import * as h from "../../Core/Loot/LootHelpers"
@@ -38,7 +38,9 @@ local function index()
     mock.advanceFrames(1)
     expect(b.indexPane).toBeShown()
     expect(b.current).toBe("boss:1")
-    local trash = assert((assert(b.page)).index)[4]
+    local index = assert((assert(b.page)).index)
+    local trash = index[#index]
+    expect(trash.key).toBe("trash")
     b:Jump(trash)
     expect(b.current).toBe("trash")
     -- the index's own rows
@@ -48,6 +50,46 @@ local function index()
     expect(row.label:GetText()).toBe("Trash")
     mock.click(row)
     expect(b.current).toBe("trash")
+    expectNoErrors()
+end
+
+-- How far in a region's LEFT point is.
+local function leftOf(r: Region): number
+    for i = 1, r:GetNumPoints() do
+        local point, _, _, x = r:GetPoint(i)
+        if point == "LEFT" then
+            return x :: number
+        end
+    end
+    error("no LEFT point")
+end
+
+@test("wings in the index: the wing's name a heading (no line to mark), its bosses set in under it")
+local function wings()
+    local b, host = book()
+    b:SetPage(pages.instance(bh.view(host.c), assert(host.c:Instance("testkeep"))))
+    mock.advanceFrames(1)
+    local heads = b.indexList:Rows("head")
+    expect(#heads).toBe(1)
+    local head = heads[1] :: IndexHeadRow
+    expect(head).toBeShown()
+    expect(head.label:GetText()).toBe("Upper")
+    -- the wing's head in the book: a group row
+    expect(#b.list:Rows("group")).toBe(1)
+    -- a jump to the wing's boss marks it; to the wing's heading's place: still a boss
+    local index = assert((assert(b.page)).index)
+    expect(index[2].heading).toBe(true)
+    b:Jump(index[3])
+    expect(b.current).toBe("boss:2")
+    b.list.scroll:SetVerticalScroll(0)
+    b:Mark()
+    expect(b.current).toBe("boss:1")
+    -- an indented line sits further in than one that isn't
+    local plain = IndexRow.new(newParent(), b)
+    plain:SetData(index[1], false)
+    local under = IndexRow.new(newParent(), b)
+    under:SetData(index[3], false)
+    expect(leftOf(under.label) > leftOf(plain.label)).toBe(true)
     expectNoErrors()
 end
 

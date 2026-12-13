@@ -349,13 +349,14 @@ local function helpersAndRares()
     expectNoErrors()
 end
 
-@test("wings as Data/InstanceLevels names them; sets say where their pieces come from")
+@test("wings as Data/InstanceLevels names them (where it lists wings); sets say where their pieces come from")
 local function wingsAndSets()
     local t = tables()
     for _, inst in ipairs(t.instances) do
         local levels = (instanceLevels[inst.kind] or {})[inst.name]
         for _, b in ipairs(inst.bosses) do
-            if b.wing then
+            -- (an instance it lists no wings for, as Hyjal Summit: the game's names)
+            if b.wing and #(levels or {}) > 2 then
                 local found = false
                 for k = 3, #(levels or {}) do
                     local wing = (levels :: unknown[])[k] :: unknown[]
@@ -373,6 +374,90 @@ local function wingsAndSets()
     expect(defias.from).toEqual({ "deadmines" })
     -- (Battlegear of Might: Molten Core's, not in the game yet)
     expect((t.sets[209] :: LootSet).from).toEqual({})
+    expectNoErrors()
+end
+
+-- The bosses' names and wings, in order: "name|wing".
+local function bossesOf(inst: LootInstance): string[]
+    local out: string[] = {}
+    for _, b in ipairs(inst.bosses) do
+        out[#out + 1] = b.name .. "|" .. (b.wing or "")
+    end
+    return out
+end
+
+@test("Hyjal Summit: 13 bosses, Bandalar first (the Rootspire), its three wings, the last three (the Rootspire again); their loot placed by hand, its trash")
+local function hyjal()
+    local t = tables()
+    local inst = instanceNamed("Hyjal Summit") :: LootInstance
+    expect(inst.map).toBe(2981)
+    expect(bossesOf(inst)).toEqual({
+        "Bandalar, Summit Guardian|Rootspire",
+        "Ancient of Decay|Verdant Labyrinth",
+        "Time-Lost Battalion|Verdant Labyrinth",
+        "Sylvestris and Stormwraith|Verdant Labyrinth",
+        "Old Gloomlurker|Undergrove",
+        "Gharalis the Abyssal|Undergrove",
+        "Kathris the Haunted|Undergrove",
+        "Priestess of the Eclipse|Southern Peaks",
+        "The Restoration of Ala'ro|Southern Peaks",
+        "Tracker Stillwind|Southern Peaks",
+        "Council of Thorns|Rootspire",
+        "Nythus the Dreambound|Rootspire",
+        "The Wild King|Rootspire",
+    })
+    for _, b in ipairs(inst.bosses) do
+        expect(#b.items > 0).toBe(true)
+        expect(b.encounter ~= nil).toBe(true)
+    end
+    local bandalar = inst.bosses[1]
+    expect(bandalar.encounter).toBe(3337)
+    expect(has(bandalar.items, 278202)).toBe(true) -- Dreampiercer
+    expect(fields(t.items[278202])).toEqual({ "Dreampiercer", "4", "17", "2", "6", "65", "60", "", "", "" })
+    -- (Gharalis: his own creature, and the one a log saw in his encounter)
+    local gharalis = bossNamed(inst, "Gharalis the Abyssal") :: LootBoss
+    expect(gharalis.npcs).toEqual({ 250075, 254472 })
+    expect(gharalis.confirm ~= nil).toBe(true)
+    -- (the shoulder tokens on Kathris; an item only one guide lists: to confirm)
+    expect(has((bossNamed(inst, "Kathris the Haunted") :: LootBoss).items, 279028)).toBe(true)
+    local sylvestris = bossNamed(inst, "Sylvestris and Stormwraith") :: LootBoss
+    expect(has(sylvestris.items, 278499)).toBe(true) -- Kindred Bands
+    expect(sylvestris.confirm).toContain("Kindred Bands")
+    -- (a classic item placed by hand: the rules for QuestieDB's drops don't take it off)
+    expect(has((bossNamed(inst, "Tracker Stillwind") :: LootBoss).items, 16665)).toBe(true) -- Tome of Tranquilizing Shot
+    expect(has(inst.trash, 279518)).toBe(true) -- Nordrassil's Ward
+    -- (left out: a drop whose boss no source names, a vendor's item)
+    expect(onABoss(inst, 278223)).toBe(false) -- Fang of the Forlorn
+    expect(onABoss(inst, 272403)).toBe(false) -- Valiant's Waistguard
+    -- (a set gains a source: Spirit of Eskhandar from both raids)
+    expect((t.sets[261] :: LootSet).from).toEqual({ "hyjalsummit", "barrowdeeps" })
+    expectNoErrors()
+end
+
+@test("Barrow Deeps: 8 bosses, the first five, then the three in the Vord'anaar Prison with no loot known; no Umbrinoth")
+local function barrow()
+    local inst = instanceNamed("Barrow Deeps") :: LootInstance
+    expect(inst.map).toBe(3052)
+    expect(bossesOf(inst)).toEqual({
+        "Chillhowl|",
+        "Elder Tangleclaw|",
+        "Khalith the Dreadspinner|",
+        "Well of Sorrow|",
+        "Amethrax|",
+        "Del'lynar Songwood|Vord'anaar Prison",
+        "Ravus and Darlissa|Vord'anaar Prison",
+        "Sonya Darkhallow|Vord'anaar Prison",
+    })
+    for i, b in ipairs(inst.bosses) do
+        expect(#b.items > 0).toBe(i <= 5)
+        expect(b.encounter ~= 3488).toBe(true)
+    end
+    local chillhowl = inst.bosses[1]
+    expect(chillhowl.encounter).toBe(3491)
+    expect(has(chillhowl.items, 279493)).toBe(true) -- Chillhowl's Dominion
+    expect(has(chillhowl.items, 277172)).toBe(true) -- Corrupted Chillhowl Shard
+    expect(chillhowl.confirm).toContain("Corrupted Chillhowl Shard")
+    expect(has(inst.trash, 278992)).toBe(true) -- Barrow Bastion
     expectNoErrors()
 end
 

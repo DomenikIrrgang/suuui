@@ -6,7 +6,8 @@
 -- they drop, then a note of what the search can't reach), an instance's
 -- page (each boss in kill order with its loot as tiles, what most bosses
 -- share, the trash; "No loot known yet" where nothing is known, never a
--- drop chance), and the tabs as pages in the same style: Crafting (one
+-- drop chance; the bosses of a wing in a row under its name, in the index
+-- too), and the tabs as pages in the same style: Crafting (one
 -- profession at a time, by skill band, each item with its materials; the
 -- index chooses the profession; its search: the matching recipes of every
 -- profession, by profession), Factions (by standing), PvP (by rank), Sets,
@@ -51,7 +52,8 @@ export type CardData = {
     none: boolean,
 }
 
--- One entry: "group" (the grid's group heads), "head" (a section: a boss,
+-- One entry: "group" (the grid's group heads; an instance's wing over its
+-- bosses), "head" (a section: a boss,
 -- an instance on the wishlist; `open`: clicking it opens that instance's
 -- page), "sub" (a part of a section: a skill band, a standing), "tiles",
 -- "crafts1" and "crafts2" (tiles with one or two lines of materials under
@@ -70,8 +72,18 @@ export type BookEntry = {
 -- An index line: what it says, the entry it jumps to, its wishlist count,
 -- whether nothing is known there; `pick`: a line that chooses what the
 -- page shows instead (a profession, by name: a click hands it to the
--- window).
-export type IndexEntry = { key: string, label: string, at: number, wish?: number, none?: boolean, pick?: string }
+-- window). `heading`: a wing's name over its bosses' lines (no line to
+-- choose), `indent`: a line under one.
+export type IndexEntry = {
+    key: string,
+    label: string,
+    at: number,
+    wish?: number,
+    none?: boolean,
+    pick?: string,
+    heading?: boolean,
+    indent?: boolean,
+}
 
 -- A page: its head (title, line, Back), its entries and
 -- index; `count` the toolbar's words (the grid). An index that chooses
@@ -135,8 +147,10 @@ class Builder
         return #self.entries
     end
 
+    -- (none right under a group's head: its rows belong to it)
     function Gap()
-        if #self.entries > 0 then
+        local last = self.entries[#self.entries]
+        if last and last.kind ~= "group" then
             self:Add({ kind = "gap", key = "gap:" .. self.n })
         end
     end
@@ -221,8 +235,15 @@ class Builder
         return at
     end
 
-    function Index(key: string, label: string, at: number, ids: number[])
-        self.index[#self.index + 1] = { key = key, label = label, at = at, wish = self:Wished(ids), none = #ids == 0 }
+    function Index(key: string, label: string, at: number, ids: number[], indent: boolean?)
+        self.index[#self.index + 1] = {
+            key = key,
+            label = label,
+            at = at,
+            wish = self:Wished(ids),
+            none = #ids == 0,
+            indent = indent or nil,
+        }
     end
 end
 
@@ -400,13 +421,36 @@ end
 -- An instance's page
 --------------------------------------------------------------------------------
 
+-- How many bosses from the `i`th on are in its wing (one after another).
+local function wingRun(inst: LootInstance, i: number): number
+    local wing = inst.bosses[i].wing
+    local n = 0
+    for k = i, #inst.bosses do
+        if inst.bosses[k].wing ~= wing then
+            break
+        end
+        n += 1
+    end
+    return n
+end
+
 export function instance(v: View, inst: LootInstance): BookPage
     local b = Builder.new(v)
     local c = v.catalog
+    local wing: string? = nil
     for i, boss in ipairs(inst.bosses) do
-        local line = itemsLine(boss.wing and { boss.wing } or {}, boss.items, b:Wished(boss.items))
+        -- a wing's bosses in a row under its name (here and in the index)
+        local w = boss.wing
+        if w and w ~= wing then
+            b:Gap()
+            local key = "wing:" .. i
+            local at = b:Add({ kind = "group", key = key, text = w .. DOT .. order.plural(wingRun(inst, i), "boss", "bosses") })
+            b.index[#b.index + 1] = { key = key, label = w, at = at, heading = true }
+        end
+        wing = w
+        local line = itemsLine({}, boss.items, b:Wished(boss.items))
         local at = b:Section("boss:" .. i, boss.name, line, boss.items)
-        b:Index("boss:" .. i, boss.name, at, boss.items)
+        b:Index("boss:" .. i, boss.name, at, boss.items, w ~= nil)
     end
     if #inst.shared > 0 then
         local at = b:Section(
