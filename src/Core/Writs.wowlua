@@ -1,0 +1,36 @@
+-- Core/Writs.wowlua
+-- Craftsman's Writs and their quests: WoW Forever's crafting orders,
+-- "Craftsman's Writ: <item>", each start a quest that a character can turn
+-- in only once (they were daily before). Which quest a writ starts
+-- (writQuest, QuestieDB's data: Data/Writs; the old "Craftsman's Writ -
+-- <item>" ones aren't among them) and whether this character has turned a
+-- quest in (isQuestCompleted). Read by the tooltips (a writ's status beside
+-- its tier) and the auction house (the Writs list's completion filter)
+-- through the public API (SuuUI.WritQuest, SuuUI.IsQuestCompleted).
+
+import writs from "/Data/Writs"
+import * as secret from "wowlua:secret"
+import * as tbl from "wowlua:table"
+
+-- The quest a writ starts (nil: the item is no writ).
+export function writQuest(itemID: number): number?
+    return writs[itemID]
+end
+
+-- Whether this character has turned the quest in (nil: the game didn't
+-- say, or said it secretly). C_QuestLog's, else the older global.
+export function isQuestCompleted(questID: number): boolean?
+    local fn = tbl.field(tbl.field(_G, "C_QuestLog"), "IsQuestFlaggedCompleted")
+    if type(fn) ~= "function" then
+        fn = tbl.field(_G, "IsQuestFlaggedCompleted")
+    end
+    if type(fn) ~= "function" then
+        return nil
+    end
+    local ok: boolean, done: unknown = pcall(fn :: (questID: number) -> unknown, questID)
+    if not ok or secret.isSecret(done) then
+        return nil
+    end
+    -- (the older global answers 1 or nil)
+    return done == true or done == 1
+end
