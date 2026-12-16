@@ -646,6 +646,41 @@ local function groupFlags()
     c:SetGroupFlags("listed", nil)
     expect(push).toHaveBeenCalledWith(c.container, "listed", { includeSpellIDs = { [6] = true } })
     c:SetGroupFlags("nope", { isRoleAura = true })
+    -- 0.53: who cast it (false: an NPC)
+    c:SetGroupFlags("boss", { isFromPlayerOrPlayerPet = false })
+    expect(push).toHaveBeenCalledWith(c.container, "boss", { isFromPlayerOrPlayerPet = false })
+    expectNoErrors()
+end
+
+@test("isFromPlayerOrPlayerPet: the engine shows what NPCs cast with false, what you cast with true")
+local function fromPlayerFlag()
+    local boss = mock.spawnUnit({ name = "Placeholder Boss", level = 63, reaction = "hostile" })
+    local c = container("player", {
+        groups = {
+            harmful("npc", function(g: AuraGroup)
+                g.flags = { isFromPlayerOrPlayerPet = false }
+            end),
+            harmful("mine", function(g: AuraGroup)
+                g.flags = { isFromPlayerOrPlayerPet = true }
+            end),
+        },
+    })
+    local fromBoss = mock.player:applyAura({ spellId = 990621, name = "Placeholder Mechanic", harmful = true, duration = 30, source = boss })
+    local fromMe = mock.player:applyAura({ spellId = 990622, name = "Placeholder Noise", harmful = true, duration = 30, source = mock.player })
+    mock.advanceFrames(2)
+    local engine = c.container :: any
+    local function shown(key: string): number[]
+        local out: number[] = {}
+        for instance in pairs(engine.auraGroupManager.auraGroupsByKey[key].framesByAura) do
+            out[#out + 1] = engine.aurasByInstanceID[instance].spellId
+        end
+        return out
+    end
+    expect(shown("npc")).toEqual({ 990621 })
+    expect(shown("mine")).toEqual({ 990622 })
+    mock.player:removeAura(fromBoss)
+    mock.player:removeAura(fromMe)
+    boss:despawn()
     expectNoErrors()
 end
 

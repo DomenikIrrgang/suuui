@@ -299,6 +299,10 @@ lets a spell list match a debuff on a friendly unit only for a "never
 secret" spell, so in the VM no spell-listed debuff on a group member shows.
 `/suu probe bossdebuffs` records both in game (`spellInfo`, the grid's B and
 R columns); its tests check only what the engine answered, not what shows.
+In a raid with 0.27.0 the Boss debuffs ring never lit: Forever seems not to
+set either flag on raid debuffs (to confirm with the grid). Since
+2026-12-16 the grid also has F (HARMFUL, `isFromPlayerOrPlayerPet = false`)
+and T (`HARMFUL|!DISPELLABLE` with that flag), for V16.
 
 <a id="v13"></a>
 
@@ -349,6 +353,34 @@ through the scan's fallback, `IsPlayerSpell` after `mock.player:learn`
 (which answers `IsSpellKnown` false for it). Whether Forever's nodes name
 the three bear talents by their spell IDs, and whether `IsPlayerSpell`
 knows a taken talent, is what `/suu probe role` records for a druid.
+
+<a id="v16"></a>
+
+### V16. `isFromPlayerOrPlayerPet`: true in the VM only for what you (or your pet) cast; in the game for every player's (to confirm in game on other players' auras)
+
+The aura field is the old `UnitAura`'s `castByPlayer` (its 13th return,
+`AuraUtil.UnpackAuraData`): cast by a player or a player's pet, anyone's.
+In `wowlua test` (0.13.17) it reads true only for an aura whose source is
+you; an aura another raider cast reads false (an `applyAura` field of
+that name is ignored), so the VM can't show a Forbearance from another
+paladin being left out. The party and raid frames' boss mechanics group
+(Debuffs: "Typed and crowd control") is `{ "HARMFUL", "!DISPELLABLE",
+"!CROWD_CONTROL" }` with the engine candidate filter
+`isFromPlayerOrPlayerPet = false`; its tests use a typeless debuff you cast
+as the player-made one. Still to see in game: whether Forever sets the
+field on other players' auras at all (their source is hidden: they pass
+`PLAYER`-style filter words and their negations alike). Read: always
+false on them would show their typeless debuffs (Forbearance, Weakened
+Soul) in that group; nil (or always true) would show nothing there, as
+before (the engine compares strictly: nil is not false). Whether
+`!CROWD_CONTROL` and `!DISPELLABLE` hold on other players' auras is open
+too (UF-25: a typeless crowd control effect passed
+`DISPELLABLE` and `!DISPELLABLE`). Found in game for the tooltips: every
+buff on you reads true, those other players cast too (Units/Tooltips).
+`/suu probe bossdebuffs` (columns F and T) shows it: with a boss's
+typeless debuff and a Forbearance up, F and T should show the boss's
+only. Also open: Resurrection Sickness (the spirit healer's) may count as
+an NPC's.
 
 ## 2. Compiler and tooling issues
 

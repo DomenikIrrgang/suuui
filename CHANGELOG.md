@@ -12,6 +12,13 @@
 - Auction house: the Writs list can show only the writs this character hasn't turned in yet, or only the ones it has (All · Not completed · Completed, beside the tiers). A writ the game doesn't say anything about shows only under All. Your choice stays while you play, also when you search and come back to the Writs.
 - Auction house: the Writs list has a Max profit column: the most the writ's quest can pay for its tier (Journeyman 1g, Expert 2g 50s, Artisan 6g) minus what the writ and the requested item cost, in green, or in red with a minus when even the best reward wouldn't cover them. Click its header to see the most profitable writs first; writs whose item isn't listed, or whose tier isn't known yet, come last.
 - For plugin authors (API 0.53): `SuuUI.WritQuest(itemID)` tells which quest a Craftsman's Writ starts, and `SuuUI.IsQuestCompleted(questID)` whether this character has turned a quest in.
+- For plugin authors (API 0.53): aura groups can go by who cast an aura: `isFromPlayerOrPlayerPet` among the engine's flags (`false`: cast by an NPC).
+
+### Changed
+
+- Raid and party frames: with Debuffs on Typed and crowd control (the default), your frames and your group's now also show the typeless debuffs that monsters and bosses put on you, such as boss mechanics, bleeds and healing reductions. They come first among a frame's debuffs, so debuffs you can remove never push a mechanic out (a removable one that doesn't fit still shows by the frame's debuff-type border and badge). Typeless debuffs that players cast, such as Forbearance and Weakened Soul, still stay off.
+- Raid, party and unit frames: the state's word at the end of a frame's name row (Magic, Curse, Poison, Disease, Warded, Aggro) is off by default; the frame's coloured border and glow still show the state, and the name gets the room. Badge text, next to Debuff badges in each frame's settings, brings the words back.
+- Boss debuffs: marks the frame with its ring and corner triangle only. The debuff's icon no longer goes first among the frame's debuffs with a thicker edge; it shows among them like any other.
 
 ## 0.27.0 (2026-12-13)
 

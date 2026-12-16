@@ -27,7 +27,7 @@
 -- the frame.
 
 import SuuUI, Module, UnitFrameClass from "/Core/API"
-import type SettingsSection, StandInPerson, UnitApi, UnitFrameOptions, GroupDefensives, UnitAuras, AuraGroup, Icon, Position, UnitFrame from "/Core/API"
+import type SettingsSection, StandInPerson, UnitApi, UnitFrameOptions, GroupDefensives, UnitAuras, AuraGroup, AuraFlags, Icon, Position, UnitFrame from "/Core/API"
 import * as secret from "wowlua:secret"
 import * as frames from "wowlua:frames"
 import * as tbl from "wowlua:table"
@@ -61,11 +61,14 @@ local DEFAULTS = {
     lowHealth = true,
     incoming = true,
     buffIcons = 1, -- defensives (the Defensives list), inside the bar's right end
-    debuffIcons = 2, -- debuffs at the very end, the ones you can remove first
-    -- the debuffs shown, yours too: "kinds" (typed ones and crowd control)
-    -- or "all"
+    debuffIcons = 2, -- debuffs at the very end: boss mechanics, then the ones you can remove
+    -- the debuffs shown, yours too: "kinds" (typed ones, crowd control and
+    -- typeless ones from NPCs) or "all"
     debuffKinds = "kinds",
     debuffBadges = "all", -- "all" debuff types, "removable" or "off"
+    -- the state badges' text (Magic, Curse, Warded, Aggro…; asked
+    -- 2026-12-16: off by default, the borders and glows say it)
+    badgeText = false,
     rangeAlpha = 0.25,
     showPets = true,
     -- where the pets go: "top" (over the groups), "below" (under the last
@@ -115,21 +118,23 @@ local function iconSize(h: number): number
 end
 
 -- Inside the bar's right end, one row the engine lays out leftward:
--- debuffs at the very end (the ones you can remove first), then right before
+-- debuffs at the very end (with debuffKinds on "kinds" the typeless ones
+-- NPCs cast first, then the ones you can remove), then right before
 -- them however many defensives show (the Defensives list's spells, Frames ›
 -- Defensives: the game hides who cast another player's buffs, and its own
 -- defensive filters then let every buff through), `space-2` apart. On your
--- own frame the debuffs you can remove come first; on everyone else's
--- they're one list (the game hides who cast another player's auras, and
--- those then pass both "removable" and "not removable": each showed twice).
+-- own frame the debuffs you can remove come before the others; on
+-- everyone else's they're one list (the game hides who cast another
+-- player's auras, and those then pass both "removable" and "not
+-- removable": each showed twice).
 local function gapSets(): number
     return S["space-2"]
 end
--- The first group serves whoever the frame shows (its filter follows: the
--- debuffs you can remove on yours, all of them on everyone else's), so a
--- frame keeps two groups (the engine makes ten buttons for each, whatever
--- its count) and the second, your other debuffs, comes only on a frame
--- that has shown you.
+-- The debuff group after the boss mechanics' serves whoever the frame
+-- shows (its filter follows: the debuffs you can remove on yours, all of
+-- them on everyone else's), so a frame keeps two groups (the engine makes
+-- ten buttons for each, whatever its count) and the second, your other
+-- debuffs, comes only on a frame that has shown you.
 type RaidGroup = {
     key: string,
     set: "buffIcons" | "debuffIcons",
@@ -146,13 +151,35 @@ type RaidGroup = {
     kindsOnly?: boolean,
     -- with debuffKinds on "kinds": this filter instead
     kinds?: string[],
+    -- the engine's own aura flags (who cast it)
+    flags?: AuraFlags,
 }
 -- others' debuffs by kind: the typed ones (crowd control has its group).
 -- The game won't leave a debuff out by spell on a friendly unit unless the
 -- spell is never secret; on Forever none of the noisy ones is (probed
 -- 2026-11-08); these filter words work in combat
 local OTHERS_BY_KIND = { "HARMFUL", "DISPELLABLE" }
+-- cast by an NPC (the engine's candidate flag; Docs/wowlua-port-notes.md:
+-- whether the game sets it on other players' auras is to be confirmed)
+local NPC_CAST: AuraFlags = { isFromPlayerOrPlayerPet = false }
 local AURA_GROUPS: RaidGroup[] = {
+    -- the typeless debuffs NPCs cast (boss mechanics), yours and theirs,
+    -- with debuffKinds on "kinds" (asked 2026-12-16: in a raid they showed
+    -- nowhere), first at the bar's very end (asked 2026-12-16: two
+    -- removable debuffs never push a mechanic out; the debuff-type border
+    -- and badge still show a removable one pushed out). Split by who cast
+    -- them, not by spell (the game refuses spell lists here): what players
+    -- cast (Forbearance, Weakened Soul…) stays off; crowd control has its
+    -- group
+    {
+        key = "npc",
+        set = "debuffIcons",
+        filter = { "HARMFUL", "!DISPELLABLE", "!CROWD_CONTROL" },
+        flags = NPC_CAST,
+        kindsOnly = true,
+        dispel = true,
+        harmfulEdge = true,
+    },
     {
         key = "debuffs",
         set = "debuffIcons",
@@ -299,6 +326,7 @@ export class RaidButton extends UnitFrameClass
                 gap = g.gap,
                 include = include,
                 exclude = exclude,
+                flags = g.flags,
             }
         end
         local auras = UI.AuraContainer(self.auraClip, "none", {
@@ -313,8 +341,9 @@ export class RaidButton extends UnitFrameClass
         if auras then
             auras.container:SetPoint("TOPRIGHT", self.auraClip, "TOPRIGHT")
             -- 0.52: the debuff run, tagged with its first debuff group (what
-            -- a module puts first in it goes right before that one)
-            SuuUI.TagInstance(auras, { module = M.id, role = "raid", debuffRun = "debuffs" })
+            -- a module puts first in it goes right before that one): the boss
+            -- mechanics' (empty with every debuff, still first in place)
+            SuuUI.TagInstance(auras, { module = M.id, role = "raid", debuffRun = "npc" })
             self:ApplyAuraCount()
         end
     end
@@ -1075,7 +1104,7 @@ local SECTION: SettingsSection = {
                     max = 2,
                     step = 1,
                     combat = true,
-                    description = "At the bar's very end, after the defensives: debuffs you can remove first, then the rest.",
+                    description = "At the bar's very end, after the defensives: boss mechanics first (with Typed and crowd control), then debuffs you can remove, then the rest.",
                 },
                 {
                     key = "debuffKinds",
@@ -1086,7 +1115,7 @@ local SECTION: SettingsSection = {
                         { value = "all", label = "Every debuff" },
                     },
                     combat = true,
-                    description = "Everyone's debuffs, yours too: only those with a type (Magic, Curse, Poison, Disease, whoever can remove them) and crowd control, so the typeless ones (Forbearance, Weakened Soul, Boosted Rest, Resurrection Sickness…) stay off, in combat too. Typeless debuffs that matter (bleeds, healing reductions, many boss debuffs) go too. Your debuff row by the minimap keeps all of yours.",
+                    description = "Everyone's debuffs, yours too: those with a type (Magic, Curse, Poison, Disease, whoever can remove them), crowd control, and the typeless ones that monsters and bosses put on them (boss mechanics, bleeds, healing reductions), in combat too. Typeless debuffs that players cast (Forbearance, Weakened Soul…) stay off. Your debuff row by the minimap keeps all of yours.",
                 },
             },
         },
@@ -1104,6 +1133,13 @@ local SECTION: SettingsSection = {
                         { value = "off", label = "Off" },
                     },
                     description = "Magic, Curse, Poison, Disease as a badge and border, in combat too. A debuff covers Aggro.",
+                },
+                {
+                    key = "badgeText",
+                    label = "Badge text",
+                    control = "toggle",
+                    combat = true,
+                    description = "The state's word at the end of the name row: Magic, Curse, Poison, Disease, Warded, Aggro. Off: the frame's coloured border and glow still show the state, and the name gets the room. A change in a fight applies when it ends.",
                 },
                 -- step 0.01: the default is the design's opacity-oor (0.42)
                 {
@@ -1209,6 +1245,7 @@ class RaidFramesModule extends Module<typeof(DEFAULTS)>
             -- the healer layout (rows): the badges on the top edge (design
             -- "Healer frame badges" 2)
             badgeTop = self:Get("arrangement") == "rows",
+            badgeText = self:Get("badgeText"),
             -- and the name runs under the icons
             nameUnderIcons = self:Get("arrangement") == "rows",
             -- (redrawn by the roster pass, once a burst)
@@ -1534,6 +1571,15 @@ class RaidFramesModule extends Module<typeof(DEFAULTS)>
         end
     end
 
+    -- The state badges' text on or off, out of combat (the debuff types'
+    -- and Warded's sit on the engine's buttons).
+    function ApplyBadgeText()
+        local on = self:Get("badgeText")
+        for _, f in ipairs(self.buttons) do
+            f:SetBadgeText(on)
+        end
+    end
+
     -- The Defensives list and the aura filters: the inline icons' spells,
     -- and Warded, out of combat.
     function ApplyDefensives()
@@ -1845,6 +1891,7 @@ class RaidFramesModule extends Module<typeof(DEFAULTS)>
                 f:Resize(w, h)
                 f:Refresh()
                 local d = person("raidpreview" .. i)
+                f:SetBadgeText(self:Get("badgeText"))
                 f:SetState(d.aggro and "danger" or nil, d.aggro and "Aggro" or nil)
                 for kind, deco in pairs(f.dispelDecos) do
                     deco:SetShown(badges ~= "off" and d.debuff == kind and (d.removable or badges ~= "removable"))
@@ -1978,6 +2025,8 @@ class RaidFramesModule extends Module<typeof(DEFAULTS)>
             self:ApplySort()
             self:UpdateVisibility()
             self:ApplyOptions()
+            -- (buttons made on an earlier turn-on keep their badge text)
+            self:ApplyBadgeText()
         end)
 
         self:WatchAll({
@@ -2028,6 +2077,12 @@ class RaidFramesModule extends Module<typeof(DEFAULTS)>
             self:DrawPreview()
             self:RunOutOfCombat("badges", function()
                 self:ApplyBadges()
+            end)
+        end)
+        self:Watch("badgeText", function()
+            self:DrawPreview()
+            self:RunOutOfCombat("badgeText", function()
+                self:ApplyBadgeText()
             end)
         end)
         self:Watch("showSolo", function()

@@ -20,17 +20,18 @@
 -- in combat too, can be clicked and healed by mouseover, and takes the buff
 -- indicators. "Show pets" turns them off (the DPS preset does).
 --
--- Auras are the engine's (aura containers): debuffs you can remove first
--- (dispel-coloured edge), then defensives, then the other debuffs raid
--- frames show; buffs come only through buff indicators. Debuff types (Magic, Curse, Poison,
--- Disease) are slots: per type a one-aura container
+-- Auras are the engine's (aura containers): defensives, then debuffs
+-- (boss mechanics first, then the ones you can remove, with their
+-- dispel-coloured edge, then the others); buffs come only through buff
+-- indicators. Debuff types (Magic, Curse, Poison, Disease) are slots: per
+-- type a one-aura container
 -- filtered to that type, whose button carries that type's border and badge
 -- across the whole frame. The engine shows and hides it, so it works in
 -- combat, where addon code can't read auras. Aggro comes from the threat
 -- state, which stays readable.
 
 import SuuUI, Module, UnitFrameClass from "/Core/API"
-import type SettingsSection, Position, StandInPerson, UnitApi, UnitFrameOptions, GroupDefensives, UnitAuras, AuraGroup, Icon, UnitFrame from "/Core/API"
+import type SettingsSection, Position, StandInPerson, UnitApi, UnitFrameOptions, GroupDefensives, UnitAuras, AuraGroup, AuraFlags, Icon, UnitFrame from "/Core/API"
 import * as secret from "wowlua:secret"
 import * as tbl from "wowlua:table"
 
@@ -52,12 +53,15 @@ local DEFAULTS = {
     lowHealth = true,
     incoming = true,
     buffIcons = 2, -- defensives on them (the Defensives list)
-    debuffIcons = 3, -- debuffs, the ones you can remove first
-    -- the debuffs shown, yours too: "kinds" (typed ones and crowd control)
-    -- or "all"
+    debuffIcons = 3, -- debuffs: boss mechanics, then the ones you can remove
+    -- the debuffs shown, yours too: "kinds" (typed ones, crowd control and
+    -- typeless ones from NPCs) or "all"
     debuffKinds = "kinds",
     auraSide = "right", -- "right", "left" or "inside" (the bar's right end; for a row)
     debuffBadges = "all", -- "all" debuff types, "removable" or "off"
+    -- the state badges' text (Magic, Curse, Warded, Aggro…; asked
+    -- 2026-12-16: off by default, the borders and glows say it)
+    badgeText = false,
     rangeAlpha = 0.25,
     showPets = true, -- each member's pet beside (a column) or under (a row) them
     petWidth = 120, -- a pet's frame in a column: as tall as its owner's
@@ -98,9 +102,10 @@ end
 -- Beside the bar, one row the engine lays out: defensives (the Defensives
 -- list's spells, Frames › Defensives: the game hides who cast another
 -- player's buffs, and its own defensive filters then let every buff
--- through), then debuffs, the ones you can remove first, right after
--- however many defensives show, `space-4` apart. On your own frame the
--- debuffs you can remove come first; on everyone else's they're one list
+-- through), then debuffs (with debuffKinds on "kinds" the typeless ones
+-- NPCs cast first, then the ones you can remove), right after however
+-- many defensives show, `space-4` apart. On your own frame the debuffs you
+-- can remove come before the others; on everyone else's they're one list
 -- (the game hides who cast another player's auras, and those then pass both
 -- "removable" and "not removable", so each showed twice). Defensives are always left
 -- of debuffs: on the left side the debuffs come first from the bar. No
@@ -123,7 +128,12 @@ type PartyGroup = {
     kinds?: string[],
     -- shown only with debuffKinds on "kinds"
     kindsOnly?: boolean,
+    -- the engine's own aura flags (who cast it)
+    flags?: AuraFlags,
 }
+-- cast by an NPC (the engine's candidate flag; Docs/wowlua-port-notes.md:
+-- whether the game sets it on other players' auras is to be confirmed)
+local NPC_CAST: AuraFlags = { isFromPlayerOrPlayerPet = false }
 local AURA_GROUPS: PartyGroup[] = {
     {
         key = "defensives",
@@ -133,6 +143,23 @@ local AURA_GROUPS: PartyGroup[] = {
         border = "ward",
         glow = "glow-ward",
         drain = "ward",
+    },
+    -- the typeless debuffs NPCs cast (boss mechanics), yours and theirs,
+    -- with debuffKinds on "kinds" (asked 2026-12-16: in a raid they showed
+    -- nowhere), first among the debuffs (asked 2026-12-16: removable
+    -- debuffs never push a mechanic out; the debuff-type border and badge
+    -- still show a removable one pushed out; the place is ORDER's). Split
+    -- by who cast them, not by spell (the game refuses spell lists here):
+    -- what players cast (Forbearance, Weakened Soul…) stays off; crowd
+    -- control has its group
+    {
+        key = "npc",
+        set = "debuffIcons",
+        filter = { "HARMFUL", "!DISPELLABLE", "!CROWD_CONTROL" },
+        flags = NPC_CAST,
+        kindsOnly = true,
+        dispel = true,
+        harmfulEdge = true,
     },
     {
         key = "dispel",
@@ -182,8 +209,8 @@ local AURA_GROUPS: PartyGroup[] = {
 }
 -- each group's place from the bar: defensives first on the right, last on the left
 local ORDER: { [string]: { [string]: number } } = {
-    right = { defensives = 1, dispel = 2, debuffs = 3, all = 4, cc = 5 },
-    left = { dispel = 1, debuffs = 2, all = 3, cc = 4, defensives = 5 },
+    right = { defensives = 1, npc = 2, dispel = 3, debuffs = 4, all = 5, cc = 6 },
+    left = { npc = 1, dispel = 2, debuffs = 3, all = 4, cc = 5, defensives = 6 },
 }
 
 -- A group's spells: its own list's (the Defensives list) and the aura
@@ -261,6 +288,7 @@ export class PartyFrame extends UnitFrameClass
                 glow = g.glow,
                 include = include,
                 exclude = exclude,
+                flags = g.flags,
             }
         end
         local auras = UI.AuraContainer(self.auraClip, assert(self.unit), {
@@ -277,8 +305,9 @@ export class PartyFrame extends UnitFrameClass
             auras.container:SetPoint("TOPLEFT", self.auraClip, "TOPLEFT")
             -- 0.52: the debuff run, tagged with its first debuff group (what
             -- a module puts first in it goes right before that one; on the
-            -- left side too, the order puts it first)
-            SuuUI.TagInstance(auras, { module = M.id, role = "party", debuffRun = "dispel" })
+            -- left side too, the order puts it first): the boss mechanics'
+            -- (empty with every debuff, still first in place)
+            SuuUI.TagInstance(auras, { module = M.id, role = "party", debuffRun = "npc" })
         end
     end
 end
@@ -468,6 +497,7 @@ local function build(self: PartyFramesModule): Frame
             name = "SuuUIParty" .. (i == 1 and "Player" or (i - 1)) .. "Frame",
             youWhenPlayer = false,
             powerFor = powerFor,
+            badgeText = self:Get("badgeText"),
             -- (redrawn by the roster pass, once a burst)
             rosterRefresh = false,
         })
@@ -721,7 +751,7 @@ local SECTION: SettingsSection = {
                     max = 4,
                     step = 1,
                     combat = true,
-                    description = "After the defensives: debuffs you can remove first, then the rest.",
+                    description = "After the defensives: boss mechanics first (with Typed and crowd control), then debuffs you can remove, then the rest.",
                 },
                 {
                     key = "debuffKinds",
@@ -732,7 +762,7 @@ local SECTION: SettingsSection = {
                         { value = "all", label = "Every debuff" },
                     },
                     combat = true,
-                    description = "Everyone's debuffs, yours too: only those with a type (Magic, Curse, Poison, Disease, whoever can remove them) and crowd control, so the typeless ones (Forbearance, Weakened Soul, Boosted Rest, Resurrection Sickness…) stay off, in combat too. Typeless debuffs that matter (bleeds, healing reductions, many boss debuffs) go too. Your debuff row by the minimap keeps all of yours.",
+                    description = "Everyone's debuffs, yours too: those with a type (Magic, Curse, Poison, Disease, whoever can remove them), crowd control, and the typeless ones that monsters and bosses put on them (boss mechanics, bleeds, healing reductions), in combat too. Typeless debuffs that players cast (Forbearance, Weakened Soul…) stay off. Your debuff row by the minimap keeps all of yours.",
                 },
                 {
                     key = "auraSide",
@@ -763,6 +793,13 @@ local SECTION: SettingsSection = {
                         { value = "off", label = "Off" },
                     },
                     description = "Magic, Curse, Poison, Disease as a badge and border on the frame, in combat too. Several at once: Magic shows over Curse, Poison, Disease.",
+                },
+                {
+                    key = "badgeText",
+                    label = "Badge text",
+                    control = "toggle",
+                    combat = true,
+                    description = "The state's word at the end of the name row: Magic, Curse, Poison, Disease, Warded, Aggro. Off: the frame's coloured border and glow still show the state, and the name gets the room. A change in a fight applies when it ends.",
                 },
                 -- step 0.01: the default is the design's opacity-oor (0.42)
                 {
@@ -972,6 +1009,7 @@ export class PartyFramesModule extends Module<typeof(DEFAULTS)>
             f.opts.lowTint = self:Get("lowHealth")
             f.opts.incoming = self:Get("incoming")
             f:Refresh()
+            f:SetBadgeText(self:Get("badgeText"))
             f:SetState(d.aggro and "danger" or nil, d.aggro and "Aggro" or nil)
             for kind, deco in pairs(f.dispelDecos) do
                 deco:SetShown(badges ~= "off" and d.debuff == kind and (d.removable or badges ~= "removable"))
@@ -1252,6 +1290,15 @@ export class PartyFramesModule extends Module<typeof(DEFAULTS)>
         end
     end
 
+    -- The state badges' text on or off, out of combat (the debuff types'
+    -- and Warded's sit on the engine's buttons).
+    function ApplyBadgeText()
+        local on = self:Get("badgeText")
+        for _, f in ipairs(self.frames) do
+            f:SetBadgeText(on)
+        end
+    end
+
     -- The Defensives list and the aura filters: each group's spells, and
     -- Warded, out of combat.
     function ApplyDefensives()
@@ -1433,6 +1480,7 @@ export class PartyFramesModule extends Module<typeof(DEFAULTS)>
         self:UpdateVisibility()
         self:RunOutOfCombat("badges", function()
             self:ApplyBadges()
+            self:ApplyBadgeText()
         end)
         self:RunOutOfCombat("indicators", function()
             self:ApplyIndicators()
@@ -1518,6 +1566,7 @@ export class PartyFramesModule extends Module<typeof(DEFAULTS)>
             "lowHealth",
             "incoming",
             "debuffBadges",
+            "badgeText",
             "rangeAlpha",
         }, function()
             self:ApplyOptions()
@@ -1526,6 +1575,11 @@ export class PartyFramesModule extends Module<typeof(DEFAULTS)>
         self:Watch("debuffBadges", function()
             self:RunOutOfCombat("badges", function()
                 self:ApplyBadges()
+            end)
+        end)
+        self:Watch("badgeText", function()
+            self:RunOutOfCombat("badgeText", function()
+                self:ApplyBadgeText()
             end)
         end)
         -- the preview follows layout changes at once (the real frames wait for
