@@ -67,6 +67,9 @@ local DEFAULTS = {
     width = UI.Size("bar-lg"),
     height = UI.Size("unit-lg"),
     debuffBadges = "all", -- your frame: "all" debuff types, "removable", "off"
+    -- the state badges' text on every frame (Magic, Curse, Aggro…; asked
+    -- 2026-12-16: off by default, the borders and glows say it)
+    badgeText = false,
     -- the rested sign over your frame's top-right corner
     restedSign = true,
     restedShow = "resting", -- or "carrying": also out in the world with rested XP left
@@ -647,6 +650,13 @@ local SECTION: SettingsSection = {
                     description = "Magic, Curse, Poison, Disease on your frame as a badge and border, in combat too.",
                 },
                 {
+                    key = "badgeText",
+                    label = "Badge text",
+                    control = "toggle",
+                    combat = true,
+                    description = "The state's word at the end of the name row on every unit frame: Magic, Curse, Poison, Disease, Aggro. Off: the frame's coloured border and glow still show the state, and the name gets the room. A change in a fight applies when it ends.",
+                },
+                {
                     key = "comboPoints",
                     label = "Combo points",
                     control = "toggle",
@@ -935,6 +945,15 @@ class UnitFramesModule extends Module<typeof(DEFAULTS)>
         return v
     end
 
+    -- The state badges' text on every frame, on or off, out of combat (your
+    -- frame's debuff types sit on the engine's buttons).
+    function ApplyBadgeText()
+        local on = self:Get("badgeText")
+        for _, f in pairs(self.allFrames) do
+            f:SetBadgeText(on)
+        end
+    end
+
     function DrawPreview()
         local v = self.previewView
         if not v then
@@ -945,6 +964,7 @@ class UnitFramesModule extends Module<typeof(DEFAULTS)>
         f.opts.power = self:Get("showPower")
         f.opts.healthText = self:Get("healthText")
         f.opts.nameColor = self:Get("nameColor")
+        f:SetBadgeText(self:Get("badgeText"))
         f:Resize(w, h)
         f:Refresh()
         -- centred with room for the sign on both sides, whole (the settings
@@ -1216,6 +1236,15 @@ class UnitFramesModule extends Module<typeof(DEFAULTS)>
         self:Watch("debuffBadges", function()
             self:RunOutOfCombat("debuffBadges", function()
                 player:SetDispelBadges(self:Get("debuffBadges"))
+            end)
+        end)
+        self:RunOutOfCombat("badgeText", function()
+            self:ApplyBadgeText()
+        end)
+        self:Watch("badgeText", function()
+            self:DrawPreview()
+            self:RunOutOfCombat("badgeText", function()
+                self:ApplyBadgeText()
             end)
         end)
 

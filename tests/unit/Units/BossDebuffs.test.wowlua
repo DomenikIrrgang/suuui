@@ -1,18 +1,17 @@
--- Units/BossDebuffs: which frames and debuff runs it goes by (by the tags
--- the frame modules give them), a ring on every party and raid frame and
--- the boss group first in every run; the settings live, a change in a
--- fight when it ends; player, target and focus by their settings; reduced
--- motion; turned off, nothing left (rings parked, runs' groups empty,
--- nothing claimed), on again, all back.
+-- Units/BossDebuffs: which frames it goes by (by the tags the frame
+-- modules give them), a ring on every party and raid frame and nothing in
+-- their debuff runs (the ring only: no boss icon group, nothing claimed);
+-- the settings live, a change in a fight when it ends; player, target and
+-- focus by their settings; reduced motion; turned off, nothing left (rings
+-- parked), on again, all back.
 -- (The emulator's auras carry no boss flag, Docs/wowlua-port-notes.md V12:
--- the ring and the icon showing for a boss debuff only the game can show.)
+-- the ring showing for a boss debuff only the game can show.)
 
 import test, expect, afterEach from "wowlua:test"
 import * as mock from "wowlua:mock"
 import SuuUI from "/Core/API"
 import type UnitFrame, UnitAuras, InstanceInfo from "/Core/API"
-import internal M, frameKind, runKind from "/Units/BossDebuffs"
-import * as run from "/Units/BossDebuffs/Run"
+import internal M, frameKind from "/Units/BossDebuffs"
 import * as ring from "/Units/BossDebuffs/Ring"
 import * as settings from "/Core/Settings"
 import * as modules from "/Core/Modules"
@@ -81,9 +80,13 @@ local function ringOn(f: UnitFrame): boolean
     return r ~= nil and not r.released
 end
 
-local function bossGroupMax(c: UnitAuras): number
-    local g = c.groups[run.KEY]
-    return g and g.max or 0
+-- The run untouched: no boss group, nothing claimed from its groups.
+local function runUntouched(c: UnitAuras)
+    expect(c.groups.bossDebuffs).toBeNil()
+    for _, g in pairs(c.groups) do
+        expect(g.except).toBeNil()
+        expect(g.group.claim).toBeFalsy()
+    end
 end
 
 local function info(fields: { [string]: unknown }): InstanceInfo
@@ -93,7 +96,7 @@ local function info(fields: { [string]: unknown }): InstanceInfo
     return i
 end
 
-@test("frameKind and runKind: by the module and role the frames are tagged with; never a preview")
+@test("frameKind: by the module and role the frames are tagged with; never a preview")
 local function kinds()
     expect(frameKind(info({ module = "raid", role = "raid" }))).toBe("raid")
     expect(frameKind(info({ module = "party", role = "party" }))).toBe("party")
@@ -105,13 +108,9 @@ local function kinds()
     expect(frameKind(info({ module = "raid", role = "raidPet" }))).toBeNil()
     expect(frameKind(info({ module = "party", role = "party", preview = true }))).toBeNil()
     expect(frameKind(info({}))).toBeNil()
-    expect({ runKind(info({ module = "raid", debuffRun = "debuffs" })) }).toEqual({ "raid", "debuffs" })
-    expect({ runKind(info({ module = "party", debuffRun = "dispel" })) }).toEqual({ "party", "dispel" })
-    expect({ runKind(info({ module = "raid" })) }).toEqual({})
-    expect({ runKind(info({ module = "other", debuffRun = "x" })) }).toEqual({})
 end
 
-@test("party frames: each wears a ring container on its unit; each run has the boss group first")
+@test("party frames: each wears a ring container on its unit; their runs untouched")
 local function party()
     mock.group:add(tank)
     mock.group:add(healer)
@@ -127,12 +126,7 @@ local function party()
     local runs = runsOf("party")
     expect(#runs).toBe(#frames)
     for _, c in ipairs(runs) do
-        expect(bossGroupMax(c)).toBe(run.MAX)
-        -- right before the first debuff group: after the defensives
-        local lead = assert(c.places.dispel)
-        expect(assert(c.places[run.KEY]).index).toBe((lead.index or 0) - 0.5)
-        expect(assert(c.groups.all).except).toEqual({ isBossOrRoleAura = false })
-        expect(assert(c.groups.defensives).except).toBeNil()
+        runUntouched(c)
     end
     -- your own frame on by default; target and focus off
     for _, f in ipairs(framesOf("unitframes", "player")) do
@@ -145,7 +139,7 @@ local function party()
     end
 end
 
-@test("raid frames: every button a ring, every run the boss group before its debuffs")
+@test("raid frames: every button a ring; their runs untouched")
 local function raid()
     mock.group:add(tank, { raid = true, subgroup = 1 })
     mock.group:add(healer, { raid = true, subgroup = 1 })
@@ -158,34 +152,25 @@ local function raid()
     local runs = runsOf("raid")
     expect(#runs).toBe(40)
     for _, c in ipairs(runs) do
-        expect(bossGroupMax(c)).toBe(run.MAX)
-        expect(assert(c.places[run.KEY]).index).toBe(0.5)
+        runUntouched(c)
     end
 end
 
-@test("the frames' settings live: party off parks its rings and empties its runs; on again, back")
+@test("the frames' settings live: party off parks its rings; on again, back")
 local function framesLive()
     mock.group:add(tank)
     settle()
     local frames = framesOf("party", "party")
-    local runs = runsOf("party")
     M:Set("party", false)
     settle()
     for _, f in ipairs(frames) do
         expect(ringOn(f)).toBe(false)
         expect(#f.attachedAuras).toBe(0)
     end
-    for _, c in ipairs(runs) do
-        expect(bossGroupMax(c)).toBe(0)
-        expect(assert(c.groups.all).except).toBeNil()
-    end
     M:Set("party", true)
     settle()
     for _, f in ipairs(frames) do
         expect(ringOn(f)).toBe(true)
-    end
-    for _, c in ipairs(runs) do
-        expect(bossGroupMax(c)).toBe(run.MAX)
     end
 end
 
@@ -242,7 +227,7 @@ local function targetOfTarget()
     expectNoErrors()
 end
 
-@test("Ring and Ring for live; Ring for \"boss\": the ring by isBossAura, the run's icon still by boss and role")
+@test("Ring and Ring for live; Ring for \"boss\": the ring by isBossAura")
 local function ringLive()
     mock.group:add(tank)
     settle()
@@ -256,9 +241,6 @@ local function ringLive()
         expect(l.ring.width).toBe(3)
     end
     expect(assert(assert(r.auras).groups[ring.KEY]).flags).toEqual({ isBossAura = true })
-    for _, c in ipairs(runsOf("party")) do
-        expect(assert(c.groups[run.KEY]).flags).toEqual({ isBossOrRoleAura = true })
-    end
 end
 
 @test("a change in a fight applies when it ends")
@@ -299,7 +281,7 @@ local function reducedMotion()
     expect(r.motion).toBe(true)
 end
 
-@test("turned off through the registry: nothing held, every ring parked, every run's group empty; on again, back")
+@test("turned off through the registry: nothing held, every ring parked; on again, back")
 local function offAndOn()
     mock.group:add(tank)
     settle()
@@ -321,8 +303,7 @@ local function offAndOn()
         end
     end
     for _, run2 in ipairs(runs) do
-        expect(bossGroupMax(run2)).toBe(0)
-        expect(assert(run2.groups.all).except).toBeNil()
+        runUntouched(run2)
     end
     settings.set("bossdebuffs", "enabled", true)
     settle()
@@ -330,6 +311,6 @@ local function offAndOn()
         expect(ringOn(f)).toBe(true)
     end
     for _, run2 in ipairs(runs) do
-        expect(bossGroupMax(run2)).toBe(run.MAX)
+        runUntouched(run2)
     end
 end

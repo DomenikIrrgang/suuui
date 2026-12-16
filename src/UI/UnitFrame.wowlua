@@ -35,6 +35,9 @@
 --                           -- instead of at the row's end (the healer frames:
 --                           -- design "Healer frame badges" 2, 2026-11-08);
 --                           -- f:PlaceBadges() after it changes
+--       badgeText = true,   -- 0.53: the state badges' text pills (Aggro, Warded,
+--                           -- the debuff types); false: the borders and glows
+--                           -- alone say it; f:SetBadgeText(on) after
 --       nameUnderIcons = false, -- with no health text: the row (the name) runs
 --                           -- to the right end, under reserveRight's icons,
 --                           -- which cover its end when they show (the healer
@@ -54,6 +57,10 @@
 --                            -- roster change can change (role, raid group)
 --   f:SetDispelBadges(mode)  -- "all", "removable" or "off": debuff-type border
 --                            -- and badge, in combat too (out of combat to set)
+--   f:SetBadgeText(on)       -- 0.53: the state badges' text pills shown or not
+--                            -- (Aggro, Warded, the debuff types; the ones made
+--                            -- later too); the borders and glows stay (out of
+--                            -- combat: the debuff types' sit on engine buttons)
 --   f:AttachAuras(c), f:DetachAuras(c) -- 0.52: an aura container of yours that
 --                            -- follows the frame's unit as its own do (re-pointed
 --                            -- and re-scanned with them)
@@ -1124,6 +1131,7 @@ export class WardDecoration extends Frame
         local badge = controls.stateBadge(self, "ward", "Warded")
         owner.edgeBadges[#owner.edgeBadges + 1] = badge
         placeBadge(owner, badge)
+        badge:SetShown(owner.badgeText)
         -- at least as wide as the Aggro badge it covers
         badge:SetWidth(math.max(badge.knownWidth, uiText.measureText("badge", "Aggro") + 10))
         self:SetFrameLevel(owner.over:GetFrameLevel() + 2)
@@ -1379,6 +1387,7 @@ export type UnitFrameOptions = {
     reserveRight?: number,
     textOnSmall?: boolean,
     badgeTop?: boolean,
+    badgeText?: boolean,
     nameUnderIcons?: boolean,
     raidMarker?: boolean,
     api?: UnitApi,
@@ -1516,6 +1525,8 @@ export class UnitFrame extends Button
     -- every state badge over this frame (its own, Warded's, the debuff
     -- types'), placed together (placeBadge)
     edgeBadges: Frame[] = {}
+    -- 0.53: whether they show their text (opts.badgeText, SetBadgeText)
+    badgeText: boolean = true
     active: boolean? = nil
     ticker: TickerHandle? = nil
     -- the client didn't know the unit's reaction yet: asked again on its
@@ -1538,6 +1549,7 @@ export class UnitFrame extends Button
         -- GetTargetInfo reads self.unit) instead of the world behind it
         super(opts.name, parent, opts.secure ~= false and "SecureUnitButtonTemplate, PingableUnitFrameTemplate" or nil)
         self.unit, self.opts, self.size = unit, opts, size
+        self.badgeText = opts.badgeText ~= false
         -- a theme's dress for the big unit frames (0.40: the player and the
         -- target; the party's and the raid's stay plain)
         if opts.size == "lg" then
@@ -2335,10 +2347,27 @@ export class UnitFrame extends Button
         self.glow:SetShown(tone == "danger")
         if tone and word then
             self.badge:SetState(tone, word)
-            self.badge:Show()
-        else
-            self.badge:Hide()
         end
+        -- (without text it takes no room: the name gets it back)
+        self.badge:SetShown(tone ~= nil and word ~= nil and self.badgeText)
+        self:LayoutRow(self:RowMarker())
+    end
+
+    -- 0.53: the state badges' text pills shown or not: its own (Aggro…),
+    -- Warded's and the debuff types', those made later too (they read
+    -- badgeText). The borders and glows stay. Out of combat (the debuff
+    -- types' and Warded's sit on engine buttons).
+    function SetBadgeText(on: boolean)
+        if on == self.badgeText then
+            return
+        end
+        self.badgeText = on
+        for _, b in ipairs(self.edgeBadges) do
+            if b ~= self.badge then
+                pcall(b.SetShown, b, on)
+            end
+        end
+        self.badge:SetShown(on and self.stateTone ~= nil and self.stateWord ~= nil)
         self:LayoutRow(self:RowMarker())
     end
 
@@ -2764,6 +2793,7 @@ export class UnitFrame extends Button
         local badge = controls.stateBadge(deco, tone, kind)
         self.edgeBadges[#self.edgeBadges + 1] = badge
         placeBadge(self, badge)
+        badge:SetShown(self.badgeText)
         -- at least as wide as the Aggro badge it covers, so none of it peeks out
         badge:SetWidth(math.max(badge.knownWidth, uiText.measureText("badge", "Aggro") + 10))
         -- over the frame's own border and text and over Warded; Magic on top,

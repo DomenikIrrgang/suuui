@@ -82,6 +82,7 @@ local function cleanup()
         "power",
         "auraSide",
         "debuffBadges",
+        "badgeText",
         "buffIcons",
         "debuffIcons",
         "rangeAlpha",
@@ -125,8 +126,9 @@ local function runTagged()
         local info = assert(SuuUI.InstanceInfo(assert(f.auras)))
         expect(info.module).toBe("party")
         expect(info.role).toBe("party")
-        expect(info.debuffRun).toBe("dispel")
-        expect(assert(f.auras).groups.dispel).toBeTruthy()
+        -- (the boss mechanics' group: first in place, whatever the setting)
+        expect(info.debuffRun).toBe("npc")
+        expect(assert(f.auras).groups.npc).toBeTruthy()
     end
 end
 
@@ -281,6 +283,7 @@ end
 -- (the filter strings as the aura row writes them)
 local KINDS_REST = "HARMFUL|!RAID_PLAYER_DISPELLABLE|DISPELLABLE"
 local REST_ALL = "HARMFUL|!RAID_PLAYER_DISPELLABLE"
+local NPC_TYPELESS = "HARMFUL|!CROWD_CONTROL|!DISPELLABLE"
 
 @test("debuffs by kind (typed and crowd control) by default, yours too; every debuff by the setting")
 local function debuffKinds()
@@ -292,16 +295,194 @@ local function debuffKinds()
     expect(assert(groups.all).filter).toBe("HARMFUL|DISPELLABLE")
     expect(assert(groups.cc).filter).toBe("HARMFUL|!DISPELLABLE|CROWD_CONTROL")
     expect(assert(groups.cc).max > 0).toBe(true)
+    -- the typeless ones NPCs cast (boss mechanics), crowd control aside
+    expect(assert(groups.npc).filter).toBe(NPC_TYPELESS)
+    expect(assert(groups.npc).flags).toEqual({ isFromPlayerOrPlayerPet = false })
+    expect(assert(groups.npc).max > 0).toBe(true)
     -- yours (the player's frame): the other typed ones, crowd control too
     M:Set("showSelf", true)
     settle()
     local mine = assert(frame("player").auras).groups
     expect(assert(mine.debuffs).filter).toBe(KINDS_REST)
     expect(assert(mine.cc).max > 0).toBe(true)
+    expect(assert(mine.npc).max > 0).toBe(true)
     M:Set("debuffKinds", "all")
     expect(assert(groups.all).filter).toBe("HARMFUL")
     expect(assert(groups.cc).max).toBe(0)
+    expect(assert(groups.npc).max).toBe(0)
+    expect(assert(mine.npc).max).toBe(0)
     expect(assert(mine.debuffs).filter).toBe(REST_ALL)
+end
+
+-- The spell IDs the engine shows in a frame's group.
+local function shownIn(f: PartyFrame, key: string): number[]
+    local c = assert(f.auras).container :: any
+    local out: number[] = {}
+    local g = c.auraGroupManager.auraGroupsByKey[key]
+    if g then
+        for instance in pairs(g.framesByAura) do
+            out[#out + 1] = c.aurasByInstanceID[instance].spellId
+        end
+    end
+    table.sort(out)
+    return out
+end
+
+-- Placeholder spells: an NPC's typeless debuff (a boss mechanic), a
+-- player's typeless one (Forbearance's, Weakened Soul's kind), an NPC's
+-- curse, an NPC's stun. (The player's is yours: the emulator sets
+-- isFromPlayerOrPlayerPet only for what you cast, the game for every
+-- player's, Docs/wowlua-port-notes.md V16.)
+local MECHANIC, NOISE, CURSE, STUN = 990611, 990612, 990613, 990614
+
+@test("by kind: the typeless debuffs NPCs cast show, anywhere, on theirs and yours; a player's typeless one never; typed and crowd control as before")
+local function npcDebuffs()
+    mock.group:add(tank)
+    M:Set("showSelf", true)
+    settle()
+    local boss = mock.spawnUnit({ name = "Placeholder Boss", level = 63, reaction = "hostile" })
+    local applied: { u: mock.MockUnit, id: number }[] = {}
+    for _, u in ipairs({ tank, mock.player }) do
+        for _, a in ipairs({
+            { spellId = MECHANIC, name = "Placeholder Mechanic", harmful = true, duration = 30, source = boss },
+            { spellId = NOISE, name = "Placeholder Noise", harmful = true, duration = 60, source = mock.player },
+            { spellId = CURSE, name = "Placeholder Curse", harmful = true, dispelName = "Curse", duration = 30, source = boss },
+            { spellId = STUN, name = "Placeholder Stun", harmful = true, crowdControl = true, duration = 5, source = boss },
+        }) do
+            applied[#applied + 1] = { u = u, id = u:applyAura(a) }
+        end
+    end
+    settle()
+    local other, me = frame("party1"), frame("player")
+    -- (no instance asked: the open world)
+    expect(shownIn(other, "npc")).toEqual({ MECHANIC })
+    expect(shownIn(other, "all")).toEqual({ CURSE })
+    expect(shownIn(other, "cc")).toEqual({ STUN })
+    expect(shownIn(me, "npc")).toEqual({ MECHANIC })
+    expect(shownIn(me, "cc")).toEqual({ STUN })
+    -- in a dungeon the same
+    mock.enterInstance("party", { maxPlayers = 5 })
+    settle()
+    expect(shownIn(other, "npc")).toEqual({ MECHANIC })
+    mock.leaveInstance()
+    -- every debuff: the boss mechanics group empty
+    M:Set("debuffKinds", "all")
+    settle()
+    expect(shownIn(other, "npc")).toEqual({})
+    expect(shownIn(me, "npc")).toEqual({})
+    for _, a in ipairs(applied) do
+        a.u:removeAura(a.id)
+    end
+    boss:despawn()
+end
+
+-- The engine's button showing a spell in a frame's group (nil: none).
+local function buttonFor(f: PartyFrame, key: string, spellId: number): Frame?
+    local c = assert(f.auras).container :: any
+    for instance, button in pairs(c.auraGroupManager.auraGroupsByKey[key].framesByAura) do
+        if c.aurasByInstanceID[instance].spellId == spellId then
+            return button :: Frame
+        end
+    end
+    return nil
+end
+
+@test("by kind: boss mechanics first among the debuffs, either side; two removable ones with a count of 2 never push one out")
+local function mechanicsFirst()
+    mock.group:add(tank)
+    M:Set("debuffIcons", 2)
+    settle()
+    local other = frame("party1")
+    local c = assert(other.auras)
+    -- the run tagged with it (first in place, whatever the setting)
+    expect(assert(SuuUI.InstanceInfo(c)).debuffRun).toBe("npc")
+    for _, side in ipairs({ "left", "right" }) do
+        M:Set("auraSide", side)
+        settle()
+        for _, key in ipairs({ "dispel", "debuffs", "all", "cc" }) do
+            expect((assert(c.places.npc).index or 0) < (assert(c.places[key]).index or 0)).toBe(true)
+        end
+    end
+    local boss = mock.spawnUnit({ name = "Placeholder Boss", level = 63, reaction = "hostile" })
+    local ids = {
+        tank:applyAura({ spellId = CURSE, name = "Placeholder Curse", harmful = true, dispelName = "Curse", duration = 30, source = boss }),
+        tank:applyAura({ spellId = 990615, name = "Placeholder Poison", harmful = true, dispelName = "Poison", duration = 30, source = boss }),
+        tank:applyAura({ spellId = MECHANIC, name = "Placeholder Mechanic", harmful = true, duration = 30, source = boss }),
+    }
+    settle()
+    expect(shownIn(other, "npc")).toEqual({ MECHANIC })
+    expect(#shownIn(other, "all")).toBe(2)
+    -- right of the bar the row runs rightward: the mechanic next to the
+    -- defensives, before both removable ones, so inside the clip's two
+    local mech = assert(buttonFor(other, "npc", MECHANIC))
+    local curse = assert(buttonFor(other, "all", CURSE))
+    expect(mech:GetLeft() < curse:GetLeft()).toBe(true)
+    for _, id in ipairs(ids) do
+        tank:removeAura(id)
+    end
+    boss:despawn()
+end
+
+-- A frame's shown debuff-type badge with this text (nil: none).
+local function typeBadge(f: UnitFrame, text: string): Frame?
+    for _, b in ipairs(f.edgeBadges) do
+        local sb = b :: any
+        if sb.text == text and (b:GetParent() :: Frame):IsVisible() then
+            return b
+        end
+    end
+    return nil
+end
+
+@test("Badge text: off by default (the borders say it); on, the text shows; badges made later follow it; the preview too")
+local function badgeTextSetting()
+    expect(M:Get("badgeText")).toBe(false)
+    mock.group:add(tank)
+    settle()
+    local o = frame("party1")
+    expect(o.badgeText).toBe(false)
+    local boss = mock.spawnUnit({ name = "Placeholder Boss", level = 63, reaction = "hostile" })
+    local curse = tank:applyAura({ spellId = CURSE, name = "Placeholder Curse", harmful = true, dispelName = "Curse", duration = 30, source = boss })
+    settle()
+    -- the curse's border shows (its decoration), its text doesn't
+    local badge = assert(typeBadge(o, "Curse"))
+    expect(badge:IsShown()).toBe(false)
+    o:SetState("danger", "Aggro")
+    expect(o.badge:IsShown()).toBe(false)
+    M:Set("badgeText", true)
+    settle()
+    expect(badge:IsShown()).toBe(true)
+    -- (the module's state pass cleared the made-up aggro: again)
+    o:SetState("danger", "Aggro")
+    expect(o.badge:IsShown()).toBe(true)
+    -- the badges of a set made now ("removable": its slots made on first
+    -- use) follow the switch
+    local n = #o.edgeBadges
+    M:Set("debuffBadges", "removable")
+    settle()
+    expect(#o.edgeBadges > n).toBe(true)
+    for i = n + 1, #o.edgeBadges do
+        expect(o.edgeBadges[i]:IsShown()).toBe(true)
+    end
+    -- the preview follows
+    M:PreviewView(UIParent)
+    M:DrawPreview(true)
+    for _, f in ipairs(assert(M.previewSet).frames) do
+        expect(f.badgeText).toBe(true)
+    end
+    M:Set("debuffBadges", "all")
+    M:Set("badgeText", false)
+    settle()
+    M:DrawPreview(true)
+    for _, b in ipairs(o.edgeBadges) do
+        expect(b:IsShown()).toBe(false)
+    end
+    for _, f in ipairs(assert(M.previewSet).frames) do
+        expect(f.badgeText).toBe(false)
+    end
+    o:SetState(nil, nil)
+    tank:removeAura(curse)
+    boss:despawn()
 end
 
 @test("the settings' preview: a made-up party with every setting; edit mode's group preview on the frames' place")
