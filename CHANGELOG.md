@@ -4,6 +4,7 @@
 
 ### New
 
+- Consumes bar (a module of its own, Settings › Frames › Consumes bar): one button for each flask, elixir, food, stone, oil and potion you put on it, per character. Drag consumables onto it from your bags, drag them along it to reorder, and off it to remove. A click uses the item, also in a fight. A button is dim with the time left while you have the buff, full colour with a blue edge when it's missing, and amber when it runs out soon (you choose when, per item). A stronger buff from someone else counts too; when a buff covers only a part of what the item gives, the tooltip shows which. Weapon stones and oils have a button per hand, potions and healthstones show their cooldown, and protection potions stand in a row of their own and never count as missing. When you run out of an item, its button uses the best lower rank you have. Show the bar always, only when something is missing or running out, or only in dungeons, raids, battlegrounds or a raid group. Export your list as text, and import one from someone else. In a fight the list can't change.
 - For plugin authors (API 0.54): Forever's consumables as data (`SuuUI.Consumables`): what an item is (flask, elixir, food, potion, stone, oil, …), the buffs it gives and their stats, the ones kept to one at a time (flasks, Well Fed, Zanza, Blasted Lands), shared cooldowns, ranks to fall back to, and whether the buffs you have already give what an item would.
 
 ## 0.28.0 (2026-12-16)
