@@ -1,0 +1,137 @@
+-- Units/ConsumesBar/Tooltip.wowlua
+-- A Consumes bar button's tooltip: the item, each of its stats with the buff
+-- that gives it, the time it warns, how many are in the bags, its cooldown,
+-- and what a click and a drag do. Pure but for the names.
+
+import type ConsumableItem from "/Core/API"
+import type TooltipData, TooltipLine from "/Core/API"
+import SuuUI from "/Core/API"
+import * as list from "./List"
+import type Entry from "./List"
+import * as names from "./Names"
+import type Look, World from "./State"
+
+local Consumables = SuuUI.Consumables
+
+local function heldTime(w: World, spellID: number?): number?
+    for _, h in ipairs(w.active) do
+        if h.spellID == spellID then
+            return h.expires
+        end
+    end
+    return nil
+end
+
+local function left(expires: number?, now: number): string
+    return expires and (", " .. names.span(expires - now)) or ""
+end
+
+-- The subtitle's end: how the buff stands.
+local function standing(l: Look, w: World): string
+    local s = l.state
+    if s == "up" or s == "active" then
+        return l.expires and (names.span(l.expires - w.now) .. " left") or "up"
+    elseif s == "soon" then
+        return "runs out in " .. names.span((l.expires or w.now) - w.now)
+    elseif s == "covered" then
+        return "covered"
+    elseif s == "partly" then
+        return "partly covered"
+    elseif s == "missing" then
+        return "missing"
+    elseif s == "none" then
+        return l.wants and "missing, none in your bags" or "none in your bags"
+    elseif s == "cooldown" then
+        return "on cooldown"
+    end
+    return "ready"
+end
+
+-- What each stat is covered by.
+local function statLines(l: Look, w: World): TooltipLine[]
+    local out: TooltipLine[] = {}
+    if l.state == "up" then
+        for _, p in ipairs(l.parts) do
+            local name = names.statName(p.stat)
+            if name then
+                out[#out + 1] = { name, names.amount(p.stat, p.amount) }
+            end
+        end
+        return out
+    end
+    if l.state == "covered" and l.coverName then
+        out[#out + 1] = { "On this weapon: " .. l.coverName }
+    end
+    -- (a buff of its kind: the one on counts for all of it)
+    local whole = l.cover
+    for _, p in ipairs(l.parts) do
+        if p.by then
+            whole = nil
+        end
+    end
+    if whole then
+        out[#out + 1] = { "Covered by " .. names.spellName(whole) .. left(heldTime(w, whole), w.now) }
+        return out
+    end
+    for _, p in ipairs(l.parts) do
+        local name = names.statName(p.stat)
+        if name then
+            local what = name .. " " .. names.amount(p.stat, p.amount)
+            local by = p.by
+            if by then
+                out[#out + 1] = {
+                    ("%s: covered by %s (%s)%s"):format(
+                        what,
+                        names.spellName(by),
+                        names.amount(p.stat, p.byAmount or p.amount),
+                        left(heldTime(w, by), w.now)
+                    ),
+                }
+            else
+                out[#out + 1] = { what .. ": not covered" }
+            end
+        end
+    end
+    return out
+end
+
+local function clickWords(kind: string, hand: string?): string
+    if kind == "weapon" then
+        return "Click: put it on your " .. (hand == "off" and "off hand" or "main hand")
+    elseif kind == "food" then
+        return "Click: eat it"
+    elseif kind == "potion" or kind == "protection" or kind == "elixir" or kind == "flask" or kind == "zanza" then
+        return "Click: drink it"
+    end
+    return "Click: use it"
+end
+
+export function data(e: Entry, l: Look, w: World, fighting: boolean): TooltipData
+    local item: ConsumableItem? = Consumables.Info(e.id)
+    local kind = item and item.kind or "buff"
+    local lines = statLines(l, w)
+    if l.lower then
+        table.insert(lines, 1, {
+            ("Out of %s: using %s"):format(names.itemName(e.id), names.itemName(l.item)),
+        })
+        table.insert(lines, 2, { "The button goes back when you have some" })
+    end
+    local warn = list.warnOf(e)
+    if warn > 0 then
+        lines[#lines + 1] = { "Warns at", names.span(warn), gap = 8 }
+    end
+    lines[#lines + 1] = { "In your bags", tostring(l.count), gap = warn > 0 and 0 or 8 }
+    if item and item.cd then
+        local cd = l.cooldown
+        lines[#lines + 1] = { "Cooldown", cd and names.span(cd.start + cd.duration - w.now) or "Ready" }
+    end
+    local title = names.itemName(e.id)
+    return {
+        title = title .. (e.hand and (" \194\183 " .. list.handWord(e.hand)) or ""),
+        subtitle = names.statGroup(e.id) .. " \194\183 " .. standing(l, w),
+        lines = lines,
+        meta = clickWords(kind, e.hand) ..
+            (fighting and "" or " \194\183 Drag: move it, or off the bar to remove it"),
+        maxWidth = 360,
+    }
+end

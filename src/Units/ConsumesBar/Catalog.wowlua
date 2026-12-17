@@ -1,0 +1,140 @@
+-- Units/ConsumesBar/Catalog.wowlua
+-- What the settings' "Add a consumable" offers: the consumables in the bags
+-- first, then any other by a part of its name or its item ID. The client
+-- knows an item's name only once asked: the editor, shown, has them all
+-- loaded, a few at a time.
+
+import type SelectOption from "/Core/API"
+import consumables from "/Data/Consumables"
+import type ConsumesModule from "../ConsumesBar"
+import * as list from "./List"
+import type Entry from "./List"
+import * as names from "./Names"
+import * as secret from "wowlua:secret"
+
+const BAGS = 4
+-- the most a search offers
+const FOUND = 40
+-- names asked for at a time, and how often (s)
+const BATCH = 40
+const PAUSE = 0.2
+
+-- Items sorted by name.
+local function byName(ids: number[]): number[]
+    local name: { [number]: string } = {}
+    for _, id in ipairs(ids) do
+        name[id] = names.itemName(id)
+    end
+    table.sort(ids, function(a: number, b: number): boolean
+        local x, y = name[a] or "", name[b] or ""
+        if x ~= y then
+            return x < y
+        end
+        return a < b
+    end)
+    return ids
+end
+
+-- The consumables in the bags, each once, by name.
+export function inBags(): number[]
+    local out: number[] = {}
+    local seen: { [number]: boolean } = {}
+    for bag = 0, BAGS do
+        for slot = 1, C_Container.GetContainerNumSlots(bag) do
+            local id = secret.asNumber(C_Container.GetContainerItemID(bag, slot))
+            if id and not seen[id] and list.groupOf(id) then
+                seen[id] = true
+                out[#out + 1] = id
+            end
+        end
+    end
+    return byName(out)
+end
+
+local function option(id: number, entries: Entry[]): SelectOption<number>
+    local ok, why = list.canAdd(entries, id)
+    return {
+        value = id,
+        label = names.itemName(id),
+        note = names.statGroup(id),
+        icon = names.itemIcon(id),
+        disabled = not ok,
+        reason = why,
+    }
+end
+
+-- The choices before anything is typed: the bags'.
+export function bagOptions(entries: Entry[]): SelectOption<number>[]
+    local out: SelectOption<number>[] = {}
+    for _, id in ipairs(inBags()) do
+        out[#out + 1] = option(id, entries)
+    end
+    return out
+end
+
+-- The other consumables a search finds: by item ID, or a part of the name.
+export function find(query: string, entries: Entry[]): SelectOption<number>[]
+    local out: SelectOption<number>[] = {}
+    local q = strtrim(query or ""):lower()
+    local id = tonumber(q:match("^%d+$"))
+    if id then
+        if list.groupOf(id) then
+            out[1] = option(id, entries)
+        end
+        return out
+    end
+    if #q < 2 then
+        return out
+    end
+    local bag: { [number]: boolean } = {}
+    for _, b in ipairs(inBags()) do
+        bag[b] = true
+    end
+    local found: number[] = {}
+    for item in pairs(consumables.items) do
+        if not bag[item] and names.itemName(item):lower():find(q, 1, true) then
+            found[#found + 1] = item
+        end
+    end
+    for i, item in ipairs(byName(found)) do
+        if i <= FOUND then
+            out[i] = option(item, entries)
+        end
+    end
+    return out
+end
+
+-- The names the client doesn't have yet asked for, in batches; `done` once
+-- each batch. Once a session: the client keeps them.
+local asked = false
+export function loadNames(m: ConsumesModule, done: () -> ())
+    if asked then
+        return
+    end
+    asked = true
+    local waiting: number[] = {}
+    for item in pairs(consumables.items) do
+        if not C_Item.IsItemDataCachedByID(item) then
+            waiting[#waiting + 1] = item
+        end
+    end
+    if #waiting == 0 then
+        return
+    end
+    local at = 0
+    m:Every(PAUSE, function(ticker: TickerHandle)
+        for _ = 1, BATCH do
+            at += 1
+            local item = waiting[at]
+            if item then
+                C_Item.RequestLoadItemDataByID(item)
+            end
+        end
+        done()
+        if at >= #waiting then
+            ticker:Cancel()
+        end
+    end)
+end
+
+export const SEARCH_HINT = "Add a consumable (name or item ID)"

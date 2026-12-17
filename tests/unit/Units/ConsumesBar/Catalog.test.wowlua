@@ -1,0 +1,73 @@
+-- Units/ConsumesBar/Catalog: what "Add a consumable" offers: the bags'
+-- consumables by name, others by name or item ID, those on the bar greyed
+-- with the reason.
+
+import test, expect, beforeEach, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as catalog from "/Units/ConsumesBar/Catalog"
+import internal M from "/Units/ConsumesBar"
+import type SelectOption from "/Core/API"
+import * as h from "./ConsumesHelpers"
+
+@beforeEach
+local function setup()
+    h.defineItems()
+end
+
+@afterEach
+local function cleanup()
+    h.reset()
+end
+
+local function labels(list: SelectOption<number>[]): string[]
+    local out: string[] = {}
+    for i, o in ipairs(list) do
+        out[i] = o.label or ""
+    end
+    return out
+end
+
+@test("the bags' consumables, each once, by name")
+local function bags()
+    h.bags(h.TITANS, 1, h.HEARTHSTONE, 1, h.MONGOOSE, 5, h.MONGOOSE, 3)
+    local options = catalog.bagOptions({ { id = h.TITANS } })
+    expect(labels(options)).toEqual({ "Test Mongoose Elixir", "Test Titans Flask" })
+    expect(options[1].note).toBe("Agility + Crit")
+    expect(options[1].disabled).toBe(false)
+    expect(options[2].disabled).toBe(true)
+    expect(options[2].reason).toBe("Already on your bar")
+end
+
+@test("a search finds others by a part of the name or the item ID")
+local function search()
+    h.bags(h.MONGOOSE, 1)
+    expect(labels(catalog.find("agility", {}))).toEqual({ "Test Agility", "Test Greater Agility" })
+    -- (the bags' are among the choices already)
+    expect(#catalog.find("mongoose", {})).toBe(0)
+    expect(labels(catalog.find(" 13510 ", {}))).toEqual({ "Test Titans Flask" })
+    expect(#catalog.find("6948", {})).toBe(0)
+    expect(#catalog.find("a", {})).toBe(0)
+    expect(#catalog.find("", {})).toBe(0)
+end
+
+@test("the names the client lacks are asked for, in batches, once")
+local function load()
+    local asked = 0
+    mock.stub(C_Item, "IsItemDataCachedByID", function(): boolean
+        return false
+    end)
+    mock.stub(C_Item, "RequestLoadItemDataByID", function()
+        asked += 1
+    end)
+    local batches = 0
+    catalog.loadNames(M, function()
+        batches += 1
+    end)
+    mock.advanceTime(10)
+    expect(asked > 400).toBe(true)
+    expect(batches).toBe(math.ceil(asked / 40))
+    local before = asked
+    catalog.loadNames(M, function() end)
+    mock.advanceTime(1)
+    expect(asked).toBe(before)
+end

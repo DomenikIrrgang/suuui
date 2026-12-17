@@ -1,0 +1,88 @@
+-- Units/ConsumesBar/Button: a secure button: its attributes set and cleared,
+-- acting on release or on press, nothing used with something on the cursor,
+-- its scripts told to the bar.
+
+import test, expect, beforeEach, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import ConsumeButton from "/Units/ConsumesBar/Button"
+import * as h from "./ConsumesHelpers"
+import newParent from "../../../helpers"
+
+local told: string[] = {}
+
+@beforeEach
+local function setup()
+    told = {}
+    h.defineItems()
+end
+
+@afterEach
+local function cleanup()
+    h.reset()
+end
+
+local function button(): ConsumeButton
+    local function tell(what: string): (b: ConsumeButton) -> ()
+        return function(_: ConsumeButton)
+            told[#told + 1] = what
+        end
+    end
+    local b = ConsumeButton.new(newParent(60, 60), 99, 30, {
+        enter = tell("enter"),
+        leave = tell("leave"),
+        dragStart = tell("start"),
+        dragStop = tell("stop"),
+    })
+    b.frame:SetPoint("CENTER")
+    return b
+end
+
+@test("an action's attributes are set, and those it lacks cleared")
+local function attributes()
+    local b = button()
+    b:SetAction({ type = "item", item = "item:20748", slot = "16", ids = { 20748 } })
+    expect(b.frame:GetAttribute("type")).toBe("item")
+    expect(b.frame:GetAttribute("target-slot")).toBe("16")
+    b:SetAction({ type = "macro", macrotext = "/use item:118", ids = { 118 } })
+    expect(b.frame:GetAttribute("item")).toBeNil()
+    expect(b.frame:GetAttribute("target-slot")).toBeNil()
+    expect(b.frame:GetAttribute("macrotext")).toBe("/use item:118")
+    b:SetAction(nil)
+    expect(b.frame:GetAttribute("type")).toBeNil()
+end
+
+@test("it acts on release, or on press in a fight")
+local function press()
+    local b = button()
+    expect(b.frame:GetAttribute("useOnKeyDown")).toBe(false)
+    b:SetPress(true)
+    expect(b.frame:GetAttribute("useOnKeyDown")).toBe(true)
+end
+
+@test("with an item on the cursor a click uses nothing")
+local function carrying()
+    h.bags(h.MONGOOSE, 2, h.TITANS, 2)
+    local b = button()
+    b:SetAction({ type = "item", item = "item:13510", ids = { h.TITANS } })
+    C_Container.PickupContainerItem(0, 1)
+    mock.click(b.frame)
+    h.served()
+    expect(C_Item.GetItemCount(h.TITANS)).toBe(2)
+    expect(b.frame:GetAttribute("type")).toBe("item")
+    ClearCursor()
+    mock.click(b.frame)
+    h.served()
+    expect(C_Item.GetItemCount(h.TITANS)).toBe(1)
+end
+
+@test("the bar hears of the mouse and the drags")
+local function hooks()
+    local b = button()
+    mock.hover(b.frame)
+    mock.script(b.frame, "OnDragStart", "LeftButton")
+    mock.script(b.frame, "OnDragStop")
+    mock.hover(nil)
+    expect(told).toEqual({ "enter", "start", "stop", "leave" })
+    b:SetSize(36)
+    expect(b.frame:GetWidth()).toBe(36)
+end

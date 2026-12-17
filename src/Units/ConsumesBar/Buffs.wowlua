@@ -1,0 +1,194 @@
+-- Units/ConsumesBar/Buffs.wowlua
+-- The player's consumable buffs. Out of combat they are read from the
+-- auras. In a fight the game keeps auras from addons, so what was read
+-- before it counts down by its end times, and a consumable drunk in the
+-- fight is added from the player's own cast (the item's spell is the buff's)
+-- with the duration its aura last had; never seen, it is up without a time.
+-- The fight over, the auras are read again.
+
+import SuuUI from "/Core/API"
+import type ConsumableStats from "/Core/API"
+import consumables from "/Data/Consumables"
+import * as secret from "wowlua:secret"
+import * as tbl from "wowlua:table"
+
+local Consumables = SuuUI.Consumables
+local field = tbl.field
+
+-- A buff on the player: when it ends (GetTime's clock; nil: not known, or
+-- never), its icon, its stats when the aura tells them better than the data.
+export type Held = { spellID: number, expires?: number, icon?: number, stats?: ConsumableStats }
+
+const MAX_AURAS = 80
+
+-- the buff spells of every consumable: what a cast in a fight may add
+local itemBuffs: { [number]: boolean }? = nil
+export function isItemBuff(spellID: number): boolean
+    local set = itemBuffs
+    if not set then
+        local made: { [number]: boolean } = {}
+        for _, item in pairs(consumables.items) do
+            for _, s in ipairs(item.buffs or {}) do
+                made[s] = true
+            end
+        end
+        itemBuffs = made
+        set = made
+    end
+    return set[spellID] == true
+end
+
+-- A Well Fed's stats with the amount on the aura (one spell serves every
+-- food of a stat); nil when the aura doesn't tell one amount.
+local function ownStats(spellID: number, aura: unknown): ConsumableStats?
+    local base: ConsumableStats? = Consumables.BuffStats(spellID)
+    local points = field(aura, "points")
+    if not base or not Consumables.IsVariable(spellID) or not secret.readable(points) or type(points) ~= "table" then
+        return nil
+    end
+    local n: number? = nil
+    for _, v in ipairs(points :: unknown[]) do
+        local p = secret.asNumber(v)
+        if p and p > 0 then
+            if n and n ~= p then
+                return nil
+            end
+            n = p
+        end
+    end
+    if not n then
+        return nil
+    end
+    local out: ConsumableStats = {}
+    for k in pairs(base) do
+        out[k] = n
+    end
+    return out
+end
+
+-- The player's buffs that matter here, and the whole duration of each that
+-- has one; nil when the game doesn't let addons read them now.
+export function readAuras(): (Held[]?, { [number]: number })
+    local out: Held[] = {}
+    local durations: { [number]: number } = {}
+    for i = 1, MAX_AURAS do
+        local ok: boolean, aura: unknown = pcall(C_UnitAuras.GetAuraDataByIndex, "player", i, "HELPFUL")
+        if not ok or secret.isSecret(aura) then
+            return nil, durations
+        end
+        if aura == nil then
+            return out, durations
+        end
+        if not secret.readable(aura) then
+            return nil, durations
+        end
+        local rawID = field(aura, "spellId")
+        if secret.isSecret(rawID) then
+            return nil, durations
+        end
+        local id = secret.asNumber(rawID)
+        if id and (Consumables.BuffStats(id) or Consumables.GroupOf(id)) then
+            local expires = secret.asNumber(field(aura, "expirationTime"))
+            local duration = secret.asNumber(field(aura, "duration"))
+            out[#out + 1] = {
+                spellID = id,
+                expires = (expires and expires > 0) and expires or nil,
+                icon = secret.asNumber(field(aura, "icon")),
+                stats = ownStats(id, aura),
+            }
+            if duration and duration > 0 then
+                durations[id] = duration
+            end
+        end
+    end
+    return out, durations
+end
+
+export class Buffs
+    held: { [number]: Held } = {}
+    -- the last duration each buff's aura had, by spell (the character's
+    -- saved table)
+    durations: { [number]: number }
+    -- the last read worked: the buffs are the auras', not a fight's guess
+    live: boolean = false
+
+    constructor(durations: { [number]: number })
+        self.durations = durations
+    end
+
+    -- The auras read again; whether the game let us. Never tried in combat:
+    -- there the reads raise errors and the payloads are secret.
+    function Read(): boolean
+        self.live = false
+        if InCombatLockdown() then
+            return false
+        end
+        local list, durations = readAuras()
+        if not list then
+            return false
+        end
+        self.live = true
+        self.held = {}
+        for _, h in ipairs(list) do
+            self.held[h.spellID] = h
+        end
+        for id, d in pairs(durations) do
+            if isItemBuff(id) then
+                self.durations[id] = d
+            end
+        end
+        return true
+    end
+
+    -- The player cast a spell while the auras can't be read: a consumable's
+    -- buff is up from now. Whether it was one.
+    function Cast(spellID: number): boolean
+        if self.live or not isItemBuff(spellID) then
+            return false
+        end
+        local group = Consumables.GroupOf(spellID)
+        if group then
+            for id in pairs(self.held) do
+                if Consumables.GroupOf(id) == group then
+                    self.held[id] = nil
+                end
+            end
+        end
+        local duration = self.durations[spellID]
+        self.held[spellID] = { spellID = spellID, expires = duration and (GetTime() + duration) or nil }
+        return true
+    end
+
+    -- A fight is on (its buffs are no longer live).
+    function Freeze()
+        self.live = false
+    end
+
+    -- The buffs still up at `now`.
+    function Active(now: number): Held[]
+        local out: Held[] = {}
+        for _, h in pairs(self.held) do
+            local e = h.expires
+            if not e or e > now then
+                out[#out + 1] = h
+            end
+        end
+        table.sort(out, function(a: Held, b: Held): boolean
+            return a.spellID < b.spellID
+        end)
+        return out
+    end
+end
+
+-- The saved durations made whole: spell IDs with a sensible time.
+export function cleanDurations(raw: unknown): { [number]: number }
+    local out: { [number]: number } = {}
+    if type(raw) == "table" then
+        for k, v in pairs(raw :: { [unknown]: unknown }) do
+            if type(k) == "number" and type(v) == "number" and (v :: number) > 0 and (v :: number) < 86400 * 2 then
+                out[k :: number] = v :: number
+            end
+        end
+    end
+    return out
+end

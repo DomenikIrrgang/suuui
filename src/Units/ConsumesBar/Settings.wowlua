@@ -1,0 +1,153 @@
+-- Units/ConsumesBar/Settings.wowlua
+-- Settings › Frames › Consumes bar: Where it shows, Your consumables (the
+-- list editor, with Import and Export), Look; the preview shows the bar at
+-- its real size.
+
+import type SettingsSection from "/Core/API"
+import type ConsumesModule from "../ConsumesBar"
+import * as layout from "./Layout"
+import ListEditor from "./Editor"
+import Preview from "./Preview"
+import * as dialogs from "./Dialogs"
+
+const ORDER = 19
+
+local preview: Preview? = nil
+
+export function section(m: ConsumesModule): SettingsSection
+    local function place(key: string, label: string)
+        return {
+            key = key,
+            label = label,
+            control = "toggle",
+            disabled = function(): (boolean, string?)
+                if m:Get("show") ~= "places" then
+                    return true, "Only with \"Only in certain places\"."
+                end
+                return false, nil
+            end,
+        }
+    end
+    return {
+        id = "consumes",
+        label = "Consumes bar",
+        category = "Frames",
+        order = ORDER,
+        previewTitle = "Live preview \194\183 Consumes bar",
+        preview = function(parent: Frame): Frame
+            local p = preview
+            if p then
+                p:SetParent(parent)
+                p:Refresh()
+                return p
+            end
+            p = Preview.new(parent, m)
+            preview = p
+            return p
+        end,
+        groups = {
+            {
+                title = "Where it shows",
+                description = "In a fight the bar stays as it was when the fight began. A consumable on your cursor always brings it up. Move it in edit mode (General \226\128\186 Appearance \226\128\186 Edit layout).",
+                rows = {
+                    {
+                        key = "show",
+                        label = "Show the bar",
+                        control = "select",
+                        options = {
+                            { value = "always", label = "Always" },
+                            { value = "needed", label = "Only when something is missing or running out" },
+                            { value = "places", label = "Only in certain places" },
+                        },
+                    },
+                    place("dungeons", "In dungeons"),
+                    place("raids", "In raids"),
+                    place("battlegrounds", "In battlegrounds"),
+                    place("raidGroup", "In a raid group"),
+                },
+            },
+            {
+                title = "Your consumables",
+                description = "One list per character.",
+                rows = {
+                    {
+                        label = "The list",
+                        control = "custom",
+                        stacked = true,
+                        build = function(parent: Frame): Frame
+                            return ListEditor.new(parent, m)
+                        end,
+                    },
+                },
+            },
+            {
+                title = "Look",
+                rows = {
+                    {
+                        key = "size",
+                        label = "Button size",
+                        control = "slider",
+                        combat = true,
+                        min = layout.MIN_SIZE,
+                        max = layout.MAX_SIZE,
+                        step = 1,
+                        unit = "px",
+                    },
+                    {
+                        key = "spacing",
+                        label = "Spacing",
+                        control = "slider",
+                        combat = true,
+                        min = 0,
+                        max = layout.MAX_SPACING,
+                        step = 1,
+                        unit = "px",
+                    },
+                    {
+                        key = "perRow",
+                        label = "Buttons per row",
+                        control = "slider",
+                        combat = true,
+                        min = layout.MIN_PER_ROW,
+                        max = layout.MAX_PER_ROW,
+                        step = 1,
+                        description = "The bar wraps onto a new row after this many; protection potions keep a row of their own.",
+                    },
+                    {
+                        key = "lines",
+                        label = "Lines between kinds",
+                        control = "toggle",
+                        combat = true,
+                        description = "Buffs, weapon and use, each a group.",
+                    },
+                    {
+                        key = "times",
+                        label = "Time left on buffed buttons",
+                        control = "toggle",
+                        description = "A buff about to run out always shows its time.",
+                    },
+                },
+            },
+        },
+    }
+end
+
+-- The preview follows the list and the look (the module's listeners: gone
+-- with it).
+export function enable(m: ConsumesModule)
+    local function redraw()
+        local p = preview
+        if p and p:IsVisible() then
+            p:Refresh()
+        end
+    end
+    m:On("SUUUI_CONSUMES_CHANGED", function()
+        -- (the bar draws on the next frame: after it)
+        m:After(0.05, redraw)
+    end)
+    m:WatchAll({ "size", "spacing", "perRow", "lines", "times" }, redraw)
+end
+
+export function disable()
+    dialogs.close()
+end

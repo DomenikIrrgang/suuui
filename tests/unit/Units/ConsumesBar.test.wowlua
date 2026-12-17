@@ -1,0 +1,132 @@
+-- Units/ConsumesBar: the module: the character's list kept and changed
+-- (never in a fight, warn-at times aside), broken saved data, the buffs read
+-- when they should be, off and on again.
+
+import test, expect, beforeEach, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as settings from "/Core/Settings"
+import internal M from "/Units/ConsumesBar"
+import * as h from "./ConsumesBar/ConsumesHelpers"
+import cycle from "../../helpers"
+
+const TITANS = h.TITANS
+const MONGOOSE = h.MONGOOSE
+const LOCKED = "In combat the bar can't change. Try again after the fight."
+
+@beforeEach
+local function setup()
+    h.defineItems()
+end
+
+@afterEach
+local function cleanup()
+    h.reset()
+end
+
+@test("the list is this character's, kept as it changes")
+local function kept()
+    h.listOf(TITANS)
+    assert(M:AddItem(MONGOOSE, 1))
+    expect(h.ids()).toEqual({ MONGOOSE, TITANS })
+    expect(M:CharData().list).toEqual({ { id = MONGOOSE }, { id = TITANS } })
+    assert(M:MoveEntry(1, 3))
+    expect(h.ids()).toEqual({ TITANS, MONGOOSE })
+    assert(M:RemoveEntry(1))
+    expect(h.ids()).toEqual({ MONGOOSE })
+    local ok, why = M:AddItem(MONGOOSE)
+    expect(ok).toBe(false)
+    expect(why).toBe("Already on your bar")
+    M:SetWarn(1, 600)
+    expect(M:CharData().list).toEqual({ { id = MONGOOSE, warn = 600 } })
+end
+
+@test("in a fight the list refuses every change but a warn-at time")
+local function locked()
+    h.listOf(TITANS, h.WIZARD_OIL)
+    mock.player:enterCombat()
+    h.settle()
+    for _, why in ipairs({
+        (select(2, M:AddItem(MONGOOSE))),
+        (select(2, M:RemoveEntry(1))),
+        (select(2, M:MoveEntry(1, 2))),
+        (select(2, M:SwapHand(2))),
+        (select(2, M:SetList({}))),
+    }) do
+        expect(why).toBe(LOCKED)
+    end
+    expect(h.ids()).toEqual({ TITANS, h.WIZARD_OIL })
+    M:SetWarn(1, 1200)
+    expect(M:List()[1].warn).toBe(1200)
+    expect(#mock.refusals()).toBe(0)
+end
+
+@test("a hand changed goes to the button's slot")
+local function hands()
+    h.bags(h.WIZARD_OIL, 1)
+    h.listOf(h.WIZARD_OIL)
+    expect(h.button(1).frame:GetAttribute("target-slot")).toBe("16")
+    assert(M:SwapHand(1))
+    expect(h.button(1).frame:GetAttribute("target-slot")).toBe("17")
+    h.listOf(TITANS)
+    expect((M:SwapHand(1))).toBe(false)
+end
+
+@test("broken saved data: what is whole of it comes back")
+local function broken()
+    local data = M:CharData()
+    for _, bad in ipairs({ "x", 5, { "x", { id = "y" }, { id = TITANS } }, { [3] = {} } } :: unknown[]) do
+        data.list = bad
+        data.durations = "broken"
+        settings.set("consumes", "enabled", false)
+        settings.set("consumes", "enabled", true)
+        h.settle()
+        expect(M:IsEnabled()).toBe(true)
+    end
+    data.list = { { id = TITANS, warn = "x", hand = "left" }, 7 }
+    settings.set("consumes", "enabled", false)
+    settings.set("consumes", "enabled", true)
+    expect(M:List()).toEqual({ { id = TITANS } })
+end
+
+@test("off: nothing on screen; on again: the bar as it was")
+local function offAndOn()
+    h.bags(MONGOOSE, 2)
+    h.listOf(MONGOOSE)
+    expect(h.bar().frame:IsShown()).toBe(true)
+    settings.set("consumes", "enabled", false)
+    h.settle()
+    expect(h.bar().frame:IsShown()).toBe(false)
+    mock.setBag(0, { slots = 16, items = {} })
+    mock.advanceTime(2)
+    expect(h.bar().frame:IsShown()).toBe(false)
+    settings.set("consumes", "enabled", true)
+    h.settle()
+    expect(h.bar().frame:IsShown()).toBe(true)
+    expect(h.ids()).toEqual({ MONGOOSE })
+    expect(h.stateOf(1)).toBe("none")
+    h.buff(h.MONGOOSE_BUFF)
+    expect(h.stateOf(1)).toBe("up")
+    cycle("consumes")
+end
+
+@test("turned off in a fight, it goes after it")
+local function offInFight()
+    h.listOf(MONGOOSE)
+    mock.player:enterCombat()
+    settings.set("consumes", "enabled", false)
+    h.settle()
+    expect(#mock.refusals()).toBe(0)
+    mock.player:leaveCombat()
+    mock.advanceTime(1)
+    expect(h.bar().frame:IsShown()).toBe(false)
+    settings.set("consumes", "enabled", true)
+    h.settle()
+end
+
+@test("an empty bar doesn't read auras; the first item does")
+local function idle()
+    h.buff(h.MONGOOSE_BUFF)
+    expect(M.auraQueued).toBe(false)
+    h.listOf(MONGOOSE)
+    expect(h.stateOf(1)).toBe("up")
+end

@@ -1,0 +1,431 @@
+-- Units/ConsumesBar/Bar.wowlua
+-- The Consumes bar on screen: its secure buttons made, placed and given
+-- their actions out of combat (Prepare), their faces drawn from what is
+-- known now (Refresh: in a fight too), and whether the bar, its empty strip
+-- or nothing shows (ApplyShown). In a fight the bar stays as it was.
+-- Idle when it can be: the texts count down once a second only while a time
+-- shows, and one timer waits for the next moment a button changes.
+
+import SuuUI from "/Core/API"
+import type TooltipData from "/Core/API"
+import type ConsumesModule from "../ConsumesBar"
+import * as list from "./List"
+import type Entry, Hand from "./List"
+import * as layout from "./Layout"
+import type Laid, Options from "./Layout"
+import * as state from "./State"
+import type Look, World, Cooldown, Enchant from "./State"
+import * as actions from "./Actions"
+import * as visibility from "./Visibility"
+import type Shows from "./Visibility"
+import * as tooltip from "./Tooltip"
+import * as bagWatch from "./BagWatch"
+import ConsumeButton from "./Button"
+import type ButtonHooks from "./Button"
+import DragLayer from "./Drag"
+import type DragHost from "./Drag"
+import Strip from "./Overlay"
+import * as secret from "wowlua:secret"
+
+local UI = SuuUI.UI
+
+-- An item's running cooldown; nil for none, or one the game keeps secret.
+local function readCooldown(id: number): Cooldown?
+    local start, duration = C_Item.GetItemCooldown(id)
+    local from, long = secret.asNumber(start), secret.asNumber(duration)
+    if from and long and from > 0 and long > 0 then
+        return { start = from, duration = long }
+    end
+    return nil
+end
+
+-- The temporary enchant on a hand's weapon.
+local function readEnchant(hand: Hand): Enchant?
+    local e = UI.WeaponEnchant(hand)
+    if not e then
+        return nil
+    end
+    return { enchantID = e.enchantID, expires = e.expires, icon = e.icon, name = e.name }
+end
+
+export class ConsumesBar implements DragHost
+    readonly m: ConsumesModule
+    readonly frame: Frame
+    readonly strip: Strip
+    readonly drag: DragLayer
+    readonly hooks: ButtonHooks
+    readonly buttons: ConsumeButton[] = {}
+    readonly lines: Texture[] = {}
+    looks: Look[] = {}
+    laid: Laid = { places = {}, lines = {}, width = 0, height = 0, size = 30 }
+    world: World
+    -- the bags' counts read so far, by item; emptied when the bags change
+    counts: { [number]: number } = {}
+    -- what is on screen
+    shows: Shows = "none"
+    -- a button is missing or running out
+    wants: boolean = false
+    ticker: TickerHandle? = nil
+    wake: TimerHandle? = nil
+    -- the next moment a button changes by itself (GetTime's clock)
+    nextChange: number? = nil
+
+    constructor(m: ConsumesModule)
+        self.m = m
+        local f = CreateFrame("Frame", "SuuUIConsumesBar", SuuUI.Root)
+        f:SetSize(1, 1)
+        f:SetPoint("BOTTOM", SuuUI.Root, "BOTTOM", 0, 140)
+        f:Hide()
+        self.frame = f
+        local strip = Strip.new(SuuUI.Root)
+        strip:SetPoint("BOTTOM", f, "BOTTOM")
+        self.strip = strip
+        self.hooks = {
+            enter = function(b: ConsumeButton)
+                self:Tip(b)
+            end,
+            leave = function(_: ConsumeButton)
+                UI.HideTooltip()
+            end,
+            dragStart = function(b: ConsumeButton)
+                self.drag:StartMove(b)
+            end,
+            dragStop = function(b: ConsumeButton)
+                self.drag:StopMove(b)
+            end,
+        }
+        self.world = {
+            now = 0,
+            active = {},
+            count = function(id: number): number
+                return self:Count(id)
+            end,
+            cooldown = readCooldown,
+            enchant = readEnchant,
+        }
+        self.drag = DragLayer.new(self)
+    end
+
+    ----------------------------------------------------------------------------
+    -- What is known now
+    ----------------------------------------------------------------------------
+
+    function Count(id: number): number
+        local n = self.counts[id]
+        if not n then
+            n = secret.asNumber(C_Item.GetItemCount(id)) or 0
+            self.counts[id] = n
+        end
+        return n
+    end
+
+    function BagsChanged()
+        self.counts = {}
+    end
+
+    function Options(): Options
+        local m = self.m
+        return {
+            size = layout.within(m:Get("size"), layout.MIN_SIZE, layout.MAX_SIZE, 30),
+            spacing = layout.within(m:Get("spacing"), 0, layout.MAX_SPACING, 2),
+            perRow = layout.within(m:Get("perRow"), layout.MIN_PER_ROW, layout.MAX_PER_ROW, 12),
+            lines = m:Get("lines") == true,
+        }
+    end
+
+    ----------------------------------------------------------------------------
+    -- The drags' questions and answers (DragHost)
+    ----------------------------------------------------------------------------
+
+    function Entries(): Entry[]
+        return self.m:List()
+    end
+    function Laid(): Laid
+        return self.laid
+    end
+    function ButtonOf(index: number): ConsumeButton?
+        return self.buttons[index]
+    end
+    function Fighting(): boolean
+        return self.m:Fighting()
+    end
+    function OnScreen(): boolean
+        return self.shows ~= "none"
+    end
+    function AddItem(id: number, at: number?): (boolean, string?)
+        return self.m:AddItem(id, at)
+    end
+    function MoveEntry(from: number, before: number)
+        self.m:MoveEntry(from, before)
+    end
+    function RemoveEntry(index: number)
+        self.m:RemoveEntry(index)
+    end
+    function Later(seconds: number, fn: () -> ())
+        self.m:After(seconds, fn)
+    end
+
+    ----------------------------------------------------------------------------
+    -- Out of combat: the buttons, their places, their actions
+    ----------------------------------------------------------------------------
+
+    function Prepare()
+        local entries = self:Entries()
+        local o = self:Options()
+        local laid = layout.lay(entries, o)
+        self.laid = laid
+        for i, e in ipairs(entries) do
+            local b = self.buttons[i]
+            if not b then
+                b = ConsumeButton.new(self.frame, i, o.size, self.hooks)
+                self.buttons[i] = b
+            elseif b.face.size ~= o.size then
+                b:SetSize(o.size)
+            end
+            local p = laid.places[i]
+            b.frame:ClearAllPoints()
+            b.frame:SetPoint("TOPLEFT", self.frame, "TOPLEFT", p.x, -p.y)
+            b:SetAction(actions.action(e, self.world.count))
+            b.frame:Show()
+        end
+        for i = #entries + 1, #self.buttons do
+            self.buttons[i]:SetAction(nil)
+            self.buttons[i].frame:Hide()
+        end
+        for i, l in ipairs(laid.lines) do
+            local t = self.lines[i]
+            if not t then
+                t = self.frame:CreateTexture(nil, "ARTWORK")
+                UI.PaintFill(t, "gilt-line")
+                self.lines[i] = t
+            end
+            t:ClearAllPoints()
+            t:SetSize(1, l.height)
+            t:SetPoint("TOPLEFT", self.frame, "TOPLEFT", l.x, -l.y)
+            t:Show()
+        end
+        for i = #laid.lines + 1, #self.lines do
+            self.lines[i]:Hide()
+        end
+        if #entries > 0 then
+            self.frame:SetSize(laid.width, laid.height)
+        else
+            self.frame:SetSize(self.strip:GetSize())
+        end
+    end
+
+    -- Acting as the mouse goes down (a fight) or comes up (see Button).
+    function SetPress(down: boolean)
+        if InCombatLockdown() then
+            return
+        end
+        for _, b in ipairs(self.buttons) do
+            b:SetPress(down)
+        end
+    end
+
+    ----------------------------------------------------------------------------
+    -- Drawing, in a fight too
+    ----------------------------------------------------------------------------
+
+    function Refresh()
+        local entries = self:Entries()
+        local w = self.world
+        w.now = GetTime()
+        w.active = self.m.buffs:Active(w.now)
+        local fighting = self:Fighting()
+        local times = self.m:Get("times") == true
+        self.wants = false
+        self.looks = {}
+        local soonest: number? = nil
+        local function at(t: number?)
+            if t and t > w.now and (not soonest or t < soonest) then
+                soonest = t
+            end
+        end
+        if #entries > 0 then
+            for _, h in ipairs(w.active) do
+                at(h.expires)
+            end
+        end
+        for i, e in ipairs(entries) do
+            local b = self.buttons[i]
+            local a = b and b.action
+            local l = state.look(e, w, fighting and a and a.ids or nil)
+            self.looks[i] = l
+            self.wants = self.wants or l.wants
+            local stop = l.expires
+            at(stop)
+            at(stop and (stop - list.warnOf(e)))
+            local cd = l.cooldown
+            at(cd and (cd.start + cd.duration))
+            if b then
+                b.face:Draw(l, e.hand, times)
+            end
+        end
+        self:Wake(soonest)
+        self:Tick()
+    end
+
+    -- Refreshed again at `at`, the next change that tells nobody.
+    private function Wake(at: number?)
+        local w = self.wake
+        if w then
+            if at and self.nextChange == at then
+                return
+            end
+            w:Cancel()
+            self.wake = nil
+        end
+        self.nextChange = at
+        if at then
+            self.wake = self.m:After(math.max(0.05, at - GetTime() + 0.05), function()
+                self.wake = nil
+                self:Refresh()
+                self:ApplyShown()
+            end)
+        end
+    end
+
+    -- The times written again; the ticker runs only while one does.
+    private function Tick()
+        local now = GetTime()
+        local running = false
+        if self.shows == "bar" then
+            for i = 1, #self.looks do
+                local b = self.buttons[i]
+                if b and b.face:Tick(now) then
+                    running = true
+                end
+            end
+        end
+        local t = self.ticker
+        if running and not t then
+            self.ticker = self.m:Every(1, function()
+                self:Tick()
+            end)
+        elseif t and not running then
+            t:Cancel()
+            self.ticker = nil
+        end
+    end
+
+    ----------------------------------------------------------------------------
+    -- Shown or not
+    ----------------------------------------------------------------------------
+
+    function Wanted(): Shows
+        local m = self.m
+        local pos = m:Get("position")
+        if not m:IsEnabled() or pos.hidden then
+            return "none"
+        end
+        local empty = #self:Entries() == 0
+        if SuuUI.EditMode.IsActive() then
+            return empty and "strip" or "bar"
+        end
+        local _, instance = IsInInstance()
+        return visibility.shows({
+            mode = m:Get("show"),
+            dungeons = m:Get("dungeons") == true,
+            raids = m:Get("raids") == true,
+            battlegrounds = m:Get("battlegrounds") == true,
+            group = m:Get("raidGroup") == true,
+        }, {
+            empty = empty,
+            wants = self.wants,
+            instance = instance or "none",
+            inRaid = IsInRaid(),
+            bagsOpen = bagWatch.isOpen(),
+            carrying = self.drag:Consumable(),
+        })
+    end
+
+    -- In a fight nothing changes but the strip, which goes.
+    function ApplyShown()
+        if InCombatLockdown() then
+            self.m:RunOutOfCombat("shown", function()
+                self:ApplyShown()
+            end)
+            if self.shows == "strip" then
+                self.shows = "none"
+                self.strip:Hide()
+            end
+            self.drag:Place()
+            return
+        end
+        local shows = self:Wanted()
+        self.shows = shows
+        self.strip:SetShown(shows == "strip")
+        if self.frame:IsShown() ~= (shows == "bar") then
+            self.frame:SetShown(shows == "bar")
+        end
+        self.drag:Place()
+        self:Tick()
+    end
+
+    -- All of it again: in a fight the faces now, the rest after it.
+    function Apply()
+        if InCombatLockdown() then
+            self.m:RunOutOfCombat("apply", function()
+                self:Apply()
+            end)
+        else
+            self:Prepare()
+        end
+        self:Refresh()
+        self:ApplyShown()
+    end
+
+    ----------------------------------------------------------------------------
+    -- What happens
+    ----------------------------------------------------------------------------
+
+    -- A fight begins (the client still lets secure buttons change).
+    function FightStarts()
+        self.drag:Cancel("The fight began. Your bar stays as it was.")
+        if self.shows == "strip" then
+            self.shows = "none"
+            self.strip:Hide()
+        end
+        self:SetPress(true)
+        self:Refresh()
+        self.drag:Place()
+    end
+
+    function CursorChanged()
+        if not self.drag:ReadCursor() and self.shows == "none" and not self.drag.carrying then
+            return
+        end
+        self:ApplyShown()
+    end
+
+    function Tip(b: ConsumeButton)
+        UI.ShowTooltip(b.frame, function(_: Region): TooltipData
+            local e, l = self:Entries()[b.index], self.looks[b.index]
+            if not e or not l then
+                return { title = "" }
+            end
+            self.world.now = GetTime()
+            return tooltip.data(e, l, self.world, self:Fighting())
+        end)
+    end
+
+    -- A theme change: the fonts' sizes and the sweep's shade.
+    function Restyle()
+        for _, b in ipairs(self.buttons) do
+            b.face:SetSize(b.face.size)
+        end
+        self.strip:Layout()
+    end
+
+    function Disable()
+        self.drag:Disable()
+        self.ticker, self.wake, self.nextChange = nil, nil, nil
+        self.shows = "none"
+        self.strip:Hide()
+        if not InCombatLockdown() then
+            self.frame:Hide()
+        end
+    end
+end

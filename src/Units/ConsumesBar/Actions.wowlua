@@ -1,0 +1,79 @@
+-- Units/ConsumesBar/Actions.wowlua
+-- What a click on a Consumes bar button does, as the secure attributes set
+-- out of combat. Pure. An item is used by its ID. Where an item and its
+-- lower ranks share one cooldown (potions, healthstones, mana gems, runes)
+-- and several are in the bags, a macro tries them best first, so running out
+-- of the best in a fight still leaves the next; only one of them can go off.
+-- A weapon item is used, then put on its hand by the button's target slot.
+
+import SuuUI from "/Core/API"
+import type ConsumableItem from "/Core/API"
+import type Entry from "./List"
+import * as state from "./State"
+
+local Consumables = SuuUI.Consumables
+
+-- the longest macro the game runs
+const MACRO_MAX = 255
+const MAIN_SLOT = "16"
+const OFF_SLOT = "17"
+const SHARED: { [string]: boolean } = {
+    potion = true,
+    protection = true,
+    healthstone = true,
+    managem = true,
+    rune = true,
+}
+
+-- The attributes a button needs (one not here is cleared), and the items it
+-- can use, best first.
+export type Action = { type: string, item?: string, macrotext?: string, slot?: string, ids: number[] }
+
+-- The entry's item and its lower ranks that share its cooldown and are in
+-- the bags, best first.
+local function sharedRanks(id: number, count: (id: number) -> number): number[]
+    local out: number[] = {}
+    local item: ConsumableItem? = Consumables.Info(id)
+    if not item or not item.cd or not SHARED[item.kind] then
+        return out
+    end
+    if count(id) > 0 then
+        out[1] = id
+    end
+    for _, other in ipairs(Consumables.Fallbacks(id)) do
+        local o: ConsumableItem? = Consumables.Info(other)
+        if o and o.cd == item.cd and count(other) > 0 then
+            out[#out + 1] = other
+        end
+    end
+    return out
+end
+
+local function useMacro(ids: number[]): (string, number[])
+    local text = ""
+    local held: number[] = {}
+    for _, id in ipairs(ids) do
+        local line = (text == "" and "" or "\n") .. "/use item:" .. id
+        if #text + #line > MACRO_MAX then
+            break
+        end
+        text = text .. line
+        held[#held + 1] = id
+    end
+    return text, held
+end
+
+export function action(e: Entry, count: (id: number) -> number): Action
+    local ranks = sharedRanks(e.id, count)
+    if #ranks > 1 then
+        local text, held = useMacro(ranks)
+        return { type = "macro", macrotext = text, ids = held }
+    end
+    local used = state.pick(e.id, count)
+    return {
+        type = "item",
+        item = "item:" .. used,
+        slot = e.hand and (e.hand == "off" and OFF_SLOT or MAIN_SLOT) or nil,
+        ids = { used },
+    }
+end

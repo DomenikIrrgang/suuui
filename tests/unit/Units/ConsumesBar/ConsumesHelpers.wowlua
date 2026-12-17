@@ -1,0 +1,142 @@
+-- For the Consumes bar's tests: its items defined in the emulated game, the
+-- bags, buffs on the player, and everything put back afterwards.
+
+import * as mock from "wowlua:mock"
+import * as settings from "/Core/Settings"
+import * as editMode from "/EditMode/EditMode"
+import internal M from "/Units/ConsumesBar"
+import type Entry from "/Units/ConsumesBar/List"
+import ConsumesBar from "/Units/ConsumesBar/Bar"
+import ConsumeButton from "/Units/ConsumesBar/Button"
+import expectNoErrors from "../../../helpers"
+
+export const MONGOOSE = 13452
+export const MONGOOSE_BUFF = 17538
+export const GREATER_AGILITY = 9187
+export const GREATER_AGILITY_BUFF = 11334
+export const AGILITY = 8949
+export const TITANS = 13510
+export const TITANS_BUFF = 17626
+export const WIZARD_OIL = 20748
+export const MAJOR_HEALING = 13446
+export const SUPERIOR_HEALING = 3928
+export const FIRE_PROTECTION = 13457
+export const FIRE_PROTECTION_BUFF = 17543
+export const HEARTHSTONE = 6948
+
+local DEFS: { [number]: { name: string, spell?: number, aura?: number, icon: number } } = {
+    [MONGOOSE] = { name = "Test Mongoose Elixir", spell = MONGOOSE_BUFF, aura = 3600, icon = 101 },
+    [GREATER_AGILITY] = { name = "Test Greater Agility", spell = GREATER_AGILITY_BUFF, aura = 3600, icon = 102 },
+    [AGILITY] = { name = "Test Agility", spell = 11328, aura = 3600, icon = 103 },
+    [TITANS] = { name = "Test Titans Flask", spell = TITANS_BUFF, aura = 7200, icon = 104 },
+    [WIZARD_OIL] = { name = "Test Oil", icon = 105 },
+    [MAJOR_HEALING] = { name = "Test Major Healing", spell = 17534, icon = 106 },
+    [SUPERIOR_HEALING] = { name = "Test Superior Healing", spell = 4042, icon = 107 },
+    [FIRE_PROTECTION] = { name = "Test Fire Protection", spell = FIRE_PROTECTION_BUFF, aura = 3600, icon = 108 },
+    [HEARTHSTONE] = { name = "Test Hearthstone", icon = 109 },
+}
+
+export function defineItems()
+    for id, d in pairs(DEFS) do
+        mock.defineItem(id, {
+            name = d.name,
+            icon = d.icon,
+            classID = 0,
+            subclassID = 0,
+            stackCount = 20,
+            spell = d.spell,
+            aura = d.aura and { spellId = d.spell, name = d.name, duration = d.aura, icon = d.icon } or nil,
+        })
+    end
+end
+
+-- The first bag: an item and its count after another, in slots 1, 2, 3 …
+export function bags(...: number)
+    local given = { ... }
+    local items: { [number]: number | mock.HeldItem } = {}
+    for i = 1, #given, 2 do
+        items[(i + 1) / 2] = { id = given[i], count = given[i + 1] }
+    end
+    mock.setBag(0, { slots = 16, items = items })
+    settle()
+end
+
+export function settle()
+    mock.advanceFrames(3)
+end
+
+-- Long enough for the server's answer to a click and the item used up.
+export function served()
+    mock.advanceTime(2)
+    mock.advanceFrames(2)
+end
+
+export function buff(spellID: number, duration: number?)
+    mock.player:applyAura({
+        spellId = spellID,
+        name = "Buff " .. spellID,
+        duration = duration or 3600,
+        sourceUnit = "player",
+        isHelpful = true,
+    })
+    settle()
+end
+
+-- The list as these items, in a bar drawn.
+export function listOf(...: number)
+    local entries: Entry[] = {}
+    for i, id in ipairs({ ... }) do
+        entries[i] = { id = id }
+    end
+    assert(M:SetList(entries))
+    settle()
+end
+
+export function ids(): number[]
+    local out: number[] = {}
+    for i, e in ipairs(M:List()) do
+        out[i] = e.id
+    end
+    return out
+end
+
+export function bar(): ConsumesBar
+    return assert(M.bar)
+end
+
+export function button(i: number): ConsumeButton
+    return assert(bar().buttons[i])
+end
+
+export function stateOf(i: number): string
+    return assert(bar().looks[i]).state
+end
+
+const KEYS = {
+    "show", "dungeons", "raids", "battlegrounds", "raidGroup", "size", "spacing", "perRow", "lines", "times", "position",
+}
+
+export function reset()
+    ClearCursor()
+    if InCombatLockdown() then
+        mock.player:leaveCombat()
+    end
+    mock.hover(nil)
+    local aura = C_UnitAuras.GetAuraDataByIndex("player", 1, "HELPFUL")
+    while aura do
+        mock.player:removeAura(aura.auraInstanceID)
+        aura = C_UnitAuras.GetAuraDataByIndex("player", 1, "HELPFUL")
+    end
+    if editMode.isActive() then
+        editMode.exit()
+    end
+    for _, k in ipairs(KEYS) do
+        settings.reset("consumes", k)
+    end
+    M.buffs.durations = {}
+    M:SetList({})
+    mock.setBag(0, { slots = 16, items = {} })
+    mock.advanceTime(3)
+    settle()
+    expectNoErrors()
+end

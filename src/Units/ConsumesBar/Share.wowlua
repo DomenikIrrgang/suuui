@@ -1,0 +1,114 @@
+-- Units/ConsumesBar/Share.wowlua
+-- A consumes list as text to share: the items, their warn-at times and
+-- hands, packed into one string with a version in front (wowlua:serialize:
+-- compressed and checksummed; reading it never runs code). Pure. What is
+-- pasted is checked item by item: a bad string gives a message, an unknown
+-- item is skipped.
+
+import * as serialize from "wowlua:serialize"
+import * as list from "./List"
+import type Entry, Hand from "./List"
+
+const PREFIX = "SUUC"
+const VERSION = 1
+-- longer than any list: not one
+const MAX_TEXT = 4000
+const MAX_ROWS = 200
+
+const NOT_OURS = "This isn't a SuuUI consumes list."
+const DAMAGED = "The text is damaged or incomplete. Copy all of it."
+const NEWER = "This list is from a newer SuuUI. Update SuuUI to read it."
+
+-- "new": goes on the list; "there": on it already; "hand": its weapon has a
+-- button already; "full": the list holds no more; "unknown": no consumable
+-- SuuUI knows.
+export type RowStatus = "new" | "there" | "hand" | "full" | "unknown"
+export type Row = { id: number, status: RowStatus, hand?: Hand }
+export type Preview = { rows: Row[], list: Entry[], fresh: number, there: number, skipped: number }
+
+export function pack(entries: Entry[]): string
+    local out: number[][] = {}
+    for i, e in ipairs(entries) do
+        out[i] = { e.id, e.warn or 0, e.hand == "main" and 1 or (e.hand == "off" and 2 or 0) }
+    end
+    return serialize.exportString(out, { version = VERSION, prefix = PREFIX })
+end
+
+-- The rows a text holds, as given (unknown items too), or nil and why not.
+export function unpack(text: string?): (Entry[]?, string?)
+    local s = strtrim(text or "")
+    if s == "" then
+        return nil, nil
+    end
+    local version = tonumber(s:match("^!" .. PREFIX .. ":(%d+)!"))
+    if not version then
+        return nil, NOT_OURS
+    end
+    if version > VERSION then
+        return nil, NEWER
+    end
+    if #s > MAX_TEXT then
+        return nil, DAMAGED
+    end
+    local ran: boolean, ok: unknown, value: unknown = pcall(serialize.importString, s)
+    if not ran or ok ~= true or type(value) ~= "table" then
+        return nil, DAMAGED
+    end
+    local out: Entry[] = {}
+    for i, row in ipairs(value :: unknown[]) do
+        if i > MAX_ROWS or type(row) ~= "table" then
+            return nil, DAMAGED
+        end
+        local r = row :: unknown[]
+        local id, warn, hand = r[1], r[2], r[3]
+        if type(id) ~= "number" or id ~= id or (id :: number) < 1 or (id :: number) > 2 ^ 31 or id ~= math.floor(id :: number) then
+            return nil, DAMAGED
+        end
+        out[#out + 1] = {
+            id = id :: number,
+            warn = list.cleanWarn(warn),
+            hand = hand == 1 and "main" or (hand == 2 and "off" or nil),
+        }
+    end
+    if #out == 0 then
+        return nil, "This list is empty."
+    end
+    return out, nil
+end
+
+-- What importing the rows would do, added to `current` or (replace) in its
+-- place: each row's fate and the list after it.
+export function preview(current: Entry[], rows: Entry[], replace: boolean): Preview
+    local after: Entry[] = replace and {} or (list.clean(current))
+    local out: Preview = { rows = {}, list = after, fresh = 0, there = 0, skipped = 0 }
+    for _, e in ipairs(rows) do
+        local status: RowStatus = "new"
+        local hand: Hand? = nil
+        local group = list.groupOf(e.id)
+        if not group then
+            status = "unknown"
+        elseif group == "weapon" and e.hand and list.find(after, e.id, e.hand) then
+            status = "there"
+        elseif group ~= "weapon" and list.find(after, e.id) then
+            status = "there"
+        else
+            local longer, at = list.add(after, e.id, nil, e.warn, group == "weapon" and e.hand or nil)
+            if longer and at then
+                after = longer
+                hand = longer[at].hand
+            else
+                status = #after >= list.MAX and "full" or "hand"
+            end
+        end
+        if status == "new" then
+            out.fresh += 1
+        elseif status == "there" then
+            out.there += 1
+        else
+            out.skipped += 1
+        end
+        out.rows[#out.rows + 1] = { id = e.id, status = status, hand = hand }
+    end
+    out.list = after
+    return out
+end
