@@ -1,0 +1,247 @@
+-- Units/ConsumesBar/Drag: dragging onto the bar from the bags (by drag and by
+-- click-drop), where it lands, refusals and their reasons, a drop on a button
+-- never using it; reordering, dragging off; nothing of it in a fight.
+
+import test, expect, beforeEach, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as settings from "/Core/Settings"
+import * as h from "./ConsumesHelpers"
+
+const TITANS = h.TITANS
+const MONGOOSE = h.MONGOOSE
+const MAJOR = h.MAJOR_HEALING
+const LOCKED = "In combat the bar can't change. Try again after the fight."
+
+@beforeEach
+local function setup()
+    h.defineItems()
+end
+
+@afterEach
+local function cleanup()
+    h.reset()
+end
+
+local function drag(): any
+    return h.bar().drag
+end
+
+local function note(): string?
+    local n = drag().note
+    return n:IsShown() and mock.textOf(n.label) or nil
+end
+
+-- The mouse at (x, y) from the bar's top left, y down.
+local function at(x: number, y: number)
+    local f = h.bar().frame
+    local s = f:GetEffectiveScale()
+    mock.setCursorPosition((assert(f:GetLeft()) + x) * s, (assert(f:GetTop()) - y) * s)
+    mock.advanceFrames(1)
+end
+
+local function pickUp(slot: number)
+    C_Container.PickupContainerItem(0, slot)
+    h.settle()
+end
+
+@test("a consumable dragged from the bags goes where the marker stands")
+local function dropIn()
+    h.bags(MONGOOSE, 3, TITANS, 1)
+    h.listOf(TITANS, 9206)
+    pickUp(1)
+    expect(drag().catcher:IsShown()).toBe(true)
+    expect(drag().zone.frame:IsShown()).toBe(true)
+    at(36, 10)
+    expect(note()).toBe("Drop to add: Test Mongoose Elixir \194\183 Agility + Crit")
+    expect(drag().marker:IsShown()).toBe(true)
+    mock.script(drag().catcher, "OnReceiveDrag")
+    h.settle()
+    expect(h.ids()).toEqual({ TITANS, MONGOOSE, 9206 })
+    expect(GetCursorInfo()).toBeNil()
+    expect(drag().catcher:IsShown()).toBe(false)
+    expect(note()).toBeNil()
+end
+
+@test("click-drop works too, and the item is never used")
+local function clickDrop()
+    h.bags(MONGOOSE, 3, TITANS, 2)
+    h.listOf(TITANS)
+    pickUp(1)
+    at(25, 10)
+    -- the catcher lies over the button
+    local b = h.button(1)
+    expect(drag().catcher:GetFrameStrata()).toBe("HIGH")
+    mock.click(drag().catcher)
+    h.settle()
+    expect(h.ids()).toEqual({ TITANS, MONGOOSE })
+    expect(C_Item.GetItemCount(TITANS)).toBe(2)
+    expect(C_Item.GetItemCount(MONGOOSE)).toBe(3)
+    -- even a click that reaches the button with something on the cursor
+    pickUp(1)
+    mock.click(b.frame)
+    expect(C_Item.GetItemCount(TITANS)).toBe(2)
+    ClearCursor()
+    h.settle()
+    expect(b.frame:GetAttribute("type")).toBe("item")
+    mock.click(b.frame)
+    h.served()
+    expect(C_Item.GetItemCount(TITANS)).toBe(1)
+end
+
+@test("the first item goes onto the empty bar's strip")
+local function ontoStrip()
+    h.bags(MONGOOSE, 3)
+    expect(h.bar().strip:IsShown()).toBe(false)
+    pickUp(1)
+    expect(h.bar().strip:IsShown()).toBe(true)
+    at(20, 10)
+    mock.click(drag().catcher)
+    h.settle()
+    expect(h.ids()).toEqual({ MONGOOSE })
+    expect(h.bar().strip:IsShown()).toBe(false)
+    expect(h.bar().frame:IsShown()).toBe(true)
+end
+
+@test("a hidden bar shows while a consumable is on the cursor")
+local function hiddenBar()
+    h.bags(MONGOOSE, 3)
+    h.listOf(TITANS)
+    settings.set("consumes", "show", "places")
+    expect(h.bar().frame:IsShown()).toBe(false)
+    pickUp(1)
+    expect(h.bar().frame:IsShown()).toBe(true)
+    ClearCursor()
+    h.settle()
+    expect(h.bar().frame:IsShown()).toBe(false)
+end
+
+@test("other items are refused with the reason, which goes by itself")
+local function refused()
+    h.bags(h.HEARTHSTONE, 1)
+    h.listOf(TITANS)
+    pickUp(1)
+    expect(drag().zone.frame:IsShown()).toBe(false)
+    at(10, 10)
+    expect(note()).toBe("Only consumables go on this bar")
+    expect(drag().zone.color).toBe("ember")
+    mock.click(drag().catcher)
+    h.settle()
+    expect(h.ids()).toEqual({ TITANS })
+    expect(note()).toBe("Only consumables go on this bar")
+    expect(GetCursorInfo()).toBeNil()
+    mock.advanceTime(3)
+    expect(note()).toBeNil()
+end
+
+@test("an item already on the bar moves to where it is dropped")
+local function dropMoves()
+    h.bags(TITANS, 1)
+    h.listOf(TITANS, MONGOOSE)
+    pickUp(1)
+    at(58, 10)
+    expect(note()).toBe("Already on your bar. Drop to move: Test Titans Flask")
+    mock.click(drag().catcher)
+    h.settle()
+    expect(h.ids()).toEqual({ MONGOOSE, TITANS })
+end
+
+@test("a third weapon item is refused: both hands have a button")
+local function thirdWeapon()
+    h.bags(h.WIZARD_OIL, 3)
+    h.listOf(h.WIZARD_OIL, h.WIZARD_OIL)
+    pickUp(1)
+    at(10, 10)
+    expect(note()).toBe("Both hands have a button already")
+end
+
+@test("a right click puts the item back")
+local function rightClick()
+    h.bags(MONGOOSE, 3)
+    h.listOf(TITANS)
+    pickUp(1)
+    mock.click(drag().catcher, "RightButton")
+    h.settle()
+    expect(GetCursorInfo()).toBeNil()
+    expect(h.ids()).toEqual({ TITANS })
+end
+
+@test("in a fight a drop is refused, and uses nothing")
+local function fightDrop()
+    h.bags(MONGOOSE, 3)
+    h.listOf(MONGOOSE)
+    mock.player:enterCombat()
+    h.settle()
+    pickUp(1)
+    expect(drag().catcher:IsShown()).toBe(true)
+    at(10, 10)
+    expect(note()).toBe(LOCKED)
+    mock.click(drag().catcher)
+    h.settle()
+    expect(note()).toBe(LOCKED)
+    expect(h.ids()).toEqual({ MONGOOSE })
+    expect(C_Item.GetItemCount(MONGOOSE)).toBe(3)
+    expect(#mock.refusals()).toBe(0)
+end
+
+@test("a button dragged along the bar changes its place, and isn't used")
+local function reorder()
+    h.bags(TITANS, 1)
+    h.listOf(TITANS, MONGOOSE, 9206, MAJOR)
+    local b = h.button(1)
+    at(10, 10)
+    mock.script(b.frame, "OnDragStart", "LeftButton")
+    expect(drag().ghost:IsShown()).toBe(true)
+    at(62, 10)
+    expect(drag().marker:IsShown()).toBe(true)
+    mock.script(b.frame, "OnDragStop")
+    h.settle()
+    expect(h.ids()).toEqual({ MONGOOSE, TITANS, 9206, MAJOR })
+    expect(drag().ghost:IsShown()).toBe(false)
+    expect(b.face.icon:GetAlpha()).toBe(1)
+    expect(C_Item.GetItemCount(TITANS)).toBe(1)
+end
+
+@test("dragged off the bar, it says so and is removed")
+local function dragOff()
+    h.listOf(TITANS, MONGOOSE)
+    local b = h.button(2)
+    at(40, 10)
+    mock.script(b.frame, "OnDragStart", "LeftButton")
+    at(40, 120)
+    expect(note()).toBe("Release to remove Test Mongoose Elixir")
+    mock.script(b.frame, "OnDragStop")
+    h.settle()
+    expect(h.ids()).toEqual({ TITANS })
+    expect(b.frame:IsShown()).toBe(false)
+    expect(note()).toBeNil()
+end
+
+@test("in a fight a button doesn't drag; let go off it, the bar says why")
+local function fightDrag()
+    h.listOf(TITANS, MONGOOSE)
+    mock.player:enterCombat()
+    h.settle()
+    local b = h.button(1)
+    mock.script(b.frame, "OnDragStart", "LeftButton")
+    expect(drag().ghost:IsShown()).toBe(false)
+    at(10, 200)
+    mock.script(b.frame, "OnDragStop")
+    expect(note()).toBe(LOCKED)
+    expect(h.ids()).toEqual({ TITANS, MONGOOSE })
+end
+
+@test("a fight that begins mid-drag leaves the bar as it was")
+local function fightBegins()
+    h.listOf(TITANS, MONGOOSE)
+    local b = h.button(1)
+    at(10, 10)
+    mock.script(b.frame, "OnDragStart", "LeftButton")
+    at(10, 120)
+    mock.player:enterCombat()
+    h.settle()
+    expect(drag().ghost:IsShown()).toBe(false)
+    mock.script(b.frame, "OnDragStop")
+    h.settle()
+    expect(h.ids()).toEqual({ TITANS, MONGOOSE })
+    expect(#mock.refusals()).toBe(0)
+end

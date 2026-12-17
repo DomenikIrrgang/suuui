@@ -1,0 +1,366 @@
+-- Units/ConsumesBar/Dialogs.wowlua
+-- The Consumes bar's two dialogs: Export (the list as text, selected to
+-- copy) and Import (a pasted text read, what it would change shown item by
+-- item, added to the list or put in its place). Nothing changes until Import
+-- is pressed, and nothing is imported in a fight.
+
+import SuuUI, PanelClass from "/Core/API"
+import type Panel, Text, SuuButton, TextField, Segmented, Icon from "/Core/API"
+import type ConsumesModule from "../ConsumesBar"
+import type Entry from "./List"
+import * as list from "./List"
+import * as names from "./Names"
+import * as share from "./Share"
+import type Row from "./Share"
+import * as secret from "wowlua:secret"
+
+local UI, T = SuuUI.UI, SuuUI.Tokens
+local S = T.space
+
+const W = 420
+-- the rows an import shows; the rest are counted
+const ROWS = 10
+const ROW_H = 24
+
+local function fit(p: Panel, h: number)
+    p.body:SetHeight(h)
+    p:SetHeight(p:BodyTop() + h + S["space-5"] + 30 + 18 + S["space-4"])
+end
+
+local function paragraph(parent: Frame, color: string): Text
+    local t = UI.Text(parent, "body", color)
+    t:SetFixedWidth(W)
+    t:SetWordWrap(true)
+    t:SetJustifyH("LEFT")
+    return t
+end
+
+-- "Press Cmd+C to copy" on a Mac, Ctrl+C elsewhere.
+export function copyWords(): string
+    local mac = rawget(_G, "IsMacClient")
+    local onMac = type(mac) == "function" and mac() == true
+    return ("Press %s+C to copy"):format(onMac and "Cmd" or "Ctrl")
+end
+
+--------------------------------------------------------------------------------
+-- Export
+--------------------------------------------------------------------------------
+
+export class ExportDialog extends PanelClass
+    readonly what: Text
+    readonly label: Text
+    readonly field: TextField
+    readonly help: Text
+    readonly copy: SuuButton
+    readonly close: SuuButton
+    text: string = ""
+
+    @unchecked
+    constructor()
+        super(SuuUI.Root, { title = "Export consumes list", width = W + 40, height = 220, solid = true })
+        self.what = paragraph(self.body, "ink")
+        self.what:SetPoint("TOPLEFT")
+        self.label = UI.Text(self.body, "caption", "ink-muted")
+        self.label:SetValue("Text to share")
+        -- (the text stays as written, whatever is typed)
+        self.field = UI.TextField(self.body, {
+            width = W,
+            onTextChanged = function(text: string)
+                if text ~= self.text then
+                    self:Select()
+                end
+            end,
+        })
+        self.help = UI.Text(self.body, "caption", "arcane")
+        self.copy = UI.Button(self, {
+            text = "Copy",
+            variant = "primary",
+            onClick = function()
+                self:Select()
+                self.help:SetValue(copyWords())
+            end,
+        })
+        self.copy:SetPoint("BOTTOMRIGHT", -20, 18)
+        self.close = UI.Button(self, {
+            text = "Close",
+            onClick = function()
+                self:Hide()
+            end,
+        })
+        SuuUI.Layout.Follow(self, function()
+            self.close:SetPoint("RIGHT", self.copy, "LEFT", -S["space-3"], 0)
+        end)
+        UI.MakeModal(self)
+    end
+
+    -- The text, all of it selected for the copy key.
+    function Select()
+        local e = self.field.edit
+        if e:GetText() ~= self.text then
+            e:SetText(self.text)
+        end
+        e:SetFocus()
+        e:HighlightText()
+    end
+
+    function Open(entries: Entry[], owner: string?)
+        local n = #entries
+        self.text = share.pack(entries)
+        self.what:SetValue(
+            ("%s: %d %s, with their warn-at times and hands. Anyone with SuuUI can import it."):format(
+                owner and (owner .. "'s list") or "Your list",
+                n,
+                n == 1 and "consumable" or "consumables"
+            )
+        )
+        self.help:SetValue("")
+        local y = self.what:GetStringHeight() + S["space-4"]
+        self.label:ClearAllPoints()
+        self.label:SetPoint("TOPLEFT", 0, -y)
+        y += T.type.caption.lineHeight + S["space-2"]
+        self.field:ClearAllPoints()
+        self.field:SetPoint("TOPLEFT", 0, -y)
+        y += 30 + S["space-2"]
+        self.help:ClearAllPoints()
+        self.help:SetPoint("TOPLEFT", 0, -y)
+        y += T.type.caption.lineHeight
+        fit(self, y)
+        self:Show()
+        self:Select()
+    end
+end
+
+--------------------------------------------------------------------------------
+-- Import
+--------------------------------------------------------------------------------
+
+local function statusWords(r: Row): string
+    if r.status == "new" then
+        return r.hand and ("New \194\183 " .. list.handWord(r.hand):lower()) or "New"
+    elseif r.status == "there" then
+        return "Already on your bar"
+    elseif r.status == "hand" then
+        return "That hand has a button: skipped"
+    elseif r.status == "full" then
+        return "The bar is full: skipped"
+    end
+    return "Not known: skipped"
+end
+
+class ImportRow extends Frame
+    readonly icon: Icon
+    readonly name: Text
+    readonly status: Text
+
+    constructor(parent: Frame)
+        super(nil, parent)
+        self:SetSize(W, ROW_H)
+        self.icon = UI.Icon(self, 20)
+        self.icon:SetPoint("LEFT")
+        self.name = UI.Text(self, "body", "ink")
+        self.name:SetPoint("LEFT", 28, 0)
+        self.name:SetFixedWidth(220)
+        self.name:SetJustifyH("LEFT")
+        self.status = UI.Text(self, "caption", "ink-muted")
+        self.status:SetPoint("RIGHT")
+    end
+
+    function Fill(r: Row)
+        self.icon:SetArt(names.itemIcon(r.id))
+        self.icon:SetState(r.status == "new" and "rest" or "dim")
+        self.name:SetValue(names.itemName(r.id))
+        self.name:SetColor(r.status == "new" and "ink" or "ink-muted")
+        self.status:SetValue(statusWords(r))
+        self.status:SetColor(r.status == "new" and "arcane" or "ink-muted")
+    end
+end
+
+export class ImportDialog extends PanelClass
+    readonly m: ConsumesModule
+    readonly what: Text
+    readonly label: Text
+    readonly field: TextField
+    readonly mode: Segmented<string>
+    readonly sum: Text
+    readonly rows: ImportRow[] = {}
+    readonly more: Text
+    readonly ok: SuuButton
+    readonly cancel: SuuButton
+    -- what the pasted text holds (nil: nothing readable)
+    read: Entry[]? = nil
+    why: string? = nil
+    replace: boolean = false
+
+    @unchecked
+    constructor(m: ConsumesModule)
+        super(SuuUI.Root, { title = "Import a consumes list", width = W + 40, height = 260, solid = true })
+        self.m = m
+        self.what = paragraph(self.body, "ink")
+        self.what:SetPoint("TOPLEFT")
+        self.what:SetValue("Paste a list someone shared. Nothing changes until you press Import.")
+        self.label = UI.Text(self.body, "caption", "ink-muted")
+        self.label:SetValue("Pasted text")
+        self.field = UI.TextField(self.body, {
+            width = W,
+            placeholder = "Paste it here",
+            onTextChanged = function(text: string)
+                self.read, self.why = share.unpack(text)
+                self:Refresh()
+            end,
+        })
+        self.mode = UI.Segmented(self.body, {
+            options = {
+                { value = "add", label = "Add to my list" },
+                { value = "replace", label = "Replace my list" },
+            },
+            onChange = function(v: string)
+                self.replace = v == "replace"
+                self:Refresh()
+            end,
+        })
+        self.sum = paragraph(self.body, "ink")
+        self.more = UI.Text(self.body, "caption", "ink-muted")
+        self.ok = UI.Button(self, {
+            text = "Import",
+            variant = "primary",
+            onClick = function()
+                self:Import()
+            end,
+        })
+        self.ok:SetPoint("BOTTOMRIGHT", -20, 18)
+        self.cancel = UI.Button(self, {
+            text = "Cancel",
+            onClick = function()
+                self:Hide()
+            end,
+        })
+        SuuUI.Layout.Follow(self, function()
+            self.cancel:SetPoint("RIGHT", self.ok, "LEFT", -S["space-3"], 0)
+        end)
+        m:On("SUUUI_CONSUMES_CHANGED", function(_, what)
+            if self:IsShown() and (what == "lock" or what == "list") then
+                self:Refresh()
+            end
+        end)
+        UI.MakeModal(self)
+    end
+
+    function Open()
+        self.read, self.why, self.replace = nil, nil, false
+        self.field:SetValue("")
+        self.mode:SetValue("add")
+        self:Refresh()
+        self:Show()
+        self.field.edit:SetFocus()
+    end
+
+    function Refresh()
+        local y = self.what:GetStringHeight() + S["space-4"]
+        local function place(f: Region, height: number)
+            f:ClearAllPoints()
+            f:SetPoint("TOPLEFT", self.body, "TOPLEFT", 0, -y)
+            f:Show()
+            y += height
+        end
+        place(self.label, T.type.caption.lineHeight + S["space-2"])
+        place(self.field, 30 + S["space-4"])
+        for _, r in ipairs(self.rows) do
+            r:Hide()
+        end
+        self.more:Hide()
+        local read = self.read
+        local locked = self.m:Fighting()
+        local ready = false
+        self.mode:SetShown(read ~= nil)
+        if read then
+            local p = share.preview(self.m:List(), read, self.replace)
+            place(self.mode, 30 + S["space-4"])
+            local parts = { p.fresh .. (self.replace and " on your new list" or " new") }
+            if p.there > 0 then
+                parts[#parts + 1] = p.there .. (self.replace and " twice in it" or " already on your bar")
+            end
+            if p.skipped > 0 then
+                parts[#parts + 1] = p.skipped .. " skipped"
+            end
+            self.sum:SetColor(locked and "ember-text" or "ink")
+            self.sum:SetValue(
+                locked and names.LOCKED or ("In this list: %d. %s"):format(#read, table.concat(parts, " \194\183 "))
+            )
+            place(self.sum, self.sum:GetStringHeight() + S["space-3"])
+            for i = 1, math.min(ROWS, #p.rows) do
+                local row = self.rows[i]
+                if not row then
+                    row = ImportRow.new(self.body)
+                    self.rows[i] = row
+                end
+                row:Fill(p.rows[i])
+                place(row, ROW_H)
+            end
+            if #p.rows > ROWS then
+                self.more:SetValue(("and %d more"):format(#p.rows - ROWS))
+                place(self.more, T.type.caption.lineHeight)
+            end
+            ready = p.fresh > 0 and not locked
+            self.ok:SetLabel(self.replace and "Replace" or ("Import " .. p.fresh))
+        else
+            self.sum:SetShown(self.why ~= nil)
+            if self.why then
+                self.sum:SetColor("ember-text")
+                self.sum:SetValue(self.why)
+                place(self.sum, self.sum:GetStringHeight())
+            end
+            self.ok:SetLabel("Import")
+        end
+        self.ok:SetEnabledState(ready)
+        fit(self, y)
+    end
+
+    function Import()
+        local read = self.read
+        if not read then
+            return
+        end
+        local p = share.preview(self.m:List(), read, self.replace)
+        local ok = p.fresh > 0 and self.m:SetList(p.list)
+        if ok then
+            self:Hide()
+        else
+            self:Refresh()
+        end
+    end
+end
+
+local exporting: ExportDialog? = nil
+local importing: ImportDialog? = nil
+
+export function openExport(m: ConsumesModule)
+    local d = exporting
+    if not d then
+        d = ExportDialog.new()
+        exporting = d
+    end
+    d:Open(m:List(), secret.asString((UnitName("player"))))
+end
+
+export function openImport(m: ConsumesModule)
+    local d = importing
+    if not d then
+        d = ImportDialog.new(m)
+        importing = d
+    end
+    d:Open()
+end
+
+-- The module turns off: its dialogs go.
+export function close()
+    if exporting then
+        exporting:Hide()
+    end
+    if importing then
+        importing:Hide()
+    end
+end
+
+export function shown(): (ExportDialog?, ImportDialog?)
+    return exporting, importing
+end

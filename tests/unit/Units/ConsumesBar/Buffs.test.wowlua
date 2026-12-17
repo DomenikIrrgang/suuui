@@ -1,0 +1,154 @@
+-- Units/ConsumesBar/Buffs: the player's consumable buffs, with the emulated
+-- game's auras: read out of combat; in a fight kept from before it and added
+-- to by the player's casts, with the duration last seen; read again after.
+
+import test, expect, beforeEach, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import Buffs from "/Units/ConsumesBar/Buffs"
+import * as buffs from "/Units/ConsumesBar/Buffs"
+import type Held from "/Units/ConsumesBar/Buffs"
+import expectNoErrors from "../../../helpers"
+
+const MONGOOSE_BUFF = 17538
+const TITANS_BUFF = 17626
+const SUPREME_POWER_BUFF = 17628
+const FIRE_PROTECTION_BUFF = 17543
+const WELL_FED_STR = 1248422
+const RENEW = 139
+
+local auras: number[] = {}
+
+@beforeEach
+local function fresh()
+    auras = {}
+end
+
+@afterEach
+local function cleanup()
+    if InCombatLockdown() then
+        mock.player:leaveCombat()
+    end
+    for _, id in ipairs(auras) do
+        mock.player:removeAura(id)
+    end
+    expectNoErrors()
+end
+
+local function put(spellID: number, duration: number?, extra: { [string]: unknown }?)
+    local data: { [string]: unknown } = { spellId = spellID, name = "Buff " .. spellID, duration = duration }
+    for k, v in pairs(extra or {}) do
+        data[k] = v
+    end
+    auras[#auras + 1] = mock.player:applyAura(data)
+end
+
+local function ids(list: Held[]): number[]
+    local out: number[] = {}
+    for i, h in ipairs(list) do
+        out[i] = h.spellID
+    end
+    return out
+end
+
+@test("out of combat the auras are read, others left out")
+local function outOfCombatTheAurasCase()
+    put(MONGOOSE_BUFF, 3600)
+    put(RENEW, 15)
+    local b = Buffs.new({})
+    expect(b:Read()).toBe(true)
+    expect(b.live).toBe(true)
+    local now = GetTime()
+    local up = b:Active(now)
+    expect(ids(up)).toEqual({ MONGOOSE_BUFF })
+    expect(assert(up[1].expires) - now > 3590).toBe(true)
+    expect(b.durations[MONGOOSE_BUFF]).toBe(3600)
+    expect(b.durations[RENEW]).toBeNil()
+end
+
+@test("a Well Fed takes the amount on its aura")
+local function aWellFedTakesTheCase()
+    put(WELL_FED_STR, 900, { points = { 20 } })
+    local b = Buffs.new({})
+    b:Read()
+    local stats = b:Active(GetTime())[1].stats
+    expect(stats and stats.str).toBe(20)
+end
+
+@test("in a fight nothing is read; what was there counts down")
+local function inAFightNothingIsCase()
+    put(MONGOOSE_BUFF, 60)
+    local b = Buffs.new({})
+    b:Read()
+    mock.player:enterCombat()
+    expect(b:Read()).toBe(false)
+    expect(b.live).toBe(false)
+    expect(#b:Active(GetTime())).toBe(1)
+    expect(#b:Active(GetTime() + 61)).toBe(0)
+end
+
+@test("a potion drunk in the fight is up, with the duration it last had")
+local function aPotionDrunkInTheCase()
+    local b = Buffs.new({ [FIRE_PROTECTION_BUFF] = 3600 })
+    b:Read()
+    mock.player:enterCombat()
+    b:Read()
+    expect(b:Cast(FIRE_PROTECTION_BUFF)).toBe(true)
+    expect(b:Cast(RENEW)).toBe(false)
+    expect(b:Cast(MONGOOSE_BUFF)).toBe(true)
+    local up = b:Active(GetTime())
+    expect(ids(up)).toEqual({ MONGOOSE_BUFF, FIRE_PROTECTION_BUFF })
+    -- never seen: up without a time
+    expect(up[1].expires).toBeNil()
+    expect(up[2].expires).toBe(GetTime() + 3600)
+    mock.player:leaveCombat()
+    -- the truth afterwards: neither aura is there
+    expect(b:Read()).toBe(true)
+    expect(#b:Active(GetTime())).toBe(0)
+end
+
+@test("a flask drunk in the fight takes the other flask's place")
+local function aFlaskDrunkInTheCase()
+    put(TITANS_BUFF, 7200)
+    local b = Buffs.new({})
+    b:Read()
+    mock.player:enterCombat()
+    b:Read()
+    b:Cast(SUPREME_POWER_BUFF)
+    expect(ids(b:Active(GetTime()))).toEqual({ SUPREME_POWER_BUFF })
+end
+
+@test("a cast counts for nothing while the auras can be read")
+local function aCastCountsForNothingCase()
+    local b = Buffs.new({})
+    b:Read()
+    expect(b:Cast(MONGOOSE_BUFF)).toBe(false)
+end
+
+@test("secret or refused auras out of combat leave what was known")
+local function secretOrRefusedAurasOutCase()
+    put(MONGOOSE_BUFF, 3600)
+    local b = Buffs.new({})
+    b:Read()
+    local answers: (() -> unknown)[] = {
+        function(): unknown
+            error("Auras are restricted")
+        end,
+        function(): unknown
+            return mock.secret({ spellId = 1 })
+        end,
+        function(): unknown
+            return { spellId = mock.secret(MONGOOSE_BUFF) }
+        end,
+    }
+    for _, answer in ipairs(answers) do
+        mock.stub(C_UnitAuras, "GetAuraDataByIndex", answer)
+        expect(b:Read()).toBe(false)
+        expect(ids(b:Active(GetTime()))).toEqual({ MONGOOSE_BUFF })
+    end
+end
+
+@test("broken saved durations are dropped")
+local function brokenSavedDurationsAreDroppedCase()
+    expect(buffs.cleanDurations("x")).toEqual({})
+    expect(buffs.cleanDurations({ [17538] = 3600, a = 5, [2] = "x", [3] = -1, [4] = 1e9 })).toEqual({ [17538] = 3600 })
+end

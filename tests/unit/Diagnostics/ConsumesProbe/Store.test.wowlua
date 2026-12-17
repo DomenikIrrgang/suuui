@@ -1,0 +1,63 @@
+-- Diagnostics/ConsumesProbe/Store: the consumes probe's record in
+-- SuuUIProbe.consumes (a new one when the layout changed), rings that keep
+-- the newest entries, values shown as text or "secret", calls under pcall.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as DB from "/Core/DB"
+import * as rec from "/Diagnostics/ConsumesProbe/Store"
+import expectNoErrors from "../../../helpers"
+
+@afterEach
+local function cleanup()
+    rec.reset()
+    expectNoErrors()
+end
+
+@test("the record: made once, the same table after; a new one for another layout")
+local function record()
+    local s = rec.store()
+    expect(rec.store()).toBe(s)
+    s.fights = 3
+    s.layout = 0
+    local again = rec.store()
+    expect(again.fights).toBe(0)
+    expect(DB.probe.consumes).toBe(again)
+end
+
+@test("a ring keeps the newest")
+local function ring()
+    local list: number[] = {}
+    for i = 1, 7 do
+        rec.push(list, i, 5)
+    end
+    expect(list).toEqual({ 3, 4, 5, 6, 7 })
+end
+
+@test("values as text: secret ones never kept; a call's returns; errors on one line")
+local function values()
+    expect(rec.show(mock.secret(12))).toBe("secret")
+    expect(rec.show(nil)).toBe("nil")
+    expect(rec.num(mock.secret(12))).toBeNil()
+    expect(rec.num(4)).toBe(4)
+    expect(rec.returns(nil)).toBe("missing")
+    expect(rec.returns(function(): (number, boolean)
+        return 1, true
+    end)).toBe("1, true")
+    expect(rec.returns(function()
+        error("Auras cannot be accessed\nLua Taint: SuuUI", 0)
+    end)).toBe("error: Auras cannot be accessed Lua Taint: SuuUI")
+    expect(rec.resolve("C_Item.GetItemCount")).toBe(C_Item.GetItemCount)
+    expect(rec.resolve("C_Nothing.Here")).toBeNil()
+end
+
+@test("the log: stamped, a ring of LOG_CAP")
+local function log()
+    for i = 1, rec.LOG_CAP + 3 do
+        rec.log("line " .. i)
+    end
+    local l = rec.store().log
+    expect(#l).toBe(rec.LOG_CAP)
+    expect(assert(l[#l]):find("line " .. (rec.LOG_CAP + 3), 1, true)).never.toBeNil()
+    expect(rec.combatWord()).toBe("out of combat")
+end

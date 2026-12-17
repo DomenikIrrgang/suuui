@@ -1,0 +1,63 @@
+-- Units/ConsumesBar/Actions: the secure attributes of each kind of button,
+-- with real item IDs: an item by its ID, its best lower rank when out of it,
+-- a macro for ranks on one cooldown, a weapon item with its hand's slot.
+
+import test, expect, afterEach from "wowlua:test"
+import * as actions from "/Units/ConsumesBar/Actions"
+import expectNoErrors from "../../../helpers"
+
+@afterEach
+local function noErrors()
+    expectNoErrors()
+end
+
+local function bags(have: { [number]: number }): (id: number) -> number
+    return function(id: number): number
+        return have[id] or 0
+    end
+end
+
+@test("an elixir is used by its ID, or its lower rank when out")
+local function anElixirIsUsedByCase()
+    expect(actions.action({ id = 9187 }, bags({ [9187] = 2, [8949] = 3 }))).toEqual({ type = "item", item = "item:9187", ids = { 9187 } })
+    expect(actions.action({ id = 9187 }, bags({ [8949] = 3 }))).toEqual({ type = "item", item = "item:8949", ids = { 8949 } })
+    expect(actions.action({ id = 9187 }, bags({}))).toEqual({ type = "item", item = "item:9187", ids = { 9187 } })
+end
+
+@test("a weapon item goes on its hand")
+local function aWeaponItemGoesOnCase()
+    expect(actions.action({ id = 20748, hand = "main" }, bags({ [20748] = 1 }))).toEqual({
+        type = "item",
+        item = "item:20748",
+        slot = "16",
+        ids = { 20748 },
+    })
+    expect(actions.action({ id = 20748, hand = "off" }, bags({ [20748] = 1 })).slot).toBe("17")
+end
+
+@test("several healing potions in the bags: a macro tries them best first")
+local function severalHealingPotionsInTheCase()
+    expect(actions.action({ id = 13446 }, bags({ [13446] = 1, [3928] = 5, [118] = 2 }))).toEqual({
+        type = "macro",
+        macrotext = "/use item:13446\n/use item:3928\n/use item:118",
+        ids = { 13446, 3928, 118 },
+    })
+    -- one alone needs none
+    expect(actions.action({ id = 13446 }, bags({ [3928] = 5 }))).toEqual({ type = "item", item = "item:3928", ids = { 3928 } })
+end
+
+@test("the macro stays within the game's length")
+local function theMacroStaysWithinTheCase()
+    local a = actions.action({ id = 13446 }, function(_: number): number
+        return 1
+    end)
+    local text = assert(a.macrotext)
+    expect(#text <= 255).toBe(true)
+    expect(text:sub(1, 15)).toBe("/use item:13446")
+    expect(text:match("/use item:%d+$")).toBeTruthy()
+end
+
+@test("bandages don't share a macro")
+local function bandagesDonTShareACase()
+    expect(actions.action({ id = 14530 }, bags({ [14530] = 1, [1251] = 4 })).type).toBe("item")
+end

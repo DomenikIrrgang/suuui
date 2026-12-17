@@ -1,0 +1,107 @@
+-- Units/ConsumesBar/Tooltip: what a button's tooltip says in each state: the
+-- stats and what covers them, the warn-at time, the bags, the cooldown, the
+-- lower rank, what a click does.
+
+import test, expect, beforeEach, afterEach from "wowlua:test"
+import type TooltipData from "/Core/API"
+import * as tooltip from "/Units/ConsumesBar/Tooltip"
+import * as state from "/Units/ConsumesBar/State"
+import type World, Cooldown, Enchant from "/Units/ConsumesBar/State"
+import type Entry, Hand from "/Units/ConsumesBar/List"
+import type Held from "/Units/ConsumesBar/Buffs"
+import * as h from "./ConsumesHelpers"
+import expectNoErrors from "../../../helpers"
+
+const NOW = 1000
+
+@beforeEach
+local function setup()
+    h.defineItems()
+end
+
+@afterEach
+local function noErrors()
+    expectNoErrors()
+end
+
+local function tip(e: Entry, bags: { [number]: number }, active: Held[]?, cd: Cooldown?, enchant: Enchant?): TooltipData
+    local w: World = {
+        now = NOW,
+        active = active or {},
+        count = function(id: number): number
+            return bags[id] or 0
+        end,
+        cooldown = function(_: number): Cooldown?
+            return cd
+        end,
+        enchant = function(_: Hand): Enchant?
+            return enchant
+        end,
+    }
+    return tooltip.data(e, state.look(e, w), w, false)
+end
+
+local function has(d: TooltipData, text: string): boolean
+    for _, l in ipairs(d.lines or {}) do
+        local a, b = l[1] or "", l[2]
+        if a == text or (b and (a .. ": " .. b) == text) then
+            return true
+        end
+    end
+    return false
+end
+
+@test("partly covered: each stat with what covers it")
+local function partly()
+    local d = tip({ id = h.MONGOOSE }, { [h.MONGOOSE] = 6 }, { { spellID = h.GREATER_AGILITY_BUFF, expires = NOW + 2460 } })
+    expect(d.title).toBe("Test Mongoose Elixir")
+    expect(d.subtitle).toBe("Agility + Crit \194\183 partly covered")
+    local first = assert(assert(d.lines)[1])[1] or ""
+    expect(first:match("^Agility %+25: covered by .+ %(%+25%), 41 min$")).toBeTruthy()
+    expect(has(d, "Critical strike +2%: not covered")).toBe(true)
+    expect(has(d, "Warns at: 5 min")).toBe(true)
+    expect(has(d, "In your bags: 6")).toBe(true)
+    expect(d.meta).toBe("Click: drink it \194\183 Drag: move it, or off the bar to remove it")
+end
+
+@test("a flask under another flask names it")
+local function group()
+    local d = tip({ id = h.TITANS }, {}, { { spellID = 17628, expires = NOW + 3600 } })
+    expect(d.subtitle).toBe("Health \194\183 covered")
+    expect((assert(assert(d.lines)[1])[1] or ""):match("^Covered by .+, 60 min$")).toBeTruthy()
+end
+
+@test("out of a potion: what stands in, and its cooldown")
+local function lower()
+    local d = tip({ id = h.MAJOR_HEALING }, { [h.SUPERIOR_HEALING] = 4 }, nil, { start = NOW - 30, duration = 120 })
+    expect(has(d, "Out of Test Major Healing: using Test Superior Healing")).toBe(true)
+    expect(has(d, "Cooldown: 1 min")).toBe(true)
+    expect(has(d, "Warns at: 5 min")).toBe(false)
+    expect(d.subtitle).toBe("Potion \194\183 on cooldown")
+    expect(has(tip({ id = h.MAJOR_HEALING }, { [h.MAJOR_HEALING] = 1 }), "Cooldown: Ready")).toBe(true)
+end
+
+@test("up, running out, missing and none, in words")
+local function standing()
+    local held: Held = { spellID = h.MONGOOSE_BUFF, expires = NOW + 1200 }
+    local e = { id = h.MONGOOSE }
+    expect(tip(e, {}, { held }).subtitle).toBe("Agility + Crit \194\183 20 min left")
+    held.expires = NOW + 45
+    expect(tip(e, {}, { held }).subtitle).toBe("Agility + Crit \194\183 runs out in 45 s")
+    expect(tip(e, { [h.MONGOOSE] = 1 }).subtitle).toBe("Agility + Crit \194\183 missing")
+    expect(tip(e, {}).subtitle).toBe("Agility + Crit \194\183 missing, none in your bags")
+    expect(tip({ id = h.MAJOR_HEALING }, {}).subtitle).toBe("Potion \194\183 none in your bags")
+    expect(tip({ id = h.FIRE_PROTECTION }, { [h.FIRE_PROTECTION] = 1 }).subtitle).toBe("Fire protection \194\183 ready")
+end
+
+@test("a weapon item: its hand, and the enchant on it")
+local function weapon()
+    local d = tip({ id = h.WIZARD_OIL, hand = "off" }, { [h.WIZARD_OIL] = 1 }, nil, nil, {
+        enchantID = 5,
+        expires = NOW + 1500,
+        name = "Sharpened",
+    })
+    expect(d.title).toBe("Test Oil \194\183 Off hand")
+    expect(has(d, "On this weapon: Sharpened")).toBe(true)
+    expect((d.meta or ""):sub(1, 33)).toBe("Click: put it on your off hand \194\183")
+end

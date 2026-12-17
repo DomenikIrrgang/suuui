@@ -1,0 +1,106 @@
+-- Units/ConsumesBar/Marks.wowlua
+-- Small drawn marks of the Consumes bar: a dashed edge (a button with none
+-- in the bags, the drop zone, the empty bar) and the gilt corner of a button
+-- whose buff another one gives.
+
+import SuuUI from "/Core/API"
+
+local UI = SuuUI.UI
+
+const DASH = 4
+const GAP = 3
+const CORNER = 8
+
+-- A dashed edge around a frame: `out` px outside it.
+export class Dashes
+    readonly frame: Frame
+    readonly dashes: Texture[] = {}
+    color: string
+    width: number = 0
+    height: number = 0
+
+    constructor(parent: Frame, color: string, out: number?)
+        local f = CreateFrame("Frame", nil, parent)
+        local by = out or 0
+        f:SetPoint("TOPLEFT", -by, by)
+        f:SetPoint("BOTTOMRIGHT", by, -by)
+        f:EnableMouse(false)
+        f:Hide()
+        self.frame = f
+        self.color = color
+    end
+
+    private function dash(i: number): Texture
+        local t = self.dashes[i]
+        if not t then
+            t = self.frame:CreateTexture(nil, "OVERLAY", nil, 3)
+            UI.PaintFill(t, self.color)
+            self.dashes[i] = t
+        end
+        t:ClearAllPoints()
+        t:Show()
+        return t
+    end
+
+    -- The dashes for an edge this wide and high (the frame's own size comes
+    -- from its anchors).
+    function Layout(width: number, height: number)
+        if width == self.width and height == self.height then
+            return
+        end
+        self.width, self.height = width, height
+        local n = 0
+        for _, point in ipairs({ "TOPLEFT", "BOTTOMLEFT" } :: FramePoint[]) do
+            local x = 0
+            while x < width do
+                n += 1
+                local t = self:dash(n)
+                t:SetSize(math.min(DASH, width - x), 1)
+                t:SetPoint(point, x, 0)
+                x += DASH + GAP
+            end
+        end
+        for _, point in ipairs({ "TOPLEFT", "TOPRIGHT" } :: FramePoint[]) do
+            local y = 0
+            while y < height do
+                n += 1
+                local t = self:dash(n)
+                t:SetSize(1, math.min(DASH, height - y))
+                t:SetPoint(point, 0, -y)
+                y += DASH + GAP
+            end
+        end
+        for i = n + 1, #self.dashes do
+            self.dashes[i]:Hide()
+        end
+    end
+
+    function SetColor(color: string)
+        if color == self.color then
+            return
+        end
+        self.color = color
+        for _, t in ipairs(self.dashes) do
+            UI.PaintFill(t, color)
+        end
+    end
+
+    function SetShown(on: boolean)
+        self.frame:SetShown(on)
+    end
+end
+
+-- The gilt corner, top left of `parent`: a triangle of one-pixel rows.
+export function corner(parent: Frame): Frame
+    local f = CreateFrame("Frame", nil, parent)
+    f:SetSize(CORNER, CORNER)
+    f:SetPoint("TOPLEFT")
+    f:EnableMouse(false)
+    for i = 0, CORNER - 1 do
+        local t = f:CreateTexture(nil, "OVERLAY")
+        UI.PaintFill(t, "gilt")
+        t:SetSize(CORNER - i, 1)
+        t:SetPoint("TOPLEFT", 0, -i)
+    end
+    return f
+end

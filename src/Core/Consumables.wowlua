@@ -1,0 +1,178 @@
+-- Core/Consumables.wowlua
+-- Forever's consumables as the Consumes bar asks about them (Data/Consumables,
+-- generated from the client tables by tools/gen_consumables.py): what an item
+-- is (info), the stats of a buff spell (buffStats), the group a buff keeps to
+-- one at a time (groupOf), when the bar warns (warnAt), an item's ranks
+-- (rankChain, fallbacks), and whether the buffs you have already give what an
+-- item would (covers).
+--
+-- The rule (Docs/plans/consumes-stacking.md): one flask, one Well Fed, one
+-- alcohol, one Zanza potion, one Blasted Lands buff at a time. Food and
+-- alcohol stack with everything else, the same stat too; a scroll only
+-- shares its stat with class buffs and other scrolls. Between the others
+-- (elixirs, flasks, jujus …, and class buffs) per stat the strongest effect
+-- counts, effect by effect, so an item whose every stat is
+-- given at least as strongly by another buff does nothing ("up": the bar
+-- needn't ask for it), and one with only some of them given is "partly"
+-- covered (the bar counts it as up; the tooltip says which stat and by what).
+-- Pure: no game calls; the bar reads the auras and hands them in. Through the
+-- public API as SuuUI.Consumables.
+
+import consumables from "/Data/Consumables"
+import type ConsumableItem, ConsumableStats from "/Data/Consumables"
+
+-- A buff the bar found on the player: its spell, and its stats when the bar
+-- knows them better than the data (a Well Fed whose food is known, an aura's
+-- own amounts); without them, the data's (buffStats).
+export type ActiveBuff = { spellID: number, stats?: ConsumableStats }
+-- One stat of an item, and the active buff that gives it at least as
+-- strongly (by, with its amount), if one does.
+export type CoverPart = { stat: string, amount: number, by?: number, byAmount?: number }
+-- state: "up" (its own buff, a buff of its group, or every stat given by
+-- others), "partly" (some stats), "missing"; by: the buff that makes it up
+-- (its own or its group's); group: that group; parts: its stats, sorted.
+export type Cover = { state: string, by?: number, group?: string, parts: CoverPart[] }
+
+-- What an item is (read only): kind, buffs, stats, group, cd, chain, rank,
+-- stacks, school, weapon; nil for an item that is no consumable of the bar's.
+export function info(itemID: number): ConsumableItem?
+    return consumables.items[itemID]
+end
+
+-- A buff spell's stats (read only): an item's, or a class buff's that counts
+-- as cover; nil for any other spell. A Well Fed whose amount is its food's
+-- (isVariable) gives the least of its foods.
+export function buffStats(spellID: number): ConsumableStats?
+    return consumables.buffs[spellID]
+end
+
+-- Whether a buff's amount comes from the item that gave it (Forever's Well
+-- Fed: one spell for every food of a stat).
+export function isVariable(spellID: number): boolean
+    return consumables.variable[spellID] == true
+end
+
+-- The group a buff spell keeps to one at a time: "flask", "wellfed",
+-- "alcohol", "zanza", "blasted"; nil for none.
+export function groupOf(spellID: number): string?
+    return consumables.groups[spellID]
+end
+
+-- How many seconds before a kind's buff runs out the bar warns by default
+-- (0: the kind has no lasting buff).
+export function warnAt(kind: string): number
+    return consumables.warn[kind] or 0
+end
+
+-- An item's family, best first, and its rank in it (1 the best; copies of
+-- one item share a rank); nil for an item without lower or higher ranks.
+export function rankChain(itemID: number): (number[]?, number?)
+    local item = consumables.items[itemID]
+    if not item or not item.chain then
+        return nil, nil
+    end
+    return consumables.chains[item.chain], item.rank
+end
+
+-- What to use instead of an item: the other items of its family at its rank
+-- or lower, best first (empty for an item without a family).
+export function fallbacks(itemID: number): number[]
+    local out: number[] = {}
+    local chain, rank = rankChain(itemID)
+    if not chain or not rank then
+        return out
+    end
+    for _, other in ipairs(chain) do
+        local o = consumables.items[other]
+        if other ~= itemID and o and (o.rank or 0) >= rank then
+            out[#out + 1] = other
+        end
+    end
+    return out
+end
+
+local function normalize(active: (number | ActiveBuff)[]): ActiveBuff[]
+    local out: ActiveBuff[] = {}
+    for _, a in ipairs(active) do
+        if type(a) == "number" then
+            out[#out + 1] = { spellID = a, stats = consumables.buffs[a] }
+        else
+            local b = a :: ActiveBuff
+            out[#out + 1] = { spellID = b.spellID, stats = b.stats or consumables.buffs[b.spellID] }
+        end
+    end
+    return out
+end
+
+-- Whether a buff's stats count against those of an item whose buff comes
+-- from `mine` (food, alcohol, scroll; nil: any other consumable).
+local function sharesStats(mine: string?, spellID: number): boolean
+    local theirs: string? = consumables.source[spellID]
+    if mine == "food" or mine == "alcohol" then
+        return false
+    elseif mine == "scroll" then
+        return theirs == "scroll" or theirs == "class"
+    end
+    return theirs == nil or theirs == "class"
+end
+
+-- Whether the buffs you have give what an item would. active: the spell IDs
+-- of your buffs (or { spellID, stats }). An item without a buff (a potion to
+-- drink, a stone, a weapon's enchant: the bar reads that from the weapon) is
+-- never covered.
+export function covers(active: (number | ActiveBuff)[], itemID: number): Cover
+    local item = consumables.items[itemID]
+    local parts: CoverPart[] = {}
+    if not item or not item.buffs then
+        return { state = "missing", parts = parts }
+    end
+    local buffs = normalize(active)
+    local own: { [number]: boolean } = {}
+    for _, s in ipairs(item.buffs) do
+        own[s] = true
+    end
+    local stats = item.stats or {}
+    local keys: string[] = {}
+    for k in pairs(stats) do
+        keys[#keys + 1] = k
+    end
+    table.sort(keys)
+    for _, k in ipairs(keys) do
+        parts[#parts + 1] = { stat = k, amount = stats[k] or 0 }
+    end
+    -- its own buff, or one of its group
+    for _, b in ipairs(buffs) do
+        if own[b.spellID] then
+            return { state = "up", by = b.spellID, parts = parts }
+        end
+    end
+    if item.group then
+        for _, b in ipairs(buffs) do
+            if consumables.groups[b.spellID] == item.group then
+                return { state = "up", by = b.spellID, group = item.group, parts = parts }
+            end
+        end
+    end
+    -- stat by stat: the strongest other buff that gives at least as much
+    local mine: string? = nil
+    for _, s in ipairs(item.buffs) do
+        mine = mine or consumables.source[s]
+    end
+    local covered = 0
+    for _, p in ipairs(parts) do
+        for _, b in ipairs(buffs) do
+            local amount = b.stats and b.stats[p.stat]
+            if amount and sharesStats(mine, b.spellID) and amount >= p.amount and (not p.byAmount or amount > p.byAmount) then
+                p.by, p.byAmount = b.spellID, amount
+            end
+        end
+        if p.by then
+            covered += 1
+        end
+    end
+    local state = "missing"
+    if covered > 0 then
+        state = covered == #parts and "up" or "partly"
+    end
+    return { state = state, parts = parts }
+end

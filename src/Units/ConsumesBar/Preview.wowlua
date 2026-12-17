@@ -1,0 +1,137 @@
+-- Units/ConsumesBar/Preview.wowlua
+-- The settings' preview: the bar at its real size, wrapped to the column's
+-- width: your list as it stands, or a made-up one (every state) while it is
+-- empty. Plain frames: it draws in a fight too.
+
+import type ConsumesModule from "../ConsumesBar"
+import SuuUI from "/Core/API"
+import * as layout from "./Layout"
+import Face from "./Face"
+import * as state from "./State"
+import type Look, StateName from "./State"
+import type Entry from "./List"
+
+local UI = SuuUI.UI
+
+-- the settings' preview column, without its scroll bar's room
+const WIDTH = 288
+
+-- (item IDs: Flask of the Titans, Elixir of the Mongoose, Elixir of Greater
+-- Strength, Gift of Arthas, a wizard oil, a healing potion, a healthstone, a
+-- fire protection potion)
+type Sample = { id: number, state: StateName, count: number, left?: number, hand?: "main" | "off" }
+const SAMPLES: Sample[] = {
+    { id = 13510, state = "up", count = 2, left = 2880 },
+    { id = 13452, state = "missing", count = 6 },
+    { id = 9206, state = "soon", count = 4, left = 220 },
+    { id = 9088, state = "partly", count = 3 },
+    { id = 20748, state = "up", count = 5, left = 1500, hand = "main" },
+    { id = 13446, state = "cooldown", count = 12, left = 75 },
+    { id = 5512, state = "ready", count = 1 },
+    { id = 13457, state = "active", count = 5, left = 3400 },
+}
+
+local function sample(now: number): (Entry[], Look[])
+    local entries: Entry[], looks: Look[] = {}, {}
+    for i, s in ipairs(SAMPLES) do
+        entries[i] = { id = s.id, hand = s.hand }
+        looks[i] = {
+            state = s.state,
+            item = s.id,
+            count = s.count,
+            lower = false,
+            expires = s.left and (now + s.left) or nil,
+            cooldown = s.state == "cooldown" and { start = now - 45, duration = 120 } or nil,
+            parts = {},
+            wants = false,
+        }
+    end
+    return entries, looks
+end
+
+export class Preview extends Frame
+    readonly m: ConsumesModule
+    readonly hosts: Frame[] = {}
+    readonly faces: Face[] = {}
+    readonly lines: Texture[] = {}
+    -- the made-up list's clock, so its times run on
+    readonly since: number = GetTime()
+    shownFaces: number = 0
+    elapsed: number = 0
+
+    constructor(parent: Frame, m: ConsumesModule)
+        super(nil, parent)
+        self.m = m
+        self:SetSize(WIDTH, 30)
+        self:SetScript("OnShow", function()
+            self:Refresh()
+        end)
+        self:SetScript("OnUpdate", function(_, elapsed: number)
+            self.elapsed += elapsed
+            if self.elapsed >= 1 then
+                self.elapsed = 0
+                local now = GetTime()
+                for i = 1, self.shownFaces do
+                    self.faces[i]:Tick(now)
+                end
+            end
+        end)
+        self:Refresh()
+    end
+
+    function Refresh()
+        local bar = self.m.bar
+        if not bar then
+            return
+        end
+        local entries, looks = self.m:List(), bar.looks
+        if #entries == 0 then
+            entries, looks = sample(self.since)
+        end
+        local o = bar:Options()
+        local times = self.m:Get("times") == true
+        local laid = layout.lay(entries, o, WIDTH)
+        self.shownFaces = #entries
+        for i, e in ipairs(entries) do
+            local host = self.hosts[i]
+            if not host then
+                host = CreateFrame("Frame", nil, self)
+                self.hosts[i] = host
+                self.faces[i] = Face.new(host, o.size)
+            end
+            local face = self.faces[i]
+            host:SetSize(o.size, o.size)
+            if face.size ~= o.size then
+                face:SetSize(o.size)
+            end
+            local p = laid.places[i]
+            host:ClearAllPoints()
+            host:SetPoint("TOPLEFT", self, "TOPLEFT", p.x, -p.y)
+            host:Show()
+            local l: Look? = looks[i]
+            if not l then
+                l = state.look(e, bar.world)
+            end
+            face:Draw(l, e.hand, times)
+        end
+        for i = #entries + 1, #self.hosts do
+            self.hosts[i]:Hide()
+        end
+        for i, l in ipairs(laid.lines) do
+            local t = self.lines[i]
+            if not t then
+                t = self:CreateTexture(nil, "ARTWORK")
+                UI.PaintFill(t, "gilt-line")
+                self.lines[i] = t
+            end
+            t:ClearAllPoints()
+            t:SetSize(1, l.height)
+            t:SetPoint("TOPLEFT", self, "TOPLEFT", l.x, -l.y)
+            t:Show()
+        end
+        for i = #laid.lines + 1, #self.lines do
+            self.lines[i]:Hide()
+        end
+        self:SetSize(math.max(1, laid.width), math.max(1, laid.height))
+    end
+end

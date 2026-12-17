@@ -1,0 +1,364 @@
+-- Units/ConsumesBar.wowlua
+-- The Consumes bar: one button per consumable you want to keep up or keep at
+-- hand, for this character. A click uses the item, in a fight too; the
+-- button shows how many are in the bags and how its buff stands: up, running
+-- out, missing, given by a stronger buff, or (potions, stones, bandages) its
+-- cooldown. Items come onto the bar from the bags by dragging, or in its
+-- settings; protection potions keep a row of their own.
+--
+-- The entry file: the module, the list's changes (never in a fight), what it
+-- listens to, its lifecycle; the parts in Units/ConsumesBar/:
+--   List        the list and every change to it
+--   Names       items, stats, times in words
+--   Buffs       your buffs: read out of combat, kept up by your casts in it
+--   State       what a button shows
+--   Actions     what a click does
+--   Layout      where the buttons go, what a drop means
+--   Visibility  whether the bar shows
+--   Marks, Face, Button   a button's drawing, and the secure button
+--   Overlay, Drag         dragging onto, within and off the bar
+--   BagWatch    whether the bags are open (the empty bar's strip)
+--   Tooltip     a button's tooltip
+--   Bar         all of it on screen
+--   Share, Dialogs        a list as text: exported, read, imported
+--   Settings, Editor, Catalog, Preview   Settings › Frames › Consumes bar
+--
+-- In combat the game keeps auras from addons and secure buttons from
+-- changing: the bar stays as the fight began, counts its buffs down and adds
+-- what you drink; afterwards everything is read and set again.
+
+import SuuUI, Module from "/Core/API"
+import type Position from "/Core/API"
+import * as list from "./ConsumesBar/List"
+import type Entry from "./ConsumesBar/List"
+import * as names from "./ConsumesBar/Names"
+import Buffs from "./ConsumesBar/Buffs"
+import * as buffs from "./ConsumesBar/Buffs"
+import ConsumesBar from "./ConsumesBar/Bar"
+import * as bagWatch from "./ConsumesBar/BagWatch"
+import * as settingsPart from "./ConsumesBar/Settings"
+
+export const DEFAULTS = {
+    -- where it shows: "always", "needed" (something missing or running out)
+    -- or "places" (those ticked below)
+    show = "always",
+    dungeons = true,
+    raids = true,
+    battlegrounds = false,
+    raidGroup = false,
+    -- its buttons (px), how many to a row, the lines between kinds, the time
+    -- on buttons whose buff is up
+    size = 30,
+    spacing = 2,
+    perRow = 12,
+    lines = true,
+    times = true,
+    -- over the action bars' middle, growing up
+    position = { point = "BOTTOM", x = 0, y = 140 } :: Position,
+}
+
+-- how long after a fight the auras are read once more, and buttons act on
+-- release again (a press still down as it ended stays one use)
+const SETTLE = 0.5
+
+export class ConsumesModule extends Module<typeof(DEFAULTS)>
+    entries: Entry[] = {}
+    buffs: Buffs = Buffs.new({})
+    bar: ConsumesBar? = nil
+    -- between PLAYER_REGEN_DISABLED and _ENABLED
+    fighting: boolean = false
+    -- work waiting for the next frame: the faces, the buttons, the auras
+    refreshQueued: boolean = false
+    applyQueued: boolean = false
+    auraQueued: boolean = false
+
+    constructor()
+        super({
+            id = "consumes",
+            name = "Consumes bar",
+            description = "Your flasks, elixirs, food, oils, potions and healthstones on one bar: how many you have, which buffs are up, missing or running out, and one click to use them. Drag items from your bags onto it.",
+            api = "0.54",
+            defaults = DEFAULTS,
+            -- (kept per screen size with the bar's position)
+            layout = { "size", "spacing", "perRow" },
+        })
+    end
+
+    ----------------------------------------------------------------------------
+    -- The list (this character's)
+    ----------------------------------------------------------------------------
+
+    function List(): Entry[]
+        return self.entries
+    end
+
+    function Fighting(): boolean
+        return self.fighting or InCombatLockdown()
+    end
+
+    private function Load()
+        local data = self:CharData()
+        self.entries = (list.clean(data.list))
+        local durations = buffs.cleanDurations(data.durations)
+        data.durations = durations
+        self.buffs = Buffs.new(durations)
+    end
+
+    -- A changed list kept, shown and told (SUUUI_CONSUMES_CHANGED).
+    private function Keep(entries: Entry[])
+        self.entries = entries
+        self:CharData().list = entries
+        local bar = self.bar
+        if bar and self:IsEnabled() then
+            -- (an empty bar doesn't follow the auras)
+            self.buffs:Read()
+            bar:Apply()
+        end
+        self:Emit("SUUUI_CONSUMES_CHANGED", "list")
+    end
+
+    -- The list replaced (an import, the editor); false and why in a fight.
+    function SetList(entries: Entry[]): (boolean, string?)
+        if self:Fighting() then
+            return false, names.LOCKED
+        end
+        self:Keep((list.clean(entries)))
+        return true, nil
+    end
+
+    function AddItem(id: number, at: number?): (boolean, string?)
+        if self:Fighting() then
+            return false, names.LOCKED
+        end
+        local longer, _, why = list.add(self.entries, id, at)
+        if not longer then
+            return false, why
+        end
+        self:Keep(longer)
+        return true, nil
+    end
+
+    function MoveEntry(from: number, before: number): (boolean, string?)
+        if self:Fighting() then
+            return false, names.LOCKED
+        end
+        local moved, at = list.move(self.entries, from, before)
+        if at ~= from then
+            self:Keep(moved)
+        end
+        return true, nil
+    end
+
+    function RemoveEntry(index: number): (boolean, string?)
+        if self:Fighting() then
+            return false, names.LOCKED
+        end
+        self:Keep(list.remove(self.entries, index))
+        return true, nil
+    end
+
+    function SwapHand(index: number): (boolean, string?)
+        if self:Fighting() then
+            return false, names.LOCKED
+        end
+        local swapped, why = list.swapHand(self.entries, index)
+        if not swapped then
+            return false, why
+        end
+        self:Keep(swapped)
+        return true, nil
+    end
+
+    -- An entry's warn-at time (seconds; nil: its kind's): in a fight too,
+    -- only what the button shows depends on it.
+    function SetWarn(index: number, seconds: number?)
+        self.entries = list.setWarn(self.entries, index, seconds)
+        self:CharData().list = self.entries
+        self:RefreshSoon()
+        self:Emit("SUUUI_CONSUMES_CHANGED", "warn")
+    end
+
+    ----------------------------------------------------------------------------
+    -- Reading again
+    ----------------------------------------------------------------------------
+
+    -- The faces again on the next frame, however many things changed.
+    function RefreshSoon()
+        if self.refreshQueued then
+            return
+        end
+        self.refreshQueued = true
+        self:After(0, function()
+            self.refreshQueued = false
+            local bar = self.bar
+            if bar then
+                bar:Refresh()
+                bar:ApplyShown()
+            end
+        end)
+    end
+
+    -- The buttons' actions too (the bags changed, the list's items).
+    function ApplySoon()
+        if self.applyQueued then
+            return
+        end
+        self.applyQueued = true
+        self:After(0, function()
+            self:ApplyNow()
+        end)
+    end
+
+    private function ApplyNow()
+        self.applyQueued = false
+        local bar = self.bar
+        if bar then
+            bar:Apply()
+        end
+    end
+
+    private function ReadBuffs()
+        self.buffs:Read()
+        self:RefreshSoon()
+    end
+
+    ----------------------------------------------------------------------------
+    -- On and off
+    ----------------------------------------------------------------------------
+
+    override function OnEnable()
+        self:Load()
+        self.fighting = InCombatLockdown()
+        self.refreshQueued, self.applyQueued = false, false
+        self:RegisterSettings(settingsPart.section(self))
+        local bar = self.bar or ConsumesBar.new(self)
+        self.bar = bar
+        self:RegisterMover(bar.frame, {
+            key = "position",
+            label = "Consumes bar",
+            managedShow = true,
+        })
+
+        self:OnUnitEvent("UNIT_AURA", "player", function()
+            -- (in a fight its payload is secret, and nothing can be read)
+            if not self:Fighting() and #self.entries > 0 then
+                self:AurasSoon()
+            end
+        end)
+        self:OnUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player", function(_, _, _, spellID)
+            if type(spellID) == "number" and not issecretvalue(spellID) and self.buffs:Cast(spellID) then
+                self:RefreshSoon()
+            end
+        end)
+        self:OnGameEvent("BAG_UPDATE_DELAYED", function()
+            bar:BagsChanged()
+            if #self.entries > 0 then
+                self:ApplySoon()
+            end
+            self:Emit("SUUUI_CONSUMES_CHANGED", "bags")
+        end)
+        self:OnGameEvent("BAG_UPDATE_COOLDOWN", function()
+            if #self.entries > 0 then
+                self:RefreshSoon()
+            end
+        end)
+        self:On("SUUUI_WEAPON_ENCHANTS_CHANGED", function()
+            if #self.entries > 0 then
+                self:RefreshSoon()
+            end
+        end)
+        for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "GROUP_ROSTER_UPDATE" } :: EventName[]) do
+            self:OnGameEvent(e, function()
+                self:RefreshSoon()
+            end)
+        end
+        self:OnGameEvent("CURSOR_CHANGED", function()
+            bar:CursorChanged()
+        end)
+        self:OnGameEvent("PLAYER_REGEN_DISABLED", function()
+            -- what waits for the next frame now: the buttons can't change
+            -- once the fight is on
+            if self.applyQueued then
+                self:ApplyNow()
+            end
+            self.fighting = true
+            self.buffs:Freeze()
+            bar:FightStarts()
+            self:Emit("SUUUI_CONSUMES_CHANGED", "lock")
+        end)
+        self:OnGameEvent("PLAYER_REGEN_ENABLED", function()
+            self.fighting = false
+            bar:BagsChanged()
+            self.buffs:Read()
+            self:ApplySoon()
+            self:After(SETTLE, function()
+                if not self:Fighting() then
+                    bar:SetPress(false)
+                    self:ReadBuffs()
+                end
+            end)
+            self:Emit("SUUUI_CONSUMES_CHANGED", "lock")
+        end)
+        self:WatchBags()
+        self:On("SUUUI_MODULE_ENABLED", function(_, id)
+            if id == "bags" then
+                self:WatchBags()
+            end
+        end)
+        self:On("SUUUI_EDITMODE_CHANGED", function()
+            bar:ApplyShown()
+        end)
+        self:On("SUUUI_THEME_CHANGED", function()
+            bar:Restyle()
+            self:ApplySoon()
+        end)
+        self:WatchAll({ "size", "spacing", "perRow", "lines" }, function()
+            bar:Apply()
+        end)
+        self:WatchAll(
+            { "times", "show", "dungeons", "raids", "battlegrounds", "raidGroup", "position" },
+            function()
+                bar:Refresh()
+                bar:ApplyShown()
+            end
+        )
+        settingsPart.enable(self)
+        self.buffs:Read()
+        bar:BagsChanged()
+        bar:Apply()
+        -- (turned off in a fight, its buttons still act on press)
+        bar:SetPress(false)
+    end
+
+    -- The bags opening and closing: the empty bar's strip.
+    private function WatchBags()
+        bagWatch.watch(self, function()
+            local bar = self.bar
+            if bar and #self.entries == 0 then
+                self:RefreshSoon()
+            end
+        end)
+    end
+
+    private function AurasSoon()
+        if self.auraQueued then
+            return
+        end
+        self.auraQueued = true
+        self:After(0, function()
+            self.auraQueued = false
+            self:ReadBuffs()
+        end)
+    end
+
+    override function OnDisable()
+        self.auraQueued = false
+        settingsPart.disable()
+        local bar = self.bar
+        if bar then
+            bar:Disable()
+        end
+    end
+end
+
+export local M = SuuUI.AddModule(ConsumesModule.new())

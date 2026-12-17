@@ -1,0 +1,216 @@
+-- Units/ConsumesBar/Face.wowlua
+-- A Consumes bar button's face: the item's icon, its state's edge, the time
+-- left or the cooldown, the count, the hand under a weapon button. Drawn
+-- from a Look (State) on any host: the bar's secure buttons, the settings'
+-- preview. Only textures, texts and frames of its own change here, so it
+-- draws in a fight too.
+
+import SuuUI from "/Core/API"
+import type Icon, Text, Border from "/Core/API"
+import * as names from "./Names"
+import * as state from "./State"
+import type Look from "./State"
+import type Hand from "./List"
+import Dashes from "./Marks"
+import * as marks from "./Marks"
+
+local UI = SuuUI.UI
+
+const LEVEL_SWEEP = 1
+const LEVEL_WORDS = 4
+
+-- How each state looks: the art greyed, the edge's token (nil: at rest), the
+-- glow, the gilt corner, the dashed edge, the colour of its time.
+type Style = { dim?: boolean, edge?: string, glow?: string, corner?: boolean, dashed?: boolean, time?: string }
+const STYLES: { [string]: Style } = {
+    up = { dim = true },
+    covered = { dim = true, corner = true },
+    partly = { edge = "arcane", corner = true },
+    soon = { edge = "amber", time = "amber" },
+    missing = { edge = "arcane", glow = "glow-arcane" },
+    none = { dim = true, dashed = true },
+    ready = {},
+    cooldown = { dim = true },
+    active = { edge = "ward", glow = "glow-ward" },
+}
+
+export class Face
+    readonly host: Frame
+    readonly icon: Icon
+    readonly sweep: Cooldown
+    readonly words: Frame
+    readonly time: Text
+    readonly count: Text
+    readonly hand: Text
+    size: number
+    -- the arcane line inside a missing button's edge
+    inner: Border? = nil
+    cornerMark: Frame? = nil
+    dashes: Dashes? = nil
+    lowerMark: Frame? = nil
+    look: Look? = nil
+    showTime: boolean = true
+    hovered: boolean = false
+    sweepStart: number? = nil
+    sweepDuration: number? = nil
+
+    constructor(host: Frame, size: number)
+        self.host = host
+        self.size = size
+        local icon = UI.Icon(host, size)
+        icon:ClearAllPoints()
+        icon:SetAllPoints(host)
+        icon:EnableMouse(false)
+        self.icon = icon
+        local cd = CreateFrame("Cooldown", nil, icon, "CooldownFrameTemplate")
+        cd:SetAllPoints(icon.art)
+        cd:SetDrawEdge(false)
+        cd:SetDrawBling(false)
+        cd:SetHideCountdownNumbers(true)
+        cd:EnableMouse(false)
+        cd:SetSwipeColor(UI.RGBA("shade", 0.7))
+        cd:SetFrameLevel(icon:GetFrameLevel() + LEVEL_SWEEP)
+        self.sweep = cd
+        local words = CreateFrame("Frame", nil, icon)
+        words:SetAllPoints(icon)
+        words:EnableMouse(false)
+        words:SetFrameLevel(icon:GetFrameLevel() + LEVEL_WORDS)
+        self.words = words
+        self.time = UI.Text(words, "numeric", "ink", "OVERLAY")
+        self.time:SetShadowed(true)
+        self.time:SetPoint("TOP", words, "TOP", 0, -2)
+        self.count = UI.Text(words, "micro", "ink", "OVERLAY")
+        self.count:SetShadowed(true)
+        self.count:SetPoint("BOTTOMRIGHT", words, "BOTTOMRIGHT", -2, 1)
+        self.hand = UI.Text(words, "micro", "gilt-text", "OVERLAY")
+        self.hand:SetPoint("TOP", words, "BOTTOM", 0, -1)
+        self:SetSize(size)
+    end
+
+    -- Its side (the host is sized by its owner); the theme's time font and
+    -- sweep again.
+    function SetSize(size: number)
+        self.size = size
+        self.time:SetFont(
+            SuuUI.Fonts.File("numeric"),
+            SuuUI.Fonts.Size("numeric", math.floor(size * 0.36 + 0.5)),
+            "OUTLINE"
+        )
+        self.sweep:SetSwipeColor(UI.RGBA("shade", 0.7))
+        local d = self.dashes
+        if d then
+            d:Layout(size, size)
+        end
+    end
+
+    private function edge(style: Style)
+        local token = self.hovered and "gilt" or style.edge
+        self.icon:SetBorder(token)
+        self.icon.border:SetShown(not style.dashed or self.hovered)
+    end
+
+    -- What it shows. `showTime`: the time of a buff that is up too (else
+    -- only when it runs out); the preview's and the bar's setting.
+    function Draw(l: Look, hand: Hand?, showTime: boolean)
+        self.look, self.showTime = l, showTime
+        local style = STYLES[l.state] or {}
+        local icon = self.icon
+        icon:SetArt((l.state == "covered" and (l.coverIcon or (l.cover and names.spellIcon(l.cover)))) or names.itemIcon(l.item))
+        icon:SetState(style.dim and "dim" or "rest")
+        icon:SetGlow(style.glow)
+        self:edge(style)
+        local missing = l.state == "missing"
+        local inner = self.inner
+        if missing and not inner then
+            local f = CreateFrame("Frame", nil, icon)
+            f:SetPoint("TOPLEFT", 3, -3)
+            f:SetPoint("BOTTOMRIGHT", -3, 3)
+            f:EnableMouse(false)
+            inner = UI.Border(f, "arcane")
+            self.inner = inner
+        end
+        if inner then
+            inner:SetShown(missing)
+        end
+        local cornerMark = self.cornerMark
+        if style.corner and not cornerMark then
+            cornerMark = marks.corner(self.words)
+            self.cornerMark = cornerMark
+        end
+        if cornerMark then
+            cornerMark:SetShown(style.corner == true)
+        end
+        local dashes = self.dashes
+        if style.dashed and not dashes then
+            dashes = Dashes.new(icon, "gilt-line")
+            dashes:Layout(self.size, self.size)
+            self.dashes = dashes
+        end
+        if dashes then
+            dashes:SetShown(style.dashed == true)
+        end
+        self:lower(l.lower)
+        self.count:SetValue(tostring(l.count))
+        self.count:SetColor(l.count > 0 and "ink" or "ember-text")
+        self.hand:SetValue(hand and (hand == "off" and "OH" or "MH") or "")
+        self.time:SetColor(style.time or "ink")
+        local cd = l.state == "cooldown" and l.cooldown or nil
+        self:setSweep(cd and cd.start, cd and cd.duration)
+        self:Tick(GetTime())
+    end
+
+    -- The marker of a lower rank standing in, top right.
+    private function lower(on: boolean)
+        local m = self.lowerMark
+        if on and not m then
+            m = CreateFrame("Frame", nil, self.words)
+            m:SetSize(10, 10)
+            m:SetPoint("TOPRIGHT", -1, -1)
+            m:EnableMouse(false)
+            UI.Fill(m, "surface-sunk"):SetAllPoints()
+            UI.Border(m, "gilt-line")
+            local g = m:CreateTexture(nil, "OVERLAY")
+            UI.Glyph(g, "chevronDown")
+            UI.Paint(g, "gilt-text")
+            g:SetPoint("TOPLEFT", 1, -1)
+            g:SetPoint("BOTTOMRIGHT", -1, 1)
+            self.lowerMark = m
+        end
+        if m then
+            m:SetShown(on)
+        end
+    end
+
+    private function setSweep(start: number?, duration: number?)
+        if start == self.sweepStart and duration == self.sweepDuration then
+            return
+        end
+        self.sweepStart, self.sweepDuration = start, duration
+        if start and duration then
+            self.sweep:SetCooldown(start, duration)
+        else
+            self.sweep:Clear()
+        end
+    end
+
+    -- The time left now; whether it runs.
+    function Tick(now: number): boolean
+        local l = self.look
+        local stop = l and state.ends(l)
+        local quiet = l and not self.showTime and (l.state == "up" or l.state == "covered")
+        if not stop or quiet then
+            self.time:SetValue("")
+            return false
+        end
+        self.time:SetValue(names.clock(stop - now))
+        return true
+    end
+
+    function SetHovered(on: boolean)
+        self.hovered = on
+        local l = self.look
+        if l then
+            self:edge(STYLES[l.state] or {})
+        end
+    end
+end

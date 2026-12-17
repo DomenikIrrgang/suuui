@@ -1,0 +1,258 @@
+-- Units/ConsumesBar/State.wowlua
+-- What a button of the Consumes bar shows: an entry of the list, the buffs
+-- on the player, the bags, the cooldowns and the weapons' enchants in, a Look
+-- out. Pure. The states:
+--   up        its buff is on (dim, its time)
+--   covered   a buff at least as strong is on instead (that one's icon)
+--   partly    some of its stats are given by another buff: counts as up
+--   soon      its buff (or the one covering it) is about to run out
+--   missing   not on
+--   none      not on, or nothing to use, and none in the bags
+--   ready     nothing to keep up (a potion, a stone, a bandage): usable
+--   cooldown  the same, on cooldown
+--   active    a potion's or protection potion's buff is on
+-- Out of the item its best lower rank in the bags stands in (lower).
+
+import SuuUI from "/Core/API"
+import type ConsumableActiveBuff, ConsumableCover, ConsumableCoverPart, ConsumableItem from "/Core/API"
+import * as list from "./List"
+import type Entry, Hand from "./List"
+import type Held from "./Buffs"
+
+local Consumables = SuuUI.Consumables
+
+export type StateName = "up" | "covered" | "partly" | "soon" | "missing" | "none" | "ready" | "cooldown" | "active"
+export type Enchant = { enchantID: number, expires?: number, icon?: number | string, name?: string }
+export type Cooldown = { start: number, duration: number }
+
+-- What the bar knows now.
+export type World = {
+    now: number,
+    active: Held[],
+    count: (id: number) -> number,
+    cooldown: (id: number) -> Cooldown?,
+    enchant: (hand: Hand) -> Enchant?,
+}
+
+export type Look = {
+    state: StateName,
+    -- the item its click uses, and how many of it are in the bags
+    item: number,
+    count: number,
+    -- a lower rank stands in for the entry's item
+    lower: boolean,
+    -- when the buff that counts ends (GetTime's clock)
+    expires?: number,
+    cooldown?: Cooldown,
+    -- the buff on instead of its own, or that enchant's icon
+    cover?: number,
+    coverIcon?: number | string,
+    coverName?: string,
+    -- its stats, with what covers each
+    parts: ConsumableCoverPart[],
+    -- missing or running out: "Only when something is missing" shows the bar
+    wants: boolean,
+}
+
+-- shorter ones are the game's pause between two uses, no cooldown
+const SHORT_COOLDOWN = 2
+
+-- The item an entry's click uses: its own, else its best lower rank in the
+-- bags, else its own; how many; whether a lower rank stands in. `only`: the
+-- items the button was prepared with, best first (in a fight it can use no
+-- others).
+export function pick(id: number, count: (id: number) -> number, only: number[]?): (number, number, boolean)
+    local _, rank = Consumables.RankChain(id)
+    local function lower(other: number): boolean
+        local _, r = Consumables.RankChain(other)
+        return other ~= id and r ~= rank
+    end
+    if only and only[1] then
+        for _, other in ipairs(only) do
+            local n = count(other)
+            if n > 0 then
+                return other, n, lower(other)
+            end
+        end
+        return only[1], 0, lower(only[1])
+    end
+    local own = count(id)
+    if own > 0 then
+        return id, own, false
+    end
+    for _, other in ipairs(Consumables.Fallbacks(id)) do
+        local n = count(other)
+        if n > 0 then
+            return other, n, lower(other)
+        end
+    end
+    return id, 0, false
+end
+
+local function heldOf(w: World, spellID: number?): Held?
+    if spellID then
+        for _, h in ipairs(w.active) do
+            if h.spellID == spellID then
+                return h
+            end
+        end
+    end
+    return nil
+end
+
+-- Whether one of an item's own buffs is `spellID`.
+local function isOwn(id: number, spellID: number?): boolean
+    local item: ConsumableItem? = Consumables.Info(id)
+    for _, s in ipairs(item and item.buffs or {}) do
+        if s == spellID then
+            return true
+        end
+    end
+    return false
+end
+
+local function covers(w: World, id: number): ConsumableCover
+    return Consumables.Covers(w.active :: (number | ConsumableActiveBuff)[], id)
+end
+
+-- What covers an entry: its item's cover, or (out of both) that of a lower
+-- rank whose buff is still on.
+local function coverOf(w: World, id: number, used: number, count: number): (ConsumableCover, number)
+    if used ~= id then
+        local own = covers(w, id)
+        if own.state == "up" then
+            return own, id
+        end
+    end
+    local c = covers(w, used)
+    if c.state ~= "up" and count == 0 then
+        for _, other in ipairs(Consumables.Fallbacks(id)) do
+            local o = covers(w, other)
+            if o.state == "up" and isOwn(other, o.by) then
+                return o, other
+            end
+        end
+    end
+    return c, used
+end
+
+local function soon(w: World, expires: number?, warn: number): boolean
+    return expires ~= nil and warn > 0 and expires - w.now <= warn
+end
+
+local function weaponLook(e: Entry, w: World, base: Look): Look
+    local on = w.enchant(e.hand == "off" and "off" or "main")
+    if not on then
+        base.state = base.count > 0 and "missing" or "none"
+        base.wants = true
+        return base
+    end
+    base.expires = on.expires
+    local item: ConsumableItem? = Consumables.Info(base.item)
+    local own = item and item.weapon and item.weapon.enchant == on.enchantID
+    if soon(w, on.expires, list.warnOf(e)) then
+        base.state = "soon"
+        base.wants = true
+    elseif own then
+        base.state = "up"
+    else
+        base.state = "covered"
+        base.coverIcon = on.icon
+        base.coverName = on.name
+    end
+    return base
+end
+
+local function buffLook(e: Entry, w: World, base: Look): Look
+    local c, from = coverOf(w, e.id, base.item, base.count)
+    base.parts = c.parts
+    if c.state == "missing" then
+        base.state = base.count > 0 and "missing" or "none"
+        base.wants = true
+        return base
+    end
+    if c.state == "partly" then
+        base.state = "partly"
+        for _, p in ipairs(c.parts) do
+            base.cover = base.cover or p.by
+        end
+        return base
+    end
+    local by = c.by
+    if by then
+        local h = heldOf(w, by)
+        base.expires = h and h.expires
+    else
+        -- every stat from others: up until the first of them ends
+        for _, p in ipairs(c.parts) do
+            by = by or p.by
+            local h = heldOf(w, p.by)
+            local stop = h and h.expires
+            if stop and (not base.expires or stop < base.expires) then
+                base.expires = stop
+            end
+        end
+    end
+    local own = isOwn(from, by)
+    if not own then
+        local h = heldOf(w, by)
+        base.cover = by
+        base.coverIcon = h and h.icon
+    end
+    if soon(w, base.expires, list.warnOf(e)) then
+        base.state = "soon"
+        base.wants = true
+    else
+        base.state = own and "up" or "covered"
+    end
+    return base
+end
+
+-- A potion, a stone, a bandage, a protection potion: never missing.
+local function useLook(w: World, base: Look): Look
+    local item: ConsumableItem? = Consumables.Info(base.item)
+    local cd = w.cooldown(base.item)
+    if cd and cd.duration > SHORT_COOLDOWN and cd.start + cd.duration > w.now then
+        base.cooldown = cd
+    end
+    for _, s in ipairs(item and item.buffs or {}) do
+        local h = heldOf(w, s)
+        if h then
+            base.state = "active"
+            base.expires = h.expires
+            return base
+        end
+    end
+    if base.count == 0 then
+        base.state = "none"
+    elseif base.cooldown then
+        base.state = "cooldown"
+    else
+        base.state = "ready"
+    end
+    return base
+end
+
+-- `only`: as pick's.
+export function look(e: Entry, w: World, only: number[]?): Look
+    local used, count, lower = pick(e.id, w.count, only)
+    local base: Look = { state = "ready", item = used, count = count, lower = lower, parts = {}, wants = false }
+    local group = list.groupOf(e.id)
+    if group == "weapon" then
+        return weaponLook(e, w, base)
+    elseif group == "buff" then
+        return buffLook(e, w, base)
+    end
+    return useLook(w, base)
+end
+
+-- The time a look counts down to (GetTime's clock), when it has one.
+export function ends(l: Look): number?
+    if l.state == "cooldown" then
+        local cd = l.cooldown
+        return cd and (cd.start + cd.duration)
+    elseif l.state == "partly" or l.state == "missing" or l.state == "none" or l.state == "ready" then
+        return nil
+    end
+    return l.expires
+end

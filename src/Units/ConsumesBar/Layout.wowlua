@@ -1,0 +1,115 @@
+-- Units/ConsumesBar/Layout.wowlua
+-- Where the Consumes bar's buttons are: square buttons left to right, a line
+-- between kinds, wrapped onto rows, protection potions on rows of their own
+-- under them. Pure: places from the list, in px from the bar's top left
+-- (y grows down), and the place a drop at a point means.
+
+import * as list from "./List"
+import type Entry, Group from "./List"
+
+export const MIN_SIZE = 24
+export const MAX_SIZE = 40
+export const MAX_SPACING = 8
+export const MIN_PER_ROW = 4
+export const MAX_PER_ROW = 24
+-- a line between kinds: its room, its height within a 30 px button
+const LINE_ROOM = 9
+const LINE_INSET = 4
+-- MH / OH under a weapon button
+export const HAND_H = 12
+-- over the protection potions' row
+const ROW_GAP = 6
+
+export type Options = { size: number, spacing: number, perRow: number, lines: boolean }
+export type Place = { x: number, y: number }
+export type Line = { x: number, y: number, height: number }
+export type Laid = { places: Place[], lines: Line[], width: number, height: number, size: number }
+
+-- A number setting kept within its range.
+export function within(v: unknown, low: number, high: number, default: number): number
+    if type(v) ~= "number" or v ~= v then
+        return default
+    end
+    return math.min(high, math.max(low, math.floor((v :: number) + 0.5)))
+end
+
+-- The entries laid out. `maxWidth`: rows no wider than this (the settings'
+-- preview), else as many to a row as the options say.
+export function lay(entries: Entry[], o: Options, maxWidth: number?): Laid
+    local out: Laid = { places = {}, lines = {}, width = 0, height = 0, size = o.size }
+    local x, y, n = 0, 0, 0
+    local hands, any = false, false
+    local last: Group? = nil
+    local function newRow(gap: number)
+        y += o.size + (hands and HAND_H or 0) + gap
+        x, n, hands = 0, 0, false
+    end
+    for i, e in ipairs(entries) do
+        local group: Group = list.groupOf(e.id) or "buff"
+        if group == "protection" and last ~= "protection" and any then
+            newRow(ROW_GAP)
+        end
+        local line = o.lines and n > 0 and last ~= nil and last ~= group
+        local at = x + (n > 0 and (line and LINE_ROOM or o.spacing) or 0)
+        if n >= o.perRow or (maxWidth and n > 0 and at + o.size > maxWidth) then
+            newRow(o.spacing)
+            line, at = false, 0
+        end
+        if line then
+            out.lines[#out.lines + 1] = {
+                x = x + LINE_INSET,
+                y = y + LINE_INSET,
+                height = o.size - 2 * LINE_INSET,
+            }
+        end
+        out.places[i] = { x = at, y = y }
+        x = at + o.size
+        n += 1
+        any = true
+        hands = hands or group == "weapon"
+        last = group
+        out.width = math.max(out.width, x)
+    end
+    if any then
+        out.height = y + o.size + (hands and HAND_H or 0)
+    end
+    return out
+end
+
+-- The place in the list a drop at (x, y) means, within a group's places
+-- `first` to `after`: before the button whose left half it is over, after
+-- the one whose right half.
+export function dropIndex(laid: Laid, x: number, y: number, first: number, after: number): number
+    local best, far = after, math.huge
+    for i = first, after - 1 do
+        local p = laid.places[i]
+        if p then
+            local cx, cy = p.x + laid.size / 2, p.y + laid.size / 2
+            -- (a row further away weighs more than a column)
+            local d = math.abs(x - cx) + math.abs(y - cy) * 4
+            if d < far then
+                far = d
+                best = x < cx and i or i + 1
+            end
+        end
+    end
+    return best
+end
+
+-- Where the insert marker stands for that place: the left of the button now
+-- there, else the right of the one before it.
+export function markerAt(laid: Laid, index: number, first: number, after: number): Place
+    local p = laid.places[index]
+    if p and index < after then
+        return { x = p.x, y = p.y }
+    end
+    local before = laid.places[index - 1]
+    if before and index > first then
+        return { x = before.x + laid.size + 2, y = before.y }
+    end
+    -- an empty group: where the next group begins, or the bar's end
+    if p then
+        return { x = p.x, y = p.y }
+    end
+    return { x = before and before.x + laid.size + 2 or 0, y = before and before.y or 0 }
+end

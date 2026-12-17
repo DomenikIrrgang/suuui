@@ -1,0 +1,76 @@
+-- Units/ConsumesBar/Visibility: when the bar, its empty strip or nothing
+-- shows.
+
+import test, expect, afterEach from "wowlua:test"
+import * as visibility from "/Units/ConsumesBar/Visibility"
+import type Where, Now from "/Units/ConsumesBar/Visibility"
+import expectNoErrors from "../../../helpers"
+
+@afterEach
+local function noErrors()
+    expectNoErrors()
+end
+
+local function where(mode: string): Where
+    return { mode = mode, dungeons = false, raids = false, battlegrounds = false, group = false }
+end
+local function now(): Now
+    return { empty = false, wants = false, instance = "none", inRaid = false, bagsOpen = false, carrying = false }
+end
+
+@test("always, and for a setting that isn't one")
+local function alwaysAndForASettingCase()
+    expect(visibility.shows(where("always"), now())).toBe("bar")
+    expect(visibility.shows(where("?"), now())).toBe("bar")
+end
+
+@test("only when something is missing")
+local function onlyWhenSomethingIsMissingCase()
+    local n = now()
+    expect(visibility.shows(where("needed"), n)).toBe("none")
+    n.wants = true
+    expect(visibility.shows(where("needed"), n)).toBe("bar")
+end
+
+@test("only in the places ticked")
+local function onlyInThePlacesTickedCase()
+    local w = where("places")
+    local n = now()
+    n.instance = "party"
+    expect(visibility.shows(w, n)).toBe("none")
+    w.dungeons = true
+    expect(visibility.shows(w, n)).toBe("bar")
+    n.instance = "raid"
+    expect(visibility.shows(w, n)).toBe("none")
+    w.raids = true
+    expect(visibility.shows(w, n)).toBe("bar")
+    n.instance = "pvp"
+    expect(visibility.shows(w, n)).toBe("none")
+    w.battlegrounds = true
+    expect(visibility.shows(w, n)).toBe("bar")
+    n.instance = "none"
+    expect(visibility.shows(w, n)).toBe("none")
+    n.inRaid = true
+    expect(visibility.shows(w, n)).toBe("none")
+    w.group = true
+    expect(visibility.shows(w, n)).toBe("bar")
+end
+
+@test("a consumable on the cursor shows a hidden bar")
+local function aConsumableOnTheCursorCase()
+    local n = now()
+    n.carrying = true
+    expect(visibility.shows(where("needed"), n)).toBe("bar")
+end
+
+@test("an empty list: its strip with the bags open or a consumable carried")
+local function anEmptyListItsStripCase()
+    local n = now()
+    n.empty = true
+    n.wants = true
+    expect(visibility.shows(where("always"), n)).toBe("none")
+    n.bagsOpen = true
+    expect(visibility.shows(where("places"), n)).toBe("strip")
+    n.bagsOpen, n.carrying = false, true
+    expect(visibility.shows(where("always"), n)).toBe("strip")
+end

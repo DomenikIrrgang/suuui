@@ -1,0 +1,284 @@
+-- Units/ConsumesBar/Bar: the bar in the emulated game: its secure buttons
+-- and their attributes, a click using the item in and out of a fight, its
+-- states drawn, lower ranks, the fight (buffs unreadable, what was drunk in
+-- it, read again after), where it shows, the empty strip, the settings live.
+
+import test, expect, beforeEach, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as settings from "/Core/Settings"
+import * as editMode from "/EditMode/EditMode"
+import internal M from "/Units/ConsumesBar"
+import internal current as tipNow from "/UI/Tooltip"
+import * as h from "./ConsumesHelpers"
+
+const TITANS = h.TITANS
+const MONGOOSE = h.MONGOOSE
+const MAJOR = h.MAJOR_HEALING
+const SUPERIOR = h.SUPERIOR_HEALING
+
+@beforeEach
+local function setup()
+    h.defineItems()
+end
+
+@afterEach
+local function cleanup()
+    h.reset()
+end
+
+@test("the buttons: their items, counts, places and the lines between kinds")
+local function buttons()
+    h.bags(TITANS, 2, MAJOR, 5)
+    h.listOf(TITANS, MONGOOSE, MAJOR, h.FIRE_PROTECTION)
+    local b = h.bar()
+    expect(b.frame:IsShown()).toBe(true)
+    expect(h.button(1).frame:GetAttribute("type")).toBe("item")
+    expect(h.button(1).frame:GetAttribute("item")).toBe("item:13510")
+    expect(h.button(1).face.icon.art:GetTexture()).toBe(104)
+    expect(mock.textOf(h.button(1).face.count)).toBe("2")
+    expect(h.stateOf(1)).toBe("missing")
+    expect(h.stateOf(2)).toBe("none")
+    expect(h.stateOf(3)).toBe("ready")
+    expect(b.lines[1]:IsShown()).toBe(true)
+    expect(b.frame:GetWidth()).toBe(101)
+    expect(b.frame:GetHeight()).toBe(66)
+end
+
+@test("a click uses the item, in a fight too, once")
+local function clicks()
+    h.bags(MONGOOSE, 5)
+    h.listOf(MONGOOSE)
+    mock.click(h.button(1).frame)
+    h.served()
+    expect(C_Item.GetItemCount(MONGOOSE)).toBe(4)
+    expect(h.stateOf(1)).toBe("up")
+    mock.player:enterCombat()
+    h.settle()
+    mock.click(h.button(1).frame)
+    h.served()
+    expect(C_Item.GetItemCount(MONGOOSE)).toBe(3)
+    expect(#mock.refusals()).toBe(0)
+end
+
+@test("a weapon item's button puts it on its hand")
+local function weapons()
+    h.bags(h.WIZARD_OIL, 2)
+    assert(M:AddItem(h.WIZARD_OIL))
+    assert(M:AddItem(h.WIZARD_OIL))
+    h.settle()
+    expect(h.button(1).frame:GetAttribute("target-slot")).toBe("16")
+    expect(h.button(2).frame:GetAttribute("target-slot")).toBe("17")
+    expect(mock.textOf(h.button(1).face.hand)).toBe("MH")
+    expect(mock.textOf(h.button(2).face.hand)).toBe("OH")
+    assert(M:RemoveEntry(1))
+    expect(h.button(1).frame:GetAttribute("target-slot")).toBe("17")
+    h.listOf(MONGOOSE)
+    expect(h.button(1).frame:GetAttribute("target-slot")).toBeNil()
+end
+
+@test("its buff: up with its time, amber when it runs out, missing after")
+local function buffStates()
+    h.bags(MONGOOSE, 1)
+    h.listOf(MONGOOSE)
+    h.buff(h.MONGOOSE_BUFF, 302)
+    expect(h.stateOf(1)).toBe("up")
+    expect(mock.textOf(h.button(1).face.time)).toBe("5:02")
+    -- nobody tells: the bar wakes by itself
+    mock.advanceTime(4)
+    expect(h.stateOf(1)).toBe("soon")
+    expect((mock.textOf(h.button(1).face.time) or ""):match("^4:5%d$")).toBeTruthy()
+    mock.advanceTime(310)
+    expect(h.stateOf(1)).toBe("missing")
+    expect(mock.textOf(h.button(1).face.time)).toBe("")
+    expect(h.bar().ticker).toBeNil()
+end
+
+@test("the time of a buff that is up can be hidden; a running-out one stays")
+local function hideTimes()
+    h.bags(MONGOOSE, 1)
+    h.listOf(MONGOOSE)
+    h.buff(h.MONGOOSE_BUFF, 400)
+    settings.set("consumes", "times", false)
+    expect(mock.textOf(h.button(1).face.time)).toBe("")
+    mock.advanceTime(120)
+    expect(h.stateOf(1)).toBe("soon")
+    expect((mock.textOf(h.button(1).face.time) or ""):match("^4:")).toBe("4:")
+end
+
+@test("out of the best potion: the lower rank, its icon and count, and back")
+local function lowerRank()
+    h.bags(SUPERIOR, 7)
+    h.listOf(MAJOR)
+    expect(h.button(1).frame:GetAttribute("item")).toBe("item:3928")
+    expect(h.button(1).face.icon.art:GetTexture()).toBe(107)
+    expect(mock.textOf(h.button(1).face.count)).toBe("7")
+    expect(assert(h.button(1).face.lowerMark):IsShown()).toBe(true)
+    h.bags(MAJOR, 1)
+    expect(h.button(1).frame:GetAttribute("item")).toBe("item:13446")
+    expect(assert(h.button(1).face.lowerMark):IsShown()).toBe(false)
+    -- both: a macro tries them best first
+    h.bags(MAJOR, 1, SUPERIOR, 7)
+    expect(h.button(1).frame:GetAttribute("type")).toBe("macro")
+    expect(h.button(1).frame:GetAttribute("macrotext")).toBe("/use item:13446\n/use item:3928")
+    expect(h.button(1).frame:GetAttribute("item")).toBeNil()
+end
+
+@test("a potion's cooldown: the sweep and its time")
+local function cooldown()
+    h.bags(MAJOR, 5)
+    h.listOf(MAJOR)
+    mock.setItemCooldown(MAJOR, 120, 90)
+    h.settle()
+    expect(h.stateOf(1)).toBe("cooldown")
+    expect(mock.textOf(h.button(1).face.time)).toBe("1:30")
+    expect(h.button(1).face.sweepDuration).toBe(120)
+    mock.advanceTime(91)
+    expect(h.stateOf(1)).toBe("ready")
+    expect(h.button(1).face.sweepDuration).toBeNil()
+end
+
+@test("a fight: nothing protected moves, buffs count down, a potion drunk in it is up")
+local function fight()
+    h.bags(MONGOOSE, 3, h.FIRE_PROTECTION, 2)
+    h.listOf(MONGOOSE, h.FIRE_PROTECTION)
+    h.buff(h.MONGOOSE_BUFF, 320)
+    mock.player:enterCombat()
+    h.settle()
+    -- (reading auras in a fight raises an error here as in the game)
+    expect(h.button(1).frame:GetAttribute("useOnKeyDown")).toBe(true)
+    expect(h.stateOf(1)).toBe("up")
+    M.buffs.durations[h.FIRE_PROTECTION_BUFF] = 3600
+    mock.fireUnitEvent("UNIT_AURA", "player", mock.secret({}))
+    mock.click(h.button(2).frame)
+    h.served()
+    expect(h.stateOf(2)).toBe("active")
+    expect(mock.textOf(h.button(2).face.time)).toBe("59m")
+    expect(mock.textOf(h.button(2).face.count)).toBe("1")
+    mock.advanceTime(25)
+    expect(h.stateOf(1)).toBe("soon")
+    -- leaving a raid group or the zone changes nothing now
+    settings.set("consumes", "show", "places")
+    h.settle()
+    expect(h.bar().frame:IsShown()).toBe(true)
+    expect(#mock.refusals()).toBe(0)
+    mock.player:leaveCombat()
+    mock.advanceTime(1)
+    expect(h.bar().frame:IsShown()).toBe(false)
+    expect(h.button(1).frame:GetAttribute("useOnKeyDown")).toBe(false)
+    expect(M.buffs.live).toBe(true)
+end
+
+@test("in a fight a button shows what it can use, and changes after it")
+local function fightOut()
+    h.bags(h.GREATER_AGILITY, 1, h.AGILITY, 4)
+    h.listOf(h.GREATER_AGILITY)
+    expect(h.button(1).frame:GetAttribute("item")).toBe("item:9187")
+    mock.player:enterCombat()
+    h.settle()
+    mock.setBag(0, { slots = 16, items = { [2] = { id = h.AGILITY, count = 4 } } })
+    h.settle()
+    expect(assert(h.bar().looks[1]).item).toBe(h.GREATER_AGILITY)
+    expect(mock.textOf(h.button(1).face.count)).toBe("0")
+    mock.player:leaveCombat()
+    h.settle()
+    expect(h.button(1).frame:GetAttribute("item")).toBe("item:8949")
+    expect(mock.textOf(h.button(1).face.count)).toBe("4")
+end
+
+@test("only when something is missing: gone while all is up, back when it runs out")
+local function needed()
+    h.bags(MONGOOSE, 1)
+    h.listOf(MONGOOSE)
+    settings.set("consumes", "show", "needed")
+    expect(h.bar().frame:IsShown()).toBe(true)
+    h.buff(h.MONGOOSE_BUFF, 400)
+    expect(h.bar().frame:IsShown()).toBe(false)
+    mock.advanceTime(120)
+    expect(h.bar().frame:IsShown()).toBe(true)
+end
+
+@test("partly covered counts as up: the bar stays away")
+local function partly()
+    h.bags(MONGOOSE, 1)
+    h.listOf(MONGOOSE)
+    settings.set("consumes", "show", "needed")
+    h.buff(h.GREATER_AGILITY_BUFF)
+    expect(h.stateOf(1)).toBe("partly")
+    expect(h.bar().frame:IsShown()).toBe(false)
+end
+
+@test("only in the places ticked")
+local function places()
+    h.listOf(MONGOOSE)
+    settings.set("consumes", "show", "places")
+    h.settle()
+    expect(h.bar().frame:IsShown()).toBe(false)
+    mock.enterInstance("party", {})
+    mock.fireEvent("ZONE_CHANGED_NEW_AREA")
+    h.settle()
+    expect(h.bar().frame:IsShown()).toBe(true)
+    settings.set("consumes", "dungeons", false)
+    expect(h.bar().frame:IsShown()).toBe(false)
+    mock.leaveInstance()
+    mock.advanceTime(1)
+end
+
+@test("the empty bar: nothing, its strip while the bags are open or in edit mode")
+local function empty()
+    local b = h.bar()
+    expect(b.frame:IsShown()).toBe(false)
+    expect(b.strip:IsShown()).toBe(false)
+    expect(b.ticker).toBeNil()
+    expect(b.wake).toBeNil()
+    mock.pressBinding("OPENALLBAGS")
+    h.settle()
+    expect(b.strip:IsShown()).toBe(true)
+    mock.player:enterCombat()
+    h.settle()
+    expect(b.strip:IsShown()).toBe(false)
+    mock.player:leaveCombat()
+    h.settle()
+    expect(b.strip:IsShown()).toBe(true)
+    mock.pressBinding("OPENALLBAGS")
+    h.settle()
+    expect(b.strip:IsShown()).toBe(false)
+    editMode.enter()
+    h.settle()
+    expect(b.strip:IsShown()).toBe(true)
+    editMode.exit()
+    h.settle()
+    expect(b.strip:IsShown()).toBe(false)
+end
+
+@test("size, spacing and buttons per row change the bar at once")
+local function look()
+    h.listOf(TITANS, MONGOOSE, h.GREATER_AGILITY, 9206, 13445)
+    settings.set("consumes", "size", 40)
+    settings.set("consumes", "spacing", 4)
+    settings.set("consumes", "perRow", 4)
+    expect(h.button(1).frame:GetWidth()).toBe(40)
+    expect(h.bar().frame:GetWidth()).toBe(4 * 40 + 3 * 4)
+    expect(h.bar().frame:GetHeight()).toBe(84)
+    settings.set("consumes", "size", 999)
+    expect(h.button(1).frame:GetWidth()).toBe(40)
+end
+
+@test("its tooltip says what the item gives and what a click does")
+local function tip()
+    h.bags(MONGOOSE, 6)
+    h.listOf(MONGOOSE)
+    mock.hover(h.button(1).frame)
+    mock.advanceTime(0.5)
+    expect(tipNow.owner).toBe(h.button(1).frame)
+    expect(h.button(1).face.hovered).toBe(true)
+    mock.hover(nil)
+    expect(tipNow.owner).toBeNil()
+end
+
+@test("a theme change restyles it without a word")
+local function theme()
+    h.listOf(MONGOOSE)
+    M:Emit("SUUUI_THEME_CHANGED", "suuui")
+    h.settle()
+    expect(h.bar().frame:IsShown()).toBe(true)
+end

@@ -1,0 +1,128 @@
+-- Units/ConsumesBar/Overlay.wowlua
+-- What shows over and beside the Consumes bar while something is dragged:
+-- the note ("Drop to add: …"), the insert marker, the ghost on the cursor;
+-- and the empty bar's strip. None of them is protected: they show in a fight
+-- too.
+
+import SuuUI from "/Core/API"
+import type Text, Icon, Border from "/Core/API"
+import Dashes from "./Marks"
+
+local UI, T = SuuUI.UI, SuuUI.Tokens
+local S = T.space
+
+export type Tone = "add" | "remove" | "no" | "locked"
+type ToneStyle = { edge: string, glyph: string, color: string }
+const TONES: { [string]: ToneStyle } = {
+    add = { edge = "arcane", glyph = "plus", color = "arcane" },
+    remove = { edge = "ember", glyph = "trash", color = "ember-text" },
+    no = { edge = "ember", glyph = "alert", color = "ember-text" },
+    locked = { edge = "ember", glyph = "lock", color = "ember-text" },
+}
+
+-- A line of words on a panel of its own.
+export class Note extends Frame
+    readonly border: Border
+    readonly glyph: Texture
+    readonly label: Text
+
+    constructor(parent: Frame)
+        super(nil, parent)
+        self:SetHeight(22)
+        self:SetFrameStrata("HIGH")
+        self:EnableMouse(false)
+        UI.Fill(self, "surface-glass"):SetAllPoints()
+        self.border = UI.Border(self, "arcane")
+        self.glyph = self:CreateTexture(nil, "OVERLAY")
+        self.glyph:SetSize(12, 12)
+        self.glyph:SetPoint("LEFT", S["space-3"], 0)
+        self.label = UI.Text(self, "caption", "ink")
+        self.label:SetPoint("LEFT", self.glyph, "RIGHT", S["space-2"], 0)
+        self:Hide()
+    end
+
+    function Say(text: string, tone: Tone)
+        local t = TONES[tone]
+        if t then
+            self.border:SetColor(t.edge)
+            UI.Glyph(self.glyph, t.glyph)
+            UI.Paint(self.glyph, t.color)
+        end
+        self.label:SetColor((tone == "no" or tone == "locked") and "ember-text" or "ink")
+        self.label:SetValue(text)
+        self:SetWidth(math.ceil(self.label:GetStringWidth()) + 12 + S["space-3"] * 2 + S["space-2"])
+        self:Show()
+    end
+end
+
+-- Where a drop lands: an arcane line as high as a button, a diamond at each
+-- end.
+export class Marker extends Frame
+    constructor(parent: Frame)
+        super(nil, parent)
+        self:SetSize(2, 38)
+        self:EnableMouse(false)
+        self:SetFrameStrata("HIGH")
+        local line = UI.Fill(self, "arcane", "OVERLAY")
+        line:SetAllPoints()
+        UI.Diamond(self, 6, "arcane", "OVERLAY"):SetPoint("CENTER", self, "TOP")
+        UI.Diamond(self, 6, "arcane", "OVERLAY"):SetPoint("CENTER", self, "BOTTOM")
+        self:Hide()
+    end
+end
+
+-- The button being dragged, on the cursor.
+export class Ghost extends Frame
+    readonly icon: Icon
+
+    constructor(size: number)
+        super(nil, UIParent)
+        self:SetSize(size, size)
+        self:SetFrameStrata("TOOLTIP")
+        self:SetAlpha(0.8)
+        self:EnableMouse(false)
+        self.icon = UI.Icon(self, size)
+        self.icon:SetAllPoints(self)
+        self:Hide()
+    end
+
+    function Follow()
+        local x, y = GetCursorPosition()
+        local s = UIParent:GetEffectiveScale()
+        self:ClearAllPoints()
+        self:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x / s + 10, y / s - 12)
+    end
+end
+
+export const STRIP_HEIGHT = 30
+
+-- The empty bar: "Drag consumables here".
+export class Strip extends Frame
+    readonly edge: Dashes
+    readonly label: Text
+
+    constructor(parent: Frame)
+        super(nil, parent)
+        self:EnableMouse(false)
+        UI.Fill(self, "surface-glass"):SetAllPoints()
+        self.edge = Dashes.new(self, "gilt-line")
+        self.edge:SetShown(true)
+        local glyph = self:CreateTexture(nil, "OVERLAY")
+        glyph:SetSize(14, 14)
+        glyph:SetPoint("LEFT", S["space-3"], 0)
+        UI.Glyph(glyph, "plus")
+        UI.Paint(glyph, "gilt-text")
+        self.label = UI.Text(self, "caption", "ink-muted")
+        self.label:SetPoint("LEFT", glyph, "RIGHT", S["space-3"], 0)
+        self.label:SetValue("Drag consumables here")
+        self:Layout()
+        self:Hide()
+    end
+
+    -- Its width from its words (again after a theme change).
+    function Layout()
+        local width = math.ceil(self.label:GetStringWidth()) + 14 + S["space-3"] * 3 + S["space-2"]
+        self:SetSize(width, STRIP_HEIGHT)
+        self.edge:Layout(width, STRIP_HEIGHT)
+    end
+end
