@@ -36,6 +36,12 @@ const SPIRIT_OF_ZANZA = 20079
 const JUJU_POWER = 12451 -- Str 30
 const GREATER_STRENGTH = 9206 -- Elixir of Greater Strength (Giants before Forever): Str 25
 const ENDLESS_INTELLECT = 289082
+const RUM = 21151 -- Rumsey Rum Black Label: Sta 15
+const GREEN_GROG = 18269 -- Gordok Green Grog: Sta 10
+const STAMINA_FOOD = 3665 -- Well Fed, Sta 5
+const STAMINA_SCROLL = 10307 -- Scroll of Stamina IV: Sta 16
+const BRUTE_FORCE = 13453 -- Elixir of Brute Force: Str 18, Sta 18
+const CHILI = 12217 -- Dragonbreath Chili: a proc
 
 -- buff spells
 const MONGOOSE_BUFF = 17538
@@ -52,6 +58,13 @@ const LEADER_OF_THE_PACK = 24932 -- crit 3
 const GRACE_OF_AIR = 25360 -- Agi 89 (the totem's aura)
 const MARK_OF_THE_WILD = 9885 -- rank 7: all stats 16
 const JUJU_POWER_BUFF = 16323
+const RUM_BUFF = 25804
+const GREEN_GROG_BUFF = 22789
+const WELL_FED_STA = 1248406
+const STAMINA_SCROLL_BUFF = 12178
+const BRUTE_FORCE_BUFF = 17537
+const FORTITUDE = 10938 -- Power Word: Fortitude rank 6: Sta 70
+const CHILI_BUFF = 15852
 
 @afterEach
 local function cleanup()
@@ -262,12 +275,45 @@ local function wellFed()
     expect(c.group).toBe("wellfed")
     -- the same food's spell: its own buff
     expect(consumables.covers({ WELL_FED_AGI }, WOLF_STEAK).state).toBe("up")
-    -- an Agility Well Fed of unknown food counts as the least (Agi 1): no cover for Elixir of Agility
-    expect(consumables.covers({ WELL_FED_AGI }, AGILITY).state).toBe("missing")
-    -- the bar knows it was a Tender Wolf Steak (Agi 15)
-    local known = consumables.covers({ { spellID = WELL_FED_AGI, stats = { agi = 15 } } }, AGILITY)
-    expect(known.state).toBe("up")
-    expect(known.parts[1].by).toBe(WELL_FED_AGI)
+end
+
+@test("covers: food stacks with elixirs, scrolls and class buffs of its stat, both ways")
+local function food()
+    local steak = { spellID = WELL_FED_AGI, stats = { agi = 99 } }
+    expect(consumables.covers({ steak }, AGILITY).state).toBe("missing")
+    expect(consumables.covers({ GREATER_AGILITY_BUFF, GRACE_OF_AIR }, WOLF_STEAK).state).toBe("missing")
+    expect(consumables.covers({ FORTITUDE, STAMINA_SCROLL_BUFF, RUM_BUFF }, STAMINA_FOOD).state).toBe("missing")
+    expect(consumables.covers({ { spellID = WELL_FED_STA, stats = { sta = 99 } } }, STAMINA_SCROLL).state).toBe("missing")
+end
+
+@test("covers: alcohol stacks with everything but another alcohol")
+local function alcohol()
+    local fed = { spellID = WELL_FED_STA, stats = { sta = 99 } }
+    expect(consumables.covers({ fed, FORTITUDE, STAMINA_SCROLL_BUFF, BRUTE_FORCE_BUFF }, RUM).state).toBe("missing")
+    expect(consumables.covers({ RUM_BUFF }, RUM).by).toBe(RUM_BUFF)
+    local other = consumables.covers({ GREEN_GROG_BUFF }, RUM)
+    expect(other.state).toBe("up")
+    expect(other.group).toBe("alcohol")
+    -- and covers nothing else
+    expect(consumables.covers({ RUM_BUFF }, GREEN_GROG).state).toBe("up")
+    expect(consumables.covers({ { spellID = RUM_BUFF, stats = { sta = 99 } } }, STAMINA_SCROLL).state).toBe("missing")
+    expect(consumables.covers({ { spellID = RUM_BUFF, stats = { sta = 99 } } }, BRUTE_FORCE).state).toBe("missing")
+end
+
+@test("covers: a scroll goes under its class buff, not under other consumables, and covers none of them")
+local function scrolls()
+    local c = consumables.covers({ FORTITUDE }, STAMINA_SCROLL)
+    expect(c.state).toBe("up")
+    expect(c.parts[1].by).toBe(FORTITUDE)
+    expect(consumables.covers({ BRUTE_FORCE_BUFF }, STAMINA_SCROLL).state).toBe("missing")
+    expect(consumables.covers({ { spellID = STAMINA_SCROLL_BUFF, stats = { sta = 99 } } }, BRUTE_FORCE).state).toBe("missing")
+end
+
+@test("Dragonbreath Chili: a buff without a stat, up only by its own")
+local function chili()
+    expect((consumables.info(CHILI) or {}).kind).toBe("buff")
+    expect(consumables.covers({ CHILI_BUFF }, CHILI).state).toBe("up")
+    expect(consumables.covers({ WELL_FED_STR, RUM_BUFF }, CHILI).state).toBe("missing")
 end
 
 @test("covers: an item without a buff, or no item, is never covered")

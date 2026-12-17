@@ -7,8 +7,11 @@
 -- item would (covers).
 --
 -- The rule (Docs/plans/consumes-stacking.md): one flask, one Well Fed, one
--- Zanza potion, one Blasted Lands buff at a time; past that, per stat the
--- strongest effect counts, effect by effect, so an item whose every stat is
+-- alcohol, one Zanza potion, one Blasted Lands buff at a time. Food and
+-- alcohol stack with everything else, the same stat too; a scroll only
+-- shares its stat with class buffs and other scrolls. Between the others
+-- (elixirs, flasks, jujus …, and class buffs) per stat the strongest effect
+-- counts, effect by effect, so an item whose every stat is
 -- given at least as strongly by another buff does nothing ("up": the bar
 -- needn't ask for it), and one with only some of them given is "partly"
 -- covered (the bar counts it as up; the tooltip says which stat and by what).
@@ -50,7 +53,7 @@ export function isVariable(spellID: number): boolean
 end
 
 -- The group a buff spell keeps to one at a time: "flask", "wellfed",
--- "zanza", "blasted"; nil for none.
+-- "alcohol", "zanza", "blasted"; nil for none.
 export function groupOf(spellID: number): string?
     return consumables.groups[spellID]
 end
@@ -101,6 +104,18 @@ local function normalize(active: (number | ActiveBuff)[]): ActiveBuff[]
     return out
 end
 
+-- Whether a buff's stats count against those of an item whose buff comes
+-- from `mine` (food, alcohol, scroll; nil: any other consumable).
+local function sharesStats(mine: string?, spellID: number): boolean
+    local theirs: string? = consumables.source[spellID]
+    if mine == "food" or mine == "alcohol" then
+        return false
+    elseif mine == "scroll" then
+        return theirs == "scroll" or theirs == "class"
+    end
+    return theirs == nil or theirs == "class"
+end
+
 -- Whether the buffs you have give what an item would. active: the spell IDs
 -- of your buffs (or { spellID, stats }). An item without a buff (a potion to
 -- drink, a stone, a weapon's enchant: the bar reads that from the weapon) is
@@ -139,11 +154,15 @@ export function covers(active: (number | ActiveBuff)[], itemID: number): Cover
         end
     end
     -- stat by stat: the strongest other buff that gives at least as much
+    local mine: string? = nil
+    for _, s in ipairs(item.buffs) do
+        mine = mine or consumables.source[s]
+    end
     local covered = 0
     for _, p in ipairs(parts) do
         for _, b in ipairs(buffs) do
             local amount = b.stats and b.stats[p.stat]
-            if amount and amount >= p.amount and (not p.byAmount or amount > p.byAmount) then
+            if amount and sharesStats(mine, b.spellID) and amount >= p.amount and (not p.byAmount or amount > p.byAmount) then
                 p.by, p.byAmount = b.spellID, amount
             end
         end

@@ -108,6 +108,14 @@ Hotfix of 2026-12-11 (forum post by the community manager): "All stat-increase E
 
 Design consequence: "counts as up when any buff that doesn't stack with its item is active" works for single-signature items. For a **multi-signature** item (Mongoose = Agi + crit, Phalanx = health + armor, Cunning, Ferocity, Grizzly, Owl, Sages, Whale, Brute Force, Spirit of Zanza, Wicked Regeneration), the game keeps the aura and zeroes only the covered part. So "up" should mean: its own aura is active, or **every** one of its signatures is covered by an active buff of at least equal value. If only some are covered, it is "partly covered". Same-stat class buffs (Arcane Intellect, Divine Spirit, Fortitude, Mark of the Wild's 29:-1) count as cover too. The user excluded class buffs from the bar, not from the rule.
 
+## Confirmed in the game (2026-12-17, by the user)
+
+These replace the guesses above and are the rule in `src/Core/Consumables.wowlua`:
+- **Food** stacks with elixirs and scrolls of the same stat. Only another Well Fed replaces it.
+- **Alcohol** (Rumsey Rum Black Label) stacks with Stamina food, Power Word: Fortitude and Stamina scrolls. Only another alcohol replaces it (the list: `tools/data/consumables_rules.tsv`).
+- **Scroll of Stamina** doesn't stack with the priest's Power Word: Fortitude; other consumables don't affect it. The bar takes the other scrolls to work the same way with their class buffs (not confirmed for each).
+- Elixirs: different ones stack, two of the same stat don't.
+
 ## What the data can derive
 
 Can (H):

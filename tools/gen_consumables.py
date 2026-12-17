@@ -14,7 +14,8 @@
 #   * group: one at a time, whatever the stats (flask: the tooltip's "only
 #     have the effect of one flask"; wellfed: SpellLabel 4697, Forever's mark
 #     on every Well Fed spell; zanza: "one Zanza potion"; blasted: the Blasted
-#     Lands buffs' shared 1-hour cooldown, category 103); a weapon's hand is
+#     Lands buffs' shared 1-hour cooldown, category 103; alcohol: by hand,
+#     tools/data/consumables_rules.tsv); a weapon's hand is
 #     the bar's own (one temporary enchant per hand)
 #   * cd: a shared cooldown (potion: category 4, 2 min; stone: 1153,
 #     healthstones, runes and the mana gems, 2 min; bandage: 150; blasted)
@@ -26,6 +27,9 @@
 #     that count as cover (tools/data/consumables_cover.tsv, by name: every
 #     rank a player class casts); variable[spellID]: a Well Fed spell whose
 #     amount comes from the food (buffs holds the least of its foods)
+#   * source[spellID]: where a buff comes from when that decides what it
+#     stacks with (Core/Consumables has the rule): food, alcohol, scroll,
+#     class (a class buff); none for elixirs and every other consumable
 #   * warn: when the bar warns, by kind (WARN below)
 # Durations are not kept: the hotfix of 2026-12-11 made the 30-minute
 # elixirs 1 hour without a client change, so the bar reads the live aura.
@@ -246,6 +250,11 @@ def effect_signature(use_spell):
 
 def text(spell): return spellText.get(spell, '')
 
+rules = {}
+for r in tsv(os.path.join(HERE, 'data', 'consumables_rules.tsv')):
+    if itemName.get(r['item']) != r['name']: sys.exit('gen_consumables: item %s is %r, not %r' % (r['item'], itemName.get(r['item']), r['name']))
+    rules[int(r['item'])] = r['rule']
+
 entries = {}
 skipped = collections.Counter()
 for item, us in uses.items():
@@ -310,7 +319,7 @@ for item, us in uses.items():
             sig, strength = (kind, 'effects', kinds, COOLDOWN.get(cat)), total
         else:
             if not bs: skipped['no buff (%s)' % kind] += 1; continue
-            if kind in ('buff', 'scroll') and not any(known(k) for _, st in bs for k in st):
+            if kind in ('buff', 'scroll') and rules.get(n) != 'proc' and not any(known(k) for _, st in bs for k in st):
                 skipped['no stat (%s)' % kind] += 1; continue
             if quest and kind != 'buff': skipped['quest item'] += 1; continue
             e['buffs'] = [int(s) for s, _ in bs]
@@ -333,6 +342,8 @@ for item, us in uses.items():
             e['group'] = 'zanza'
         elif cat == '103':
             e['group'] = 'blasted'
+        elif rules.get(n) == 'alcohol':
+            e['group'] = 'alcohol'
     e['kind'] = kind
     if COOLDOWN.get(cat): e['cd'] = COOLDOWN[cat]
     e['_sig'] = sig
@@ -386,6 +397,16 @@ for n, e in entries.items():
 for s, ls in labels.items():
     if WELL_FED_LABEL in ls: groups.setdefault(int(s), 'wellfed')
 
+# Where a buff comes from, when that decides what it stacks with.
+source = {s: {'wellfed': 'food', 'alcohol': 'alcohol'}[g] for s, g in groups.items() if g in ('wellfed', 'alcohol')}
+for n, e in entries.items():
+    if e['kind'] == 'scroll':
+        for s in e.get('buffs', []): source.setdefault(s, 'scroll')
+for n, e in entries.items():
+    for s in e.get('buffs', []):
+        if source.get(s) == 'scroll' and e['kind'] != 'scroll': sys.exit('gen_consumables: buff %d is a scroll\'s and item %d\'s (%s)' % (s, n, e['_name']))
+item_buffs = set(buffs)
+
 cover = 0
 for r in tsv(os.path.join(HERE, 'data', 'consumables_cover.tsv')):
     want = CLASS_SET[r['class']]
@@ -396,6 +417,7 @@ for r in tsv(os.path.join(HERE, 'data', 'consumables_cover.tsv')):
         st = {k: v for k, v in st.items() if not k.startswith('spell:')}
         if not st: continue
         buffs.setdefault(int(s), st); found += 1
+        if int(s) not in item_buffs: source[int(s)] = 'class'
     if not found: sys.exit('gen_consumables: no spell for the cover buff %r' % r['name'])
     cover += found
 
@@ -428,6 +450,7 @@ w('--   items[itemID] = { kind, buffs = { spellID }, stats = { [stat] = amount }
 w('--     copies share one), stacks (an aura that stacks up to N times), school (protection potions),')
 w('--     weapon = { enchant (GetWeaponEnchantInfo\'s ID), hands ("both" or "main"), mask (weapon subclasses; 0 any) } }')
 w('--   buffs[spellID] = { [stat] = amount }; variable[spellID]: its amount is the food\'s (buffs: the least)')
+w('--   source[spellID] = food, alcohol, scroll or class: what the buff stacks with goes by it (others: none)')
 w('--   groups[spellID] = group of the buff; chains[n] = { itemID, ... } best first; warn[kind] = seconds')
 w('--   stats: str agi sta int spi (29), pct.* (80), tpct.* (137), health, mana, armor, res.<school>, sp,')
 w('--   sp.<school>, heal, mp5, hp5, ap, rap, crit, spellcrit, hit, spellhit, defense, absorb.<school>, ...;')
@@ -452,6 +475,7 @@ w('    items: { [number]: ConsumableItem },')
 w('    buffs: { [number]: ConsumableStats },')
 w('    variable: { [number]: boolean },')
 w('    groups: { [number]: string },')
+w('    source: { [number]: string },')
 w('    chains: number[][],')
 w('    warn: { [string]: number },')
 w('}')
@@ -470,6 +494,9 @@ for s in sorted(variable): w('        [%d] = true,' % s)
 w('    },')
 w('    groups = {')
 for s in sorted(groups): w('        [%d] = %s,' % (s, lua_str(groups[s])))
+w('    },')
+w('    source = {')
+for s in sorted(source): w('        [%d] = %s,' % (s, lua_str(source[s])))
 w('    },')
 w('    chains = {')
 for c in chains: w('        { %s },' % ', '.join(map(str, c)))
