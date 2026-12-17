@@ -19,6 +19,7 @@ import * as pixel from "/Core/Pixel"
 import * as rolePresets from "/Core/RolePresets"
 import * as rulesets from "/Core/Rulesets"
 import * as realm from "/Core/Realm"
+import * as writs from "/Core/Writs"
 import * as consumables from "/Core/Consumables"
 import type ConsumableItem as ConsumableItemType, ConsumableStats as ConsumableStatsType, ConsumableWeapon as ConsumableWeaponType from "/Data/Consumables"
 import * as prices from "/Core/Prices"
@@ -118,6 +119,11 @@ import type RecipeSource from "/Data/RecipeSources"
 import type FlightPaths from "/Data/FlightPaths"
 import type MapOverlays from "/Data/MapOverlays"
 import * as data from "/Core/Data"
+import * as lootCore from "/Core/Loot"
+import * as lootCatalog from "/Core/Loot/Catalog"
+import type LootCatalog as LootCatalogType, LootItemInfo as LootItemInfoType, LootSource as LootSourceType from "/Core/Loot/Catalog"
+import type LootWho as LootWhoType, LootSearchResult as LootSearchResultType, LootMaterial as LootMaterialType from "/Core/Loot/Catalog"
+import type LootInstance, LootBoss, LootProfession, LootFaction, LootRank, LootSet from "/Data/LootTables"
 import auraCatalog from "/Data/AuraCatalog"
 import classTalents, ClassTalent from "/Data/Talents"
 import defensives from "/Data/Defensives"
@@ -295,6 +301,8 @@ API.Services = {
     FLIGHT_MAP = serviceKeys.FLIGHT_MAP,
     LEDGER = serviceKeys.LEDGER,
     BLESSINGS = serviceKeys.BLESSINGS, -- 0.51
+    LOOT_BROWSER = serviceKeys.LOOT_BROWSER, -- 0.53
+    WISHLIST = serviceKeys.WISHLIST, -- 0.53
     MARKS = serviceKeys.MARKS,
     MOUSE_BINDINGS = serviceKeys.MOUSE_BINDINGS,
     NOTIFICATIONS = serviceKeys.NOTIFICATIONS,
@@ -1262,6 +1270,8 @@ end
 -- already?), Prepare(done?, key?) (a few steps a frame, then done()),
 -- Then(done, key?) (done() once whoever builds it is done), Until(has)
 -- (built only until has(t) holds), Get() (all of it now: the functions below)
+-- 0.53: LootTables, the loot catalog's (Data/LootTables, made by
+-- tools/gen_loot.py; its layout is in its header)
 API.Data = {
     QuestStarts = data.questStarts,
     MapPlaces = data.mapPlaces,
@@ -1269,6 +1279,7 @@ API.Data = {
     RecipeSources = data.recipeSources,
     FlightPaths = data.flightPaths,
     MapOverlays = data.mapOverlays,
+    LootTables = data.lootTables,
 }
 function API.QuestStarts(): QuestStarts
     return data.questStarts:Get()
@@ -1445,7 +1456,18 @@ function API.MovedCharKey(charKey: string): string?
     return realm.movedKey(charKey)
 end
 
--- 0.53: Forever's consumables (Core/Consumables, Data/Consumables from the
+-- 0.53: Craftsman's Writs (Core/Writs): the quest a writ's item starts
+-- (nil: no writ; QuestieDB's data), and whether this character has turned
+-- a quest in (nil: the game didn't say, or said it secretly). A writ can be
+-- turned in once per character.
+function API.WritQuest(itemID: number): number?
+    return writs.writQuest(itemID)
+end
+function API.IsQuestCompleted(questID: number): boolean?
+    return writs.isQuestCompleted(questID)
+end
+
+-- 0.54: Forever's consumables (Core/Consumables, Data/Consumables from the
 -- client tables: tools/update_consumables.sh), for the Consumes bar and
 -- plugins: what an item is, a buff's stats, the groups kept to one at a
 -- time, ranks, and whether the buffs you have give what an item would
@@ -1587,6 +1609,131 @@ API.Prices = {
     end,
 }
 
+--------------------------------------------------------------------------------
+-- 0.53: the loot catalog (Core/Loot): what drops where, from SuuUI's loot
+-- tables, owned by no module (the loot browser, the wishlist and the loot
+-- sources read it). Built on first use: until Ready, every query answers
+-- nothing (nil, an empty list); Prepare(done) builds it a few steps a frame.
+--------------------------------------------------------------------------------
+
+API.Loot = {
+    -- the standings a faction's items ask, by the data's number (0 Hated …
+    -- 7 Exalted)
+    STANDINGS = lootCatalog.STANDINGS,
+    Ready = function(): boolean
+        return lootCore.ready()
+    end,
+    -- built a few steps a frame, then done() (at once when it is); one
+    -- call per key waits
+    Prepare = function(done: (() -> ())?, key: string?)
+        lootCore.prepare(done, key)
+    end,
+    -- the catalog itself (nil: not built): the same queries as methods,
+    -- for code that reads much of it (the loot browser)
+    Catalog = function(): LootCatalogType?
+        return lootCore.catalog()
+    end,
+    -- you, for "can use": { class, classID, raceID }
+    Player = function(): LootWhoType
+        return lootCore.player()
+    end,
+    -- an item's facts: name, quality, inventory type, class and subclass,
+    -- item and required level, class and race masks, set
+    Item = function(itemID: number): LootItemInfoType?
+        return lootCore.item(itemID)
+    end,
+    -- the name and quality the tables lack asked of the game, once; done(id)
+    -- when they came. Whether both are known now
+    Ask = function(itemID: number, done: ((id: number) -> ())?): boolean
+        return lootCore.ask(itemID, done)
+    end,
+    -- whether `who` (nil: you) can use it: its class and race masks, the
+    -- class's armour and weapons
+    Usable = function(itemID: number, who: LootWhoType?): boolean
+        return lootCore.usable(itemID, who)
+    end,
+    -- where it comes from: { kind = "boss" | "shared" | "trash" | "craft" |
+    -- "faction" | "pvp", inst, boss, prof, skill, faction, standing, rank }
+    Sources = function(itemID: number): LootSourceType[]
+        local c = lootCore.catalog()
+        return c and c:Sources(itemID) or {}
+    end,
+    -- the same in a few words: "Onyxia · Onyxia's Lair" (nil: not known)
+    Where = function(itemID: number): string?
+        local c = lootCore.catalog()
+        return c and c:Where(itemID) or nil
+    end,
+    -- items by name, instances by name, a boss's or an item's
+    Search = function(query: string): LootSearchResultType
+        local c = lootCore.catalog()
+        return c and c:Search(query) or { items = {}, counts = {}, instances = {}, elsewhere = 0 }
+    end,
+    Instances = function(): LootInstance[]
+        local c = lootCore.catalog()
+        return c and c:Instances() or {}
+    end,
+    Instance = function(key: string): LootInstance?
+        local c = lootCore.catalog()
+        return c and c:Instance(key) or nil
+    end,
+    -- the instance of a map (GetInstanceInfo's eighth return)
+    InstanceAt = function(mapID: number): LootInstance?
+        local c = lootCore.catalog()
+        return c and c:InstanceAt(mapID) or nil
+    end,
+    -- the boss a creature is, and its instance
+    BossOf = function(npcID: number): (LootBoss?, LootInstance?)
+        local c = lootCore.catalog()
+        if not c then
+            return nil, nil
+        end
+        return c:BossOf(npcID)
+    end,
+    -- every item of an instance, each once: its bosses', the shared, the trash
+    InstanceItems = function(inst: LootInstance): number[]
+        return lootCatalog.instanceItems(inst)
+    end,
+    -- an instance's recommended levels (nil: none known)
+    Levels = function(inst: LootInstance): (number?, number?)
+        local c = lootCore.catalog()
+        if not c then
+            return nil, nil
+        end
+        return c:Levels(inst)
+    end,
+    Professions = function(): LootProfession[]
+        local c = lootCore.catalog()
+        return c and c:Professions() or {}
+    end,
+    -- what a crafted item takes, { { id, count } }: its lowest-skill
+    -- recipe's materials (in `profession`, by name, when given); nil: not
+    -- crafted (there), nothing known, or not built
+    Materials = function(itemID: number, profession: string?): LootMaterialType[]?
+        local c = lootCore.catalog()
+        return c and c:Materials(itemID, profession) or nil
+    end,
+    Factions = function(): LootFaction[]
+        local c = lootCore.catalog()
+        return c and c:Factions() or {}
+    end,
+    Ranks = function(): LootRank[]
+        local c = lootCore.catalog()
+        return c and c:Ranks() or {}
+    end,
+    Set = function(setID: number): LootSet?
+        local c = lootCore.catalog()
+        return c and c:Set(setID) or nil
+    end,
+    -- a vendor's name and zone
+    Vendor = function(npcID: number): (string?, string?)
+        local c = lootCore.catalog()
+        if not c then
+            return nil, nil
+        end
+        return c:Vendor(npcID)
+    end,
+}
+
 -- 0.48: what each of your characters holds, and where (Core/Holdings): per
 -- character key and place ("bags", "bank", "mail", "auctions") the items,
 -- which are soulbound, the money there, when it was read. The modules that
@@ -1708,6 +1855,13 @@ export type AuctionHouseService = serviceKeys.AuctionHouseService
 export type AuctionPrice = serviceKeys.AuctionPrice
 -- Core/Prices (0.48)
 export type PriceLook = PriceLookType
+-- 0.53: the loot catalog's
+export type LootCatalog = LootCatalogType
+export type LootItemInfo = LootItemInfoType
+export type LootSource = LootSourceType
+export type LootWho = LootWhoType
+export type LootSearchResult = LootSearchResultType
+export type LootMaterial = LootMaterialType
 -- Core/Holdings (0.48)
 export type Holding = HoldingType
 export type AutoQuestsService = serviceKeys.AutoQuestsService
@@ -1725,6 +1879,9 @@ export type FlightMapService = serviceKeys.FlightMapService
 export type FoundFire = serviceKeys.FoundFire
 export type LedgerService = serviceKeys.LedgerService
 export type BlessingsService = serviceKeys.BlessingsService
+export type LootBrowserService = serviceKeys.LootBrowserService
+export type WishlistService = serviceKeys.WishlistService
+export type WishOwner = serviceKeys.WishOwner
 export type LedgerOpenOptions = serviceKeys.LedgerOpenOptions
 export type LedgerUnder = serviceKeys.LedgerUnder
 export type LedgerScan = serviceKeys.LedgerScan
@@ -1920,6 +2077,7 @@ export type Panel = panel.Panel
 export type ScrollArea = panel.ScrollArea
 export type SectionHeader = panel.SectionHeader
 export type WindowFrame = panel.WindowFrame
+export type WindowTab = panel.WindowTab -- 0.53
 -- UI/Pickers
 export type AnchorPicker = pickers.AnchorPicker
 export type ChipOption = pickers.ChipOption
@@ -2013,6 +2171,7 @@ export type TimelineEvent = timeline.TimelineEvent
 -- UI/Tooltip
 export type TooltipData = tooltip.TooltipData
 export type TooltipLine = tooltip.TooltipLine
+export type TooltipFrame = tooltip.TooltipFrame
 export type TooltipSource = tooltip.TooltipSource
 -- UI/UnitFrame
 export type GroupDefensives = unitFrame.GroupDefensives

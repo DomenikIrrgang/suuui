@@ -4,8 +4,27 @@
 
 ### New
 
+- For plugin authors (API 0.54): Forever's consumables as data (`SuuUI.Consumables`): what an item is (flask, elixir, food, potion, stone, oil, …), the buffs it gives and their stats, the ones kept to one at a time (flasks, Well Fed, Zanza, Blasted Lands), shared cooldowns, ranks to fall back to, and whether the buffs you have already give what an item would.
+
+## 0.28.0 (2026-12-16)
+
+### New
+
+- Loot browser (the chest on the micro menu, after Collections; or /suu loot, or a key you set under Key Bindings › SuuUI): every dungeon and raid in the game as cards, grouped into Dungeons and Raids, each with its bosses' loot, the loot most bosses share and the trash's, and a list to jump to a boss. Tabs for what the professions make (one profession at a time, chosen at the side and starting on your own, by skill; each item with the materials it takes, and on its tooltip how many of them you have; a search of its own across every profession), what factions sell (by standing), the PvP ranks' items and the item sets, each one faction, rank or set at a time, chosen at the side. Search for an item, a boss or an instance; "Usable by me" shows only what your class can wear and wield. Where nothing is known yet it says so. No drop chances.
+- Wishlist (a module of its own, Settings › World › Wishlist): the star on an item in the loot browser (or its right-click menu) puts it on your wishlist, per character or one list for all your characters. The loot browser's Wishlist tab groups the items by where they drop, and shows your other characters' lists. A check marks items you have (worn, in your bags or bank). Entering an instance where wishlist items drop shows a note and a diamond on the loot browser's button, and their loot rolls get a gilt star; both work with the loot browser off.
+- Loot sources (a module of its own, Settings › World › Loot sources): where an item drops (the boss and instance), who makes or sells it, its PvP rank, its set and the wishlist star, under the game's own lines of every item tooltip. Each line can be turned off; it works with the loot browser off.
+- For plugin authors (API 0.53): the loot catalog (`SuuUI.Loot`: what drops where, an item's sources, a crafted item's materials, the search, "can use"; always there, whichever loot modules are on), the loot browser's service (`SuuUI.Services.LOOT_BROWSER`), the wishlist's (`SuuUI.Services.WISHLIST`) and `SUUUI_WISHLIST_CHANGED`, the `lootItem` menu, the loot tables (`SuuUI.Data.LootTables`) and the loot roll tray's wishlist mark.
 - Tooltips: a Craftsman's Writ's tooltip says whether this character has already turned it in, beside the writ's tier ("Artisan … Not completed" in green, "Completed" in red; at the bottom of the tooltip when the tier line isn't there), now that each writ can be completed only once. It shows wherever the writ's tooltip does: your bags, the auction house (SuuUI's window too), chat links, merchants, mail and loot. Settings › General › Tooltips › Writ completion turns it off.
-- For plugin authors (API 0.53): Forever's consumables as data (`SuuUI.Consumables`): what an item is (flask, elixir, food, potion, stone, oil, …), the buffs it gives and their stats, the ones kept to one at a time (flasks, Well Fed, Zanza, Blasted Lands), shared cooldowns, ranks to fall back to, and whether the buffs you have already give what an item would.
+- Auction house: the Writs list can show only the writs this character hasn't turned in yet, or only the ones it has (All · Not completed · Completed, beside the tiers). A writ the game doesn't say anything about shows only under All. Your choice stays while you play, also when you search and come back to the Writs.
+- Auction house: the Writs list has a Max profit column: the most the writ's quest can pay for its tier (Journeyman 1g, Expert 2g 50s, Artisan 6g) minus what the writ and the requested item cost, in green, or in red with a minus when even the best reward wouldn't cover them. Click its header to see the most profitable writs first; writs whose item isn't listed, or whose tier isn't known yet, come last.
+- For plugin authors (API 0.53): `SuuUI.WritQuest(itemID)` tells which quest a Craftsman's Writ starts, and `SuuUI.IsQuestCompleted(questID)` whether this character has turned a quest in.
+- For plugin authors (API 0.53): aura groups can go by who cast an aura: `isFromPlayerOrPlayerPet` among the engine's flags (`false`: cast by an NPC).
+
+### Changed
+
+- Raid and party frames: with Debuffs on Typed and crowd control (the default), your frames and your group's now also show the typeless debuffs that monsters and bosses put on you, such as boss mechanics, bleeds and healing reductions. They come first among a frame's debuffs, so debuffs you can remove never push a mechanic out (a removable one that doesn't fit still shows by the frame's debuff-type border and badge). Typeless debuffs that players cast, such as Forbearance and Weakened Soul, still stay off.
+- Raid, party and unit frames: the state's word at the end of a frame's name row (Magic, Curse, Poison, Disease, Warded, Aggro) is off by default; the frame's coloured border and glow still show the state, and the name gets the room. Badge text, next to Debuff badges in each frame's settings, brings the words back.
+- Boss debuffs: marks the frame with its ring and corner triangle only. The debuff's icon no longer goes first among the frame's debuffs with a thicker edge; it shows among them like any other.
 
 ## 0.27.0 (2026-12-13)
 

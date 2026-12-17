@@ -1,0 +1,514 @@
+-- Units/LootBrowser/Book.wowlua
+-- A page of the instance book drawn (design board "Loot browser · B"): the
+-- page's entries (Pages) in one scrolling list that makes only what is in
+-- sight (UI.VirtualList: Blackrock Depths' 21 bosses, the sets' hundreds),
+-- and for a page with an index, the index at the left: "Jump to", a line
+-- per section (its wishlist count, "no data" where nothing is known; a
+-- wing's name over its bosses' lines, set in under it), the one you are
+-- reading marked (an arcane edge on arcane-soft); a click scrolls there.
+-- An index that chooses (Crafting's professions, "Professions") marks the
+-- one chosen, and a click hands it to the window, which shows that page
+-- instead. The rows: a group's head ("Dungeons · 9", a wing's
+-- "Undergrove · 3 bosses"), a section's head (a boss: its name and line;
+-- on the wishlist an instance's, gilt, a click opens its page), a part's
+-- head (a skill band, a standing), a row of tiles (on Crafting, taller:
+-- their materials) or cards, "No loot known yet", a note.
+
+import SuuUI from "/Core/API"
+import type VirtualList, Text from "/Core/API"
+import type BookEntry, BookPage, IndexEntry from "./Pages"
+import TileRow from "./Tile"
+import * as tile from "./Tile"
+import type TileHost from "./Tile"
+import CardRow from "./Card"
+import type CardHost from "./Card"
+
+local UI, T = SuuUI.UI, SuuUI.Tokens
+local S = T.space
+
+-- tiles and cards to a row
+export const TILES = 4
+export const CARDS = 5
+export const INDEX_W = 204
+local INDEX_ROW = 24
+local INDEX_HEAD = 22
+
+-- What the book tells the window besides its tiles and cards: a section
+-- head that opens an instance's page (the wishlist's), an index line that
+-- chooses what the page shows (a profession).
+export interface BookHost extends TileHost, CardHost
+    function BookOpen(key: string)
+    function BookPick(value: string)
+end
+
+-- A group's head on the grid: caption ink-muted over a gilt-faint rule.
+class GroupRow extends Frame
+    readonly label: Text
+
+    constructor(parent: Frame)
+        super(nil, parent)
+        self:SetHeight(22)
+        self.label = UI.Text(self, "caption", "ink-muted")
+        self.label:SetPoint("BOTTOMLEFT", 0, 4)
+        local rule = UI.Fill(self, "gilt-faint", "ARTWORK")
+        rule:SetHeight(1)
+        rule:SetPoint("BOTTOMLEFT", 0, 1)
+        rule:SetPoint("BOTTOMRIGHT", 0, 1)
+    end
+end
+
+-- A section's head: the name (a boss in unit-name ink; an instance on the
+-- wishlist in header gilt, a click opens it), its line, the rule under it.
+export class HeadRow extends Button
+    readonly book: Book
+    readonly label: Text
+    readonly line: Text
+    readonly rule: Texture
+    entry?: BookEntry
+
+    constructor(parent: Frame, book: Book)
+        super(nil, parent)
+        self.book = book
+        self:SetHeight(28)
+        self.label = UI.Text(self, "unit-name", "ink")
+        self.label:SetPoint("BOTTOMLEFT", 0, 5)
+        self.line = UI.Text(self, "caption", "ink-muted")
+        self.line:SetJustifyH("LEFT")
+        self.line:SetWordWrap(false)
+        self.line:SetPoint("BOTTOMLEFT", self.label, "BOTTOMRIGHT", S["space-5"], 1)
+        self.line:SetPoint("RIGHT", self, "RIGHT", 0, 0)
+        self.rule = UI.Fill(self, "gilt-faint", "ARTWORK")
+        self.rule:SetHeight(1)
+        self.rule:SetPoint("BOTTOMLEFT", 0, 1)
+        self.rule:SetPoint("BOTTOMRIGHT", 0, 1)
+        self:SetScript("OnEnter", function()
+            local e = self.entry
+            if e and e.open then
+                UI.Paint(self.label, "gilt")
+                UI.ShowTooltip(self, { title = e.text, description = "Click: open its page." })
+            end
+        end)
+        self:SetScript("OnLeave", function()
+            UI.HideTooltip()
+            local e = self.entry
+            if e and e.open then
+                UI.Paint(self.label, "gilt-text")
+            end
+        end)
+        self:SetScript("OnClick", function()
+            local e = self.entry
+            local key = e and e.open
+            if key then
+                self.book.host:BookOpen(key)
+            end
+        end)
+    end
+
+    function SetData(e: BookEntry)
+        self.entry = e
+        local open = e.open ~= nil
+        self.label:SetStyle(open and "header" or "unit-name")
+        self.label:SetColor(open and "gilt-text" or "ink")
+        self.label:SetValue(e.text or "")
+        self.line:SetValue(e.line or "")
+        self:EnableMouse(open)
+    end
+end
+
+-- A part's head inside a section (a skill band, a standing).
+class SubRow extends Frame
+    readonly label: Text
+
+    constructor(parent: Frame)
+        super(nil, parent)
+        self:SetHeight(24)
+        self.label = UI.Text(self, "caption", "gilt-text")
+        self.label:SetPoint("BOTTOMLEFT", 0, 5)
+    end
+end
+
+-- "No loot known yet": the chest, faint; the words muted.
+class NoneRow extends Frame
+    readonly label: Text
+
+    constructor(parent: Frame)
+        super(nil, parent)
+        self:SetHeight(26)
+        local chest = self:CreateTexture(nil, "ARTWORK")
+        UI.Glyph(chest, "chest")
+        UI.Paint(chest, "ink-faint")
+        chest:SetSize(13, 13)
+        chest:SetPoint("LEFT", 0, 0)
+        self.label = UI.Text(self, "caption", "ink-muted")
+        self.label:SetPoint("LEFT", chest, "RIGHT", S["space-3"], 0)
+    end
+end
+
+-- A note: sunk, a gilt-faint edge, the amber alert, the words.
+class NoteRow extends Frame
+    readonly label: Text
+
+    constructor(parent: Frame)
+        super(nil, parent)
+        self:SetHeight(46)
+        local box = CreateFrame("Frame", nil, self)
+        box:SetPoint("TOPLEFT", 0, -4)
+        box:SetPoint("BOTTOMRIGHT", 0, 4)
+        UI.Fill(box, "surface-sunk", "BACKGROUND"):SetAllPoints()
+        UI.Border(box, "gilt-faint")
+        local alert = box:CreateTexture(nil, "ARTWORK")
+        UI.Glyph(alert, "alert")
+        UI.Paint(alert, "amber")
+        alert:SetSize(13, 13)
+        alert:SetPoint("TOPLEFT", S["space-4"], -S["space-3"] - 1)
+        self.label = UI.Text(box, "caption", "ink-muted")
+        self.label:SetJustifyH("LEFT")
+        self.label:SetJustifyV("TOP")
+        self.label:SetWordWrap(true)
+        self.label:SetMaxLines(2)
+        self.label:SetPoint("TOPLEFT", alert, "TOPRIGHT", S["space-3"], 0)
+        self.label:SetPoint("RIGHT", box, "RIGHT", -S["space-4"], 0)
+    end
+end
+
+-- An index line.
+export class IndexRow extends Button
+    readonly book: Book
+    readonly bg: Texture
+    readonly edge: Texture
+    readonly label: Text
+    readonly star: Texture
+    readonly wish: Text
+    readonly none: Text
+    entry?: IndexEntry
+
+    constructor(parent: Frame, book: Book)
+        super(nil, parent)
+        self.book = book
+        self:SetHeight(INDEX_ROW)
+        self.bg = UI.Fill(self, "arcane-soft", "BACKGROUND")
+        self.bg:SetAllPoints()
+        self.edge = UI.Fill(self, "arcane", "ARTWORK")
+        self.edge:SetWidth(2)
+        self.edge:SetPoint("TOPLEFT")
+        self.edge:SetPoint("BOTTOMLEFT")
+        self.wish = UI.Text(self, "caption", "gilt-text")
+        self.wish:SetPoint("RIGHT", -S["space-3"], 0)
+        self.star = self:CreateTexture(nil, "ARTWORK")
+        UI.Glyph(self.star, "star")
+        UI.Paint(self.star, "gilt-text")
+        self.star:SetSize(11, 11)
+        self.star:SetPoint("RIGHT", self.wish, "LEFT", -2, 0)
+        self.none = UI.Text(self, "micro", "ink-faint")
+        self.none:SetPoint("RIGHT", -S["space-3"], 0)
+        self.none:SetValue("no data")
+        self.label = UI.Text(self, "body", "ink")
+        self.label:SetJustifyH("LEFT")
+        self.label:SetWordWrap(false)
+        self:SetScript("OnEnter", function()
+            if not self.bg:IsShown() then
+                UI.Paint(self.label, "gilt-text")
+            end
+        end)
+        self:SetScript("OnLeave", function()
+            self:Draw()
+        end)
+        self:SetScript("OnClick", function()
+            local e = self.entry
+            if e then
+                self.book:Choose(e)
+            end
+        end)
+    end
+
+    function Draw()
+        local e = self.entry
+        UI.Paint(self.label, (e and e.none) and "ink-muted" or "ink")
+    end
+
+    function SetData(e: IndexEntry, selected: boolean)
+        self.entry = e
+        self.bg:SetShown(selected)
+        self.edge:SetShown(selected)
+        self.label:SetValue(e.label)
+        -- (a wing's boss: set in under the wing's name)
+        self.label:SetPoint("LEFT", S["space-3"] + 2 + (e.indent and S["space-4"] or 0), 0)
+        local wish = e.wish or 0
+        self.wish:SetShown(wish > 0)
+        self.star:SetShown(wish > 0)
+        self.wish:SetValue(tostring(wish))
+        self.none:SetShown(e.none == true and wish == 0)
+        local right: Region = wish > 0 and self.star or (e.none and self.none or self)
+        self.label:SetPoint("RIGHT", right, right == self and "RIGHT" or "LEFT", -S["space-3"], 0)
+        self:Draw()
+    end
+end
+
+-- A wing's name in the index, over its bosses' lines: caption gilt-text,
+-- as a part's head in the book (nothing to choose).
+export class IndexHeadRow extends Frame
+    readonly label: Text
+
+    constructor(parent: Frame)
+        super(nil, parent)
+        self:SetHeight(INDEX_HEAD)
+        self.label = UI.Text(self, "caption", "gilt-text")
+        self.label:SetJustifyH("LEFT")
+        self.label:SetWordWrap(false)
+        self.label:SetPoint("BOTTOMLEFT", S["space-3"] + 2, 4)
+        self.label:SetPoint("RIGHT", -S["space-3"], 0)
+    end
+end
+
+local function gapHeight(): number
+    return S["space-6"]
+end
+
+-- A kind of row in the book's list.
+type RowKind = { height: () -> number, make: () -> Frame, bind: (row: Frame, e: BookEntry) -> () }
+
+-- A row of crafted items' tiles with `lines` lines of materials.
+local function craftKind(parent: Frame, host: BookHost, lines: number): RowKind
+    return {
+        height = function(): number
+            return tile.tileHeight(lines) + S["space-3"]
+        end,
+        make = function(): Frame
+            return TileRow.new(parent, host, TILES, lines)
+        end,
+        bind = function(row: Frame, e: BookEntry)
+            (row :: TileRow):SetData(e.tiles or {})
+        end,
+    }
+end
+
+export class Book extends Frame
+    readonly host: BookHost
+    readonly indexPane: Frame
+    readonly jumpTo: Text
+    readonly indexList: VirtualList<IndexEntry>
+    readonly list: VirtualList<BookEntry>
+    page?: BookPage
+    -- the index line of the section in sight (its key)
+    current?: string
+    -- (a jump's own scroll marks the line it jumped to)
+    jumping: boolean = false
+
+    constructor(parent: Frame, host: BookHost)
+        super(nil, parent)
+        self.host = host
+        local pane = CreateFrame("Frame", nil, self)
+        self.indexPane = pane
+        pane:SetPoint("TOPLEFT")
+        pane:SetPoint("BOTTOMLEFT")
+        pane:SetWidth(INDEX_W)
+        local rule = UI.Fill(pane, "gilt-faint", "ARTWORK")
+        rule:SetWidth(1)
+        rule:SetPoint("TOPRIGHT")
+        rule:SetPoint("BOTTOMRIGHT")
+        self.jumpTo = UI.Text(pane, "micro", "ink-muted")
+        self.jumpTo:SetPoint("TOPLEFT", S["space-3"], 0)
+        self.jumpTo:SetValue("JUMP TO")
+        self.indexList = UI.VirtualList(pane, {
+            rowHeight = INDEX_ROW,
+            make = function(): Frame
+                return IndexRow.new(pane, self)
+            end,
+            bind = function(row: Frame, e: IndexEntry, selected: boolean)
+                (row :: IndexRow):SetData(e, selected)
+            end,
+            kinds = {
+                head = {
+                    height = INDEX_HEAD,
+                    make = function(): Frame
+                        return IndexHeadRow.new(pane)
+                    end,
+                    bind = function(row: Frame, e: IndexEntry)
+                        (row :: IndexHeadRow).label:SetValue(e.label)
+                    end,
+                },
+            },
+            kindOf = function(e: IndexEntry): string
+                return e.heading and "head" or "row"
+            end,
+            key = function(e: IndexEntry): unknown
+                return e.key
+            end,
+        })
+        self.indexList:SetPoint("TOPLEFT", 0, -18)
+        self.indexList:SetPoint("BOTTOMRIGHT", -S["space-4"], 0)
+        self.list = UI.VirtualList(self, {
+            kinds = {
+                group = {
+                    height = 22,
+                    make = function(): Frame
+                        return GroupRow.new(self)
+                    end,
+                    bind = function(row: Frame, e: BookEntry)
+                        (row :: GroupRow).label:SetValue(e.text or "")
+                    end,
+                },
+                head = {
+                    height = 28,
+                    make = function(): Frame
+                        return HeadRow.new(self, self)
+                    end,
+                    bind = function(row: Frame, e: BookEntry)
+                        (row :: HeadRow):SetData(e)
+                    end,
+                },
+                sub = {
+                    height = 24,
+                    make = function(): Frame
+                        return SubRow.new(self)
+                    end,
+                    bind = function(row: Frame, e: BookEntry)
+                        (row :: SubRow).label:SetValue(e.text or "")
+                    end,
+                },
+                tiles = {
+                    height = function(): number
+                        return tile.TILE_H + S["space-3"]
+                    end,
+                    make = function(): Frame
+                        return TileRow.new(self, host, TILES)
+                    end,
+                    bind = function(row: Frame, e: BookEntry)
+                        (row :: TileRow):SetData(e.tiles or {})
+                    end,
+                },
+                crafts1 = craftKind(self, host, 1),
+                crafts2 = craftKind(self, host, 2),
+                cards = {
+                    height = function(): number
+                        return 74 + S["space-4"]
+                    end,
+                    make = function(): Frame
+                        return CardRow.new(self, host, CARDS)
+                    end,
+                    bind = function(row: Frame, e: BookEntry)
+                        (row :: CardRow):SetData(e.cards or {})
+                    end,
+                },
+                none = {
+                    height = 26,
+                    make = function(): Frame
+                        return NoneRow.new(self)
+                    end,
+                    bind = function(row: Frame, e: BookEntry)
+                        (row :: NoneRow).label:SetValue(e.text or "")
+                    end,
+                },
+                note = {
+                    height = 46,
+                    make = function(): Frame
+                        return NoteRow.new(self)
+                    end,
+                    bind = function(row: Frame, e: BookEntry)
+                        (row :: NoteRow).label:SetValue(e.text or "")
+                    end,
+                },
+                gap = { height = gapHeight },
+            },
+            kindOf = function(e: BookEntry): string
+                return e.kind
+            end,
+            key = function(e: BookEntry): unknown
+                return e.key
+            end,
+            bar = 4,
+        })
+        self.list.scroll:HookScript("OnVerticalScroll", function()
+            if not self.jumping then
+                self:Mark()
+            end
+        end)
+    end
+
+    -- Shows a page (the same page again: the scroll stays).
+    function SetPage(page: BookPage)
+        local same = self.page ~= nil and (self.page :: BookPage).id == page.id
+        self.page = page
+        local index = page.index
+        local hasIndex = index ~= nil and #index > 0
+        self.indexPane:SetShown(hasIndex)
+        self.list:ClearAllPoints()
+        self.list:SetPoint("TOPLEFT", hasIndex and (INDEX_W + S["space-5"]) or 0, 0)
+        self.list:SetPoint("BOTTOMRIGHT", -S["space-4"], 0)
+        if not same then
+            self.list.scroll:SetVerticalScroll(0)
+            self.indexList.scroll:SetVerticalScroll(0)
+            self.current = nil
+        end
+        self.list:SetItems(page.entries)
+        self.indexList:SetItems(index or {})
+        self.jumpTo:SetValue(page.indexTitle or "JUMP TO")
+        self:Mark()
+    end
+
+    -- The section in sight marked in the index (an index that chooses: the
+    -- line chosen).
+    function Mark()
+        local page = self.page
+        local index = page and page.index
+        if not (page and index and #index > 0) then
+            return
+        end
+        local selected = page.selected
+        if selected then
+            for _, e in ipairs(index) do
+                if e.key == selected then
+                    self:Select(e)
+                end
+            end
+            return
+        end
+        local top = self.list.scroll:GetVerticalScroll()
+        local at = self.list:Find(top + 1)
+        -- (a wing's name is no line to mark: its first boss is)
+        local chosen: IndexEntry? = nil
+        for _, e in ipairs(index) do
+            if not e.heading and (chosen == nil or e.at <= at + 1) then
+                chosen = e
+            end
+        end
+        if chosen then
+            self:Select(chosen)
+        end
+    end
+
+    function Select(e: IndexEntry)
+        if self.current ~= e.key then
+            self.current = e.key
+            self.indexList:SetSelected(e.key)
+        end
+    end
+
+    -- An index line clicked: what it chooses handed to the window, else its
+    -- section scrolled to.
+    function Choose(e: IndexEntry)
+        local pick = e.pick
+        if pick then
+            self.host:BookPick(pick)
+        else
+            self:Jump(e)
+        end
+    end
+
+    -- Scrolls to an index line's section.
+    function Jump(e: IndexEntry)
+        local list = self.list
+        local y = list.tops[e.at] or 0
+        local max = math.max(0, list.total - list.scroll:GetHeight())
+        self.jumping = true
+        list.scroll:SetVerticalScroll(math.min(max, y))
+        self.jumping = false
+        self:Select(e)
+    end
+
+    -- Every row in sight drawn again (an item's name came, a theme).
+    function Refresh()
+        self.list:Refresh()
+        self.indexList:Refresh()
+    end
+end

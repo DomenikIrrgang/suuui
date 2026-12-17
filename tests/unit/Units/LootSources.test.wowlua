@@ -1,0 +1,77 @@
+-- Units/LootSources: the loot sources module: the lines on an item's
+-- tooltip from the loot catalog, with the loot browser off; the wishlist
+-- star while the Wishlist module is on; each kind of line by its setting;
+-- none until the catalog is built; the module off.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import internal M from "/Units/LootSources"
+import internal M as W from "/Units/Wishlist"
+import * as settings from "/Core/Settings"
+import * as data from "/Core/Data"
+import expectNoErrors from "../../helpers"
+
+-- Onyxia's Deathbringer (a placeholder name here)
+local EDGE = 17068
+mock.defineItem(EDGE, { name = "Test Edge", quality = 4, icon = 135349, equipLoc = "INVTYPE_WEAPON" }, { cached = true })
+
+local function texts(id: number): string[]
+    local out: string[] = {}
+    for i, l in ipairs(M:TipLines(id) or {}) do
+        out[i] = l.text
+    end
+    return out
+end
+
+@afterEach
+local function cleanup()
+    for _, id in ipairs({ "lootsources", "lootbrowser", "wishlist" }) do
+        settings.set(id, "enabled", true)
+    end
+    for _, key in ipairs({ "where", "set", "wish" }) do
+        settings.set("lootsources", key, true)
+    end
+    W.list:Set(EDGE, false)
+    GameTooltip:Hide()
+    expectNoErrors()
+end
+
+@test("with the loot browser off: where it drops, on the item's tooltip too")
+local function browserOff()
+    data.lootTables:Get()
+    settings.set("lootbrowser", "enabled", false)
+    expect(texts(EDGE)).toEqual({ "Drops from Onyxia", "Onyxia's Lair \194\183 raid" })
+    GameTooltip:SetOwner(UIParent, "ANCHOR_NONE")
+    GameTooltip:SetItemByID(EDGE)
+    local text = table.concat(mock.tooltipLines(GameTooltip), "\n")
+    expect(text).toContain("Drops from Onyxia")
+end
+
+@test("the wishlist star while the Wishlist is on, and its setting")
+local function star()
+    data.lootTables:Get()
+    W.list:Set(EDGE, true)
+    local lines = texts(EDGE)
+    expect(lines[#lines]).toBe("On your wishlist")
+    settings.set("lootsources", "wish", false)
+    lines = texts(EDGE)
+    expect(lines[#lines] ~= "On your wishlist").toBe(true)
+    settings.set("lootsources", "wish", true)
+    settings.set("wishlist", "enabled", false)
+    lines = texts(EDGE)
+    expect(lines[#lines] ~= "On your wishlist").toBe(true)
+end
+
+@test("Where it drops off: none of it")
+local function whereOff()
+    data.lootTables:Get()
+    settings.set("lootsources", "where", false)
+    expect(texts(EDGE)).toEqual({})
+end
+
+@test("the module off: no lines")
+local function off()
+    data.lootTables:Get()
+    settings.set("lootsources", "enabled", false)
+    expect(M:TipLines(EDGE)).toBeNil()
+end

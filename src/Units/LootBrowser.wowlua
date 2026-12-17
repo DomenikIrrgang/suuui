@@ -1,0 +1,285 @@
+-- Units/LootBrowser.wowlua
+-- The loot browser (asked 2026-12-12; design boards "Loot browser · B",
+-- the instance book, picked 2026-12-13, and "· shared parts"): SuuUI's own
+-- window of what drops where in every dungeon and raid in the game, what
+-- the professions make, what factions and PvP ranks sell, and the item
+-- sets. A built-in module written against the public API
+-- only; turned off, its window, micro menu button, key binding and /suu
+-- loot go.
+--
+-- Split in three (the user's decision, 2026-12-13, "like the shared price
+-- store"): what drops where is the loot catalog's (Core/Loot, SuuUI.Loot:
+-- no module, always there); the wishlist is the Wishlist module's (its
+-- stars, checks and tab show here only while it is on, through its
+-- service); the line on item tooltips is the Loot sources module's. Each
+-- works with the others off.
+--
+-- The catalog is built on first use a few steps a frame (the window shows
+-- the loading mark meanwhile). Where nothing is known (two raids, some
+-- bosses) the book says so: "No data yet", "No loot known yet". No drop
+-- chances anywhere.
+--
+-- Crafting shows one profession at a time (its index chooses which; at
+-- first the first of your own), by skill band, each item with the skill it
+-- asks and its materials (icons and counts on the tile, in full on its
+-- tooltip with how many you have); its own search finds recipes in every
+-- profession. Factions, PvP and Sets show one
+-- faction, rank or set at a time the same way.
+--
+-- The parts:
+--   LootBrowser/Order    the grid's groups and orders, the skill bands, the
+--                        materials' lines, words
+--   LootBrowser/Pages    what each page shows (the grid, an instance, the
+--                        tabs, the wishlist) as entries
+--   LootBrowser/Book, Tile, Card   the pages drawn
+--   LootBrowser/Window   the window: tabs, toolbar, head, loading
+--   LootBrowser/Actions  the tooltip, modified clicks, the right-click menu
+--   LootBrowser/Keys     the key binding and /suu loot
+--
+-- What it keeps: per character (M:CharData()) the grid's view (`view`:
+-- sort, usable); the profession Crafting shows only while the game runs.
+-- No settings of its own (turned on and off in Settings › Modules).
+--
+-- Others reach it through the lootbrowser service (SuuUI.Services.
+-- LOOT_BROWSER): the micro menu's button (Toggle, IsShown), the wishlist's
+-- note (Open on an instance).
+
+import SuuUI, Module from "/Core/API"
+import * as errors from "wowlua:errors"
+import * as secret from "wowlua:secret"
+import type LootCatalog, LootWho, WishlistService, WishOwner from "/Core/API"
+import LootWindow from "./LootBrowser/Window"
+import * as keys from "./LootBrowser/Keys"
+
+local LOOT_BROWSER = SuuUI.Services.LOOT_BROWSER
+local WISHLIST = SuuUI.Services.WISHLIST
+
+export class LootBrowserModule extends Module<{}>
+    window?: LootWindow
+
+    constructor()
+        super({
+            id = "lootbrowser",
+            name = "Loot browser",
+            description = "What drops in every dungeon and raid, what the professions make and factions sell, the item sets: a window of its own.",
+            api = "0.53",
+            defaults = {},
+        })
+    end
+
+    ----------------------------------------------------------------------------
+    -- The catalog
+    ----------------------------------------------------------------------------
+
+    -- The loot catalog, once built (nil: not yet).
+    function Catalog(): LootCatalog?
+        return SuuUI.Loot.Catalog()
+    end
+
+    -- The catalog built a few steps a frame, then the window drawn again.
+    function Prepare()
+        SuuUI.Loot.Prepare(function()
+            local w = self.window
+            if w and self:IsEnabled() then
+                w:Changed()
+            end
+        end, "lootbrowser")
+    end
+
+    -- An item's name and quality asked of the game (the rows in sight drawn
+    -- again when they came).
+    function AskItem(id: number)
+        SuuUI.Loot.Ask(id, function()
+            local w = self.window
+            if w and self:IsEnabled() then
+                w:ItemLoaded()
+            end
+        end)
+    end
+
+    -- Who "Usable by me" is for.
+    function Who(): LootWho
+        return SuuUI.Loot.Player()
+    end
+
+    -- Your professions' skill lines, in the game's order (your two primary
+    -- ones first; none learned: empty).
+    function OwnSkillLines(): number[]
+        local out: number[] = {}
+        local slots = { errors.try(GetProfessions) }
+        for i = 1, 6 do
+            local index = secret.asNumber(slots[i])
+            if index then
+                local info = { errors.try(GetProfessionInfo, index) }
+                local line = secret.asNumber(info[7])
+                if line then
+                    out[#out + 1] = line
+                end
+            end
+        end
+        return out
+    end
+
+    -- The grid's view (sort, usable), kept per character.
+    function View(key: string): unknown
+        local data = self:CharData() :: { [string]: unknown }
+        local view = data.view
+        return type(view) == "table" and (view :: { [string]: unknown })[key] or nil
+    end
+
+    function SetView(key: string, value: unknown)
+        local data = self:CharData() :: { [string]: unknown }
+        local view = data.view
+        if type(view) ~= "table" then
+            view = {}
+            data.view = view
+        end
+        (view :: any :: { [string]: unknown })[key] = value
+    end
+
+    ----------------------------------------------------------------------------
+    -- The wishlist (the Wishlist module's, while it is on)
+    ----------------------------------------------------------------------------
+
+    function Wishlist(): WishlistService?
+        return SuuUI.UseService(WISHLIST)
+    end
+
+    -- Whether the stars, checks and the Wishlist tab are there.
+    function CanWish(): boolean
+        return self:Wishlist() ~= nil
+    end
+
+    function Wished(id: number): boolean
+        local w = self:Wishlist()
+        local fn = w and w.Has
+        return fn ~= nil and fn(id)
+    end
+
+    function Owns(id: number): boolean
+        local w = self:Wishlist()
+        local fn = w and w.Owns
+        return fn ~= nil and fn(id)
+    end
+
+    function ToggleWish(id: number)
+        local w = self:Wishlist()
+        local fn = w and w.Toggle
+        if fn then
+            fn(id)
+        end
+    end
+
+    function WishCount(): number
+        local w = self:Wishlist()
+        local fn = w and w.Count
+        return fn and fn() or 0
+    end
+
+    -- The items on a list (nil: yours).
+    function WishItems(charKey: string?): number[]
+        local w = self:Wishlist()
+        local fn = w and w.Items
+        return fn and fn(charKey) or {}
+    end
+
+    function WishOthers(): WishOwner[]
+        local w = self:Wishlist()
+        local fn = w and w.Others
+        return fn and fn() or {}
+    end
+
+    ----------------------------------------------------------------------------
+    -- The window
+    ----------------------------------------------------------------------------
+
+    function Window(): LootWindow
+        local w = self.window
+        if not w then
+            w = LootWindow.new(self)
+            self.window = w
+        end
+        return w
+    end
+
+    function Shown(): boolean
+        local w = self.window
+        return w ~= nil and w.frame:IsShown()
+    end
+
+    -- Opens it (on an instance's page: its key).
+    function Open(key: string?)
+        if not self:IsEnabled() then
+            return
+        end
+        self:Window():Open(key)
+    end
+
+    function Toggle()
+        if self:Shown() then
+            self:Window().frame:Hide()
+            return
+        end
+        self:Open()
+    end
+
+    -- The window opened: the wishlist's alert has been seen.
+    function WindowShown()
+        local w = self:Wishlist()
+        local seen = w and w.Seen
+        if seen then
+            seen()
+        end
+    end
+
+    -- Something the window shows changed (drawn while it shows, else when
+    -- it opens).
+    function Changed()
+        local w = self.window
+        if w then
+            w:Changed()
+        end
+    end
+
+    ----------------------------------------------------------------------------
+    -- On and off
+    ----------------------------------------------------------------------------
+
+    override function OnEnable()
+        keys.enable(self)
+        self:ProvideService(LOOT_BROWSER, {
+            Open = function(key: string?)
+                self:Open(key)
+            end,
+            Toggle = function()
+                self:Toggle()
+            end,
+            IsShown = function(): boolean
+                return self:Shown()
+            end,
+        })
+        -- the wishlist changed, came or went: its stars, checks and tab
+        self:On("SUUUI_WISHLIST_CHANGED", function(_, what)
+            if what ~= "alert" then
+                self:Changed()
+            end
+        end)
+        self:On("SUUUI_SERVICE_CHANGED", function(_, name)
+            if name == "wishlist" then
+                self:Changed()
+            end
+        end)
+        self:On("SUUUI_THEME_CHANGED", function()
+            self:Changed()
+        end)
+    end
+
+    override function OnDisable()
+        local w = self.window
+        if w then
+            w.frame:Hide()
+        end
+    end
+end
+
+export local M = SuuUI.AddModule(LootBrowserModule.new())

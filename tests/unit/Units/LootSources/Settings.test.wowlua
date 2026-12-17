@@ -1,0 +1,59 @@
+-- Units/LootSources/Settings: Settings › Loot sources under World: where
+-- it drops, the set, the wishlist star (off while the Wishlist module is);
+-- the preview, an item tooltip, follows the settings.
+
+import test, expect, afterEach from "wowlua:test"
+import internal M from "/Units/LootSources"
+import * as part from "/Units/LootSources/Settings"
+import * as settings from "/Core/Settings"
+import expectNoErrors, newParent from "../../../helpers"
+
+@afterEach
+local function cleanup()
+    settings.set("lootsources", "where", true)
+    settings.set("lootsources", "wish", true)
+    settings.set("wishlist", "enabled", true)
+    expectNoErrors()
+end
+
+@test("the section: World, after the Wishlist; its rows; the defaults")
+local function section()
+    local s = part.section(M)
+    expect(s.id).toBe("lootsources")
+    expect(s.label).toBe("Loot sources")
+    expect(s.category).toBe("World")
+    expect(s.order).toBe(17)
+    local keys: string[] = {}
+    for _, r in ipairs(assert(s.groups)[1].rows) do
+        keys[#keys + 1] = r.key or ""
+    end
+    expect(keys).toEqual({ "where", "set", "wish" })
+    expect(M:Get("where")).toBe(true)
+    expect(M:Get("set")).toBe(true)
+    expect(M:Get("wish")).toBe(true)
+end
+
+@test("the wishlist star: off while the Wishlist module is")
+local function wishRow()
+    local row = assert(part.section(M).groups)[1].rows[3]
+    local disabled = assert(row.disabled)
+    expect((disabled())).toBe(false)
+    settings.set("wishlist", "enabled", false)
+    local off, why = disabled()
+    expect(off).toBe(true)
+    expect(why).toBe("The wishlist module is off.")
+end
+
+@test("the preview: an item tooltip; shorter without the source lines, shorter again without the star")
+local function preview()
+    local f = part.previewView(M, newParent())
+    local all = f:GetHeight()
+    expect(f).toBeShown()
+    settings.set("lootsources", "where", false)
+    f = part.previewView(M, newParent())
+    local noWhere = f:GetHeight()
+    expect(noWhere < all).toBe(true)
+    settings.set("wishlist", "enabled", false)
+    f = part.previewView(M, newParent())
+    expect(f:GetHeight() < noWhere).toBe(true)
+end

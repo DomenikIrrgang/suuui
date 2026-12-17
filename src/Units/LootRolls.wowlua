@@ -48,6 +48,17 @@ import * as lines from "/Units/LootRolls/Lines"
 import * as rolls from "/Units/LootRolls/Rolls"
 import GroupNames, short from "/Units/LootRolls/Group"
 
+local WISHLIST = SuuUI.Services.WISHLIST
+
+-- Whether the wishlist marks the item as on it (its module on, its setting
+-- Mark wishlist items on loot rolls on).
+local function wished(link: string?): boolean
+    local id = tonumber(rolls.itemKey(link) or "")
+    local svc = SuuUI.UseService(WISHLIST)
+    local mark = svc and svc.RollMark
+    return id ~= nil and mark ~= nil and mark(id)
+end
+
 local UI, T = SuuUI.UI, SuuUI.Tokens
 
 local DEFAULTS = {
@@ -585,6 +596,7 @@ class LootRollsModule extends Module<typeof(DEFAULTS)>
             who = whoText,
             whoTip = whoTip,
             note = note,
+            wish = wished(roll.link),
         }
     end
 
@@ -1788,6 +1800,17 @@ class LootRollsModule extends Module<typeof(DEFAULTS)>
         end
         self.wired = true
         self:HideBlizzardRolls()
+        -- the wishlist or its mark changed, the Wishlist came or went
+        self:On("SUUUI_WISHLIST_CHANGED", function(_, what)
+            if what == "items" or what == "rollmark" then
+                self:Refresh()
+            end
+        end)
+        self:On("SUUUI_SERVICE_CHANGED", function(_, name)
+            if name == "wishlist" then
+                self:Refresh()
+            end
+        end)
         self:OnGameEvent("START_LOOT_ROLL", function(_, rollID, rollTime, lootHandle)
             self:StartRoll(rollID, rollTime, lootHandle)
         end)

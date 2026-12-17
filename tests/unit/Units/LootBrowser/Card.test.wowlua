@@ -1,0 +1,65 @@
+-- Units/LootBrowser/Card: an instance's card (one look; its kind's glyph,
+-- the name, the wishlist count, the line, the foot; "No data yet" with the
+-- chest), its tooltip and click; a row of cards.
+
+import test, expect from "wowlua:test"
+import * as mock from "wowlua:mock"
+import InstanceCard, CardRow from "/Units/LootBrowser/Card"
+import type CardData from "/Units/LootBrowser/Pages"
+import expectNoErrors, newParent from "../../../helpers"
+import * as h from "../../Core/Loot/LootHelpers"
+import * as bh from "./BrowserHelpers"
+
+local function card(d: CardData): (InstanceCard, bh.TestHost)
+    local host = bh.TestHost.new(h.catalog())
+    local c = InstanceCard.new(newParent(), host)
+    c:SetSize(180, 74)
+    c:SetPoint("CENTER")
+    c:SetData(d)
+    return c, host
+end
+
+@test("a dungeon: the swirl; the wishlist count with its star; no foot")
+local function dungeon()
+    local c = card({ key = "testkeep", name = "Test Keep", group = "dungeon", line = "Level 55", wish = 2, none = false })
+    expect(c.name:GetText()).toBe("Test Keep")
+    expect(c.line:GetText()).toBe("Level 55")
+    expect(c.wish:GetText()).toBe("2")
+    expect(c.star).toBeShown()
+    expect(c.foot).never.toBeShown()
+    expectNoErrors()
+end
+
+@test("a raid with no data: the same look, the chest and No data yet")
+local function raid()
+    local c = card({ key = "testspire", name = "Test Spire", group = "raid", line = "raid", wish = 0, none = true, foot = "No data yet" })
+    expect(c.none).toBeShown()
+    expect(c.foot:GetText()).toBe("No data yet")
+    expect(c.wish).never.toBeShown()
+    expect(c.star).never.toBeShown()
+    expectNoErrors()
+end
+
+@test("its tooltip tells it whole; a click tells the host")
+local function words()
+    local c, host = card({ key = "testkeep", name = "Test Keep", group = "raid", line = "Level 60", wish = 1, none = false, foot = "3 matching items" })
+    expect(c:Words()).toBe("Level 60\n1 on your wishlist\n3 matching items")
+    mock.hover(c)
+    mock.hover(nil)
+    mock.click(c)
+    expect(host.cards).toEqual({ "testkeep" })
+    expectNoErrors()
+end
+
+@test("a row: the cards given, the rest hidden")
+local function row()
+    local host = bh.TestHost.new(h.catalog())
+    local r = CardRow.new(newParent(900, 300), host, 5)
+    r:SetPoint("TOPLEFT")
+    r:SetWidth(900)
+    r:Lay()
+    r:SetData({ { key = "a", name = "A", group = "dungeon", line = "", wish = 0, none = false } })
+    expect(r.cards[1]).toBeShown()
+    expect(r.cards[2]).never.toBeShown()
+    expectNoErrors()
+end

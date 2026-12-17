@@ -1,0 +1,202 @@
+-- Units/Wishlist.wowlua
+-- The wishlist (split from the loot browser, 2026-12-13): items you want,
+-- one list per character or one for the account, starred in the loot
+-- browser; marked on loot rolls; a note and the micro menu's alert on
+-- entering an instance where they drop. A built-in module written against
+-- the public API only. Others reach it through the wishlist service
+-- (SuuUI.Services.WISHLIST): the loot browser (its stars, checks and
+-- Wishlist tab, only while this is on), the loot rolls (RollMark), the
+-- micro menu (Alert), the loot sources' tooltip star (Has).
+-- SUUUI_WISHLIST_CHANGED tells them when to look again.
+--
+-- The parts:
+--   Wishlist/List      the lists (this character's, the account's, others')
+--   Wishlist/Owned     what you have: worn, bags, bank as last seen
+--   Wishlist/Note      the note and alert on entering an instance
+--   Wishlist/Menu      Add to wishlist in the loot browser's item menu
+--   Wishlist/Settings  Settings › Wishlist
+--
+-- What it keeps: per character (M:CharData()) its list (`items`, item →
+-- true); the account's list (SuuUI.AccountData("wishlist").items) for One
+-- wishlist on All characters.
+
+import SuuUI, Module from "/Core/API"
+import type WishOwner from "/Core/API"
+import * as secret from "wowlua:secret"
+import Wishlist from "./Wishlist/List"
+import Owned from "./Wishlist/Owned"
+import EnterNote from "./Wishlist/Note"
+import * as menuPart from "./Wishlist/Menu"
+import * as settingsPart from "./Wishlist/Settings"
+
+local WISHLIST = SuuUI.Services.WISHLIST
+
+export const DEFAULTS = {
+    -- one wishlist per character ("char") or for the account ("all")
+    wishFor = "char",
+    -- the mark on loot rolls of wishlist items
+    rollMark = true,
+    -- a note on entering an instance where wishlist items drop
+    enterNote = true,
+}
+
+export class WishlistModule extends Module<typeof(DEFAULTS)>
+    list: Wishlist
+    owned: Owned
+    note: EnterNote
+    -- the micro menu's alert (nil: none)
+    alert?: string
+
+    constructor()
+        super({
+            id = "wishlist",
+            name = "Wishlist",
+            description = "Items you want: starred in the loot browser, marked on loot rolls, a note when you enter an instance where they drop.",
+            api = "0.53",
+            defaults = DEFAULTS,
+        })
+        self.list = Wishlist.new({
+            char = function(): { [string]: unknown }
+                return self:CharData() :: { [string]: unknown }
+            end,
+            account = function(): { [string]: unknown }
+                return SuuUI.AccountData("wishlist") :: { [string]: unknown }
+            end,
+            all = function(): { [string]: { [string]: unknown } }
+                return self:AllCharData() :: { [string]: { [string]: unknown } }
+            end,
+            mode = function(): string
+                return self:Get("wishFor")
+            end,
+            me = function(): string?
+                return self:CharKey()
+            end,
+        })
+        self.list.onChange = function()
+            self:Emit("SUUUI_WISHLIST_CHANGED", "items")
+        end
+        self.owned = Owned.new({
+            bags = function(id: number): number
+                return secret.asNumber(C_Item.GetItemCount(id)) or 0
+            end,
+            slot = function(slot: number): number?
+                return secret.asNumber(GetInventoryItemID("player", slot))
+            end,
+            bank = function(): { [number]: number }?
+                local key = self:CharKey()
+                local h = key and SuuUI.Holdings.Of(key, "bank")
+                return h and h.items or nil
+            end,
+        })
+        self.note = EnterNote.new({
+            wanted = function(): boolean
+                return self:IsEnabled() and self:Get("enterNote")
+            end,
+            has = function(id: number): boolean
+                return self.list:Has(id)
+            end,
+            count = function(): number
+                return self.list:Count()
+            end,
+            setAlert = function(text: string?)
+                self:SetAlert(text)
+            end,
+            later = function()
+                SuuUI.Loot.Prepare(function()
+                    if self:IsEnabled() then
+                        self.note:Arrived()
+                    end
+                end, "wishlist")
+            end,
+        })
+    end
+
+    function SetAlert(text: string?)
+        if self.alert == text then
+            return
+        end
+        self.alert = text
+        self:Emit("SUUUI_WISHLIST_CHANGED", "alert")
+    end
+
+    function OwnedChanged()
+        self:Emit("SUUUI_WISHLIST_CHANGED", "owned")
+    end
+
+    override function OnEnable()
+        self:RegisterSettings(settingsPart.section(self))
+        local list = self.list
+        self:ProvideService(WISHLIST, {
+            Has = function(id: number): boolean
+                return list:Has(id)
+            end,
+            Set = function(id: number, on: boolean)
+                list:Set(id, on)
+            end,
+            Toggle = function(id: number): boolean
+                return list:Toggle(id)
+            end,
+            Count = function(): number
+                return list:Count()
+            end,
+            Items = function(charKey: string?): number[]
+                return list:Items(charKey)
+            end,
+            Others = function(): WishOwner[]
+                return list:Others()
+            end,
+            Owns = function(id: number): boolean
+                return self.owned:Has(id)
+            end,
+            RollMark = function(id: number): boolean
+                return self:Get("rollMark") and list:Has(id)
+            end,
+            Alert = function(): string?
+                return self.alert
+            end,
+            Seen = function()
+                self:SetAlert(nil)
+            end,
+        })
+        self:ExtendMenu("lootItem", function(menu, context)
+            menuPart.extend(list, menu, context)
+        end)
+        self:Watch("wishFor", function()
+            self:Emit("SUUUI_WISHLIST_CHANGED", "items")
+        end)
+        self:Watch("rollMark", function()
+            self:Emit("SUUUI_WISHLIST_CHANGED", "rollmark")
+        end)
+        self:Watch("enterNote", function(on)
+            if not on then
+                self:SetAlert(nil)
+            end
+        end)
+        -- what you have changed: the checks drawn again
+        self:OnGameEvent("PLAYER_EQUIPMENT_CHANGED", function()
+            self.owned:Changed()
+            self:OwnedChanged()
+        end)
+        self:OnGameEvent("BAG_UPDATE_DELAYED", function()
+            self:OwnedChanged()
+        end)
+        self:On("SUUUI_HOLDINGS_CHANGED", function(_, place)
+            if place == "bank" then
+                self:OwnedChanged()
+            end
+        end)
+        for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA" }) do
+            self:OnGameEvent(e, function()
+                self.note:Arrived()
+            end)
+        end
+        self.note:Arrived()
+    end
+
+    override function OnDisable()
+        self.alert = nil
+        self.note:Reset()
+    end
+end
+
+export local M = SuuUI.AddModule(WishlistModule.new())
