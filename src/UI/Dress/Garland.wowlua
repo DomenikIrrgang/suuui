@@ -1,0 +1,360 @@
+-- UI/Dress/Garland.wowlua
+-- A dress's garland (0.52, asked 2026-12-13 for Pink Cat's fairy lights): a
+-- string of lights hung along a frame's top from corner to corner, in swags
+-- of about `span` px (a wider frame gets more swags, never longer ones, so
+-- the lights keep their spacing), each light twinkling on its own beat; a
+-- pin over each top corner; on a featured frame (a main window) a rider on
+-- the first swag (Pink Cat's sleeping cat) with its puffs drifting up from
+-- it (its z's). A frame shorter than `minHeight` goes without (a small
+-- popup). Motion (twinkle, puffs) stays still with reduced motion. A snug
+-- frame (the world map: its long title right under the top) takes the
+-- spec's `snug` string, its own wire with less sag, so the lights clear the
+-- title (asked 2026-12-13); a spec without one hangs its usual string.
+--
+--   local g = Garland.new(front, box)   front: the frame the art goes on
+--   g:Hang(spec, featured, snug)        (in front of the frame's own;
+--                                        featured: true or the window's
+--                                        name, its rider's file by it)
+--   g:Take()
+--
+-- The art's conventions (each file drawn at these sizes, px):
+--   wire    one swag, its width x (sag + 4): its top 2 px above the frame's
+--           top, the wire 1 px from the art's top at its ends and `sag` px
+--           lower in its middle (a `snug` wire the same at its own sag)
+--   bulbs   `bulbSize` square (default 16), hung by its top middle from the
+--           wire, its top 3/16 of its size above the wire; the files taken
+--           in turn along the string
+--   pin     `pinSize` square (default 15), centred 1.5 px above each top
+--           corner, tinted `pinColor` (a colour token) if given
+
+import * as draw from "../Draw"
+import * as motion from "/Core/Motion"
+
+-- the rider's puffs: `size` px, their middle `x` px right of the first
+-- swag's middle and `y` above the frame's top; two in turn, each rising and
+-- fading over PUFF_TIME seconds
+export type GarlandPuff = { file: string, size: number, x: number, y: number }
+-- (0.52) where a rider sits on one window: over swag `swag` (default the
+-- first; the last if the frame has fewer), `scale` times its size (and its
+-- puffs')
+export type GarlandRiderAt = { swag?: number, scale?: number }
+-- the rider: `w` x `h` px, its top left `x` px right of the first swag's
+-- middle and `y` px above the frame's top; (0.52) files: another file by
+-- the featured window's name (Pink Cat's cats, a different one on each
+-- main window, asked 2026-12-14), the rest `file`; at: another place by
+-- the window's name (the game menu's cat bigger, off the corner: its tail
+-- clear of the title)
+export type GarlandRider = {
+    file: string,
+    files?: { [string]: string },
+    at?: { [string]: GarlandRiderAt },
+    w: number,
+    h: number,
+    x: number,
+    y: number,
+    puff?: GarlandPuff,
+}
+-- the tighter string for a snug frame: its wire, drawn for `sag`
+export type GarlandSnug = { wire: string, sag: number }
+export type GarlandSpec = {
+    wire: string,
+    bulbs: string[],
+    span?: number,
+    sag?: number,
+    lights?: number,
+    bulbSize?: number,
+    pin?: string,
+    pinSize?: number,
+    pinColor?: string,
+    minHeight?: number,
+    rider?: GarlandRider,
+    snug?: GarlandSnug,
+}
+
+export const SPAN = 140
+
+-- (0.52) The rider's file on a featured frame: its window's own (by name in
+-- `files`), else the rider's.
+export function riderFile(r: GarlandRider, featured: (boolean | string)?): string
+    local files = r.files
+    if type(featured) == "string" and files then
+        return files[featured] or r.file
+    end
+    return r.file
+end
+
+-- (0.52) The swag a rider sits over on a featured frame, and its scale: its
+-- window's own (by name in `at`), else the first at 1.
+export function riderAt(r: GarlandRider, featured: (boolean | string)?): (number, number)
+    local at = type(featured) == "string" and r.at and r.at[featured]
+    if at then
+        return at.swag or 1, at.scale or 1
+    end
+    return 1, 1
+end
+
+-- (0.52) The garland's art drawn smaller than its files (a light's 64 px at
+-- 16, the cat's 256 at 80): sampled from the files' smaller copies, not
+-- jagged (the world map's tiles the same).
+const SMOOTH = "TRILINEAR"
+
+export const SAG = 8
+export const LIGHTS = 4
+export const PUFF_TIME = 4.8
+
+-- How many swags a frame `width` px wide takes, and each one's width.
+export function swags(width: number, span: number?): (number, number)
+    local n = math.max(1, math.floor(width / (span or SPAN) + 0.5))
+    return n, width / n
+end
+
+-- (0.52) How far below a frame's top its lights reach (px): the wire's
+-- middle `sag` px down, a light hanging 13/16 of its size under the wire.
+-- A frame's content (the chat's tabs) goes below it.
+export function reach(spec: GarlandSpec, snug: boolean?): number
+    local sag = spec.sag or SAG
+    local tight = snug and spec.snug
+    if tight then
+        sag = tight.sag
+    end
+    return math.ceil((spec.bulbSize or 16) * 13 / 16 + sag - 1)
+end
+
+local function stopMotion(t: Texture)
+    for _, g in ipairs({ t:GetAnimationGroups() }) do
+        (g :: AnimationGroup):Stop()
+    end
+end
+
+-- A light's twinkle: dimming to 30% and back, each on its own beat (a beat
+-- a little longer or shorter, every other one starting dim).
+local function twinkle(t: Texture, i: number)
+    local g = t:CreateAnimationGroup()
+    local a = g:CreateAnimation("Alpha") :: Alpha
+    local dim = i % 2 == 0
+    a:SetFromAlpha(dim and 0.3 or 1)
+    a:SetToAlpha(dim and 1 or 0.3)
+    a:SetDuration((2.2 + ((i * 0.53) % 0.8)) / 2)
+    a:SetSmoothing("IN_OUT")
+    g:SetLooping("BOUNCE")
+    g:Play()
+end
+
+-- A puff (a z) `p` (0 to 1) into its rise: up and right (dx, dy px, easing
+-- out), grown (from 1 to PUFF_GROW of its first size), tilted (radians, 6
+-- degrees to -8) and its alpha (in by a fifth of its way, softer by two
+-- thirds, gone at the top).
+export const PUFF_GROW = 1.75
+-- (drawn at this share of its size at first: it grows to about its size)
+export const PUFF_FROM = 0.6
+export function puffAt(p: number): (number, number, number, number, number)
+    local out = 1 - (1 - p) * (1 - p)
+    local alpha: number
+    if p < 0.2 then
+        alpha = 0.6 * p / 0.2
+    elseif p < 0.65 then
+        alpha = 0.6 - 0.2 * (p - 0.2) / 0.45
+    else
+        alpha = 0.4 * (1 - p) / 0.35
+    end
+    return 7 * out, 11 * out, 1 + (PUFF_GROW - 1) * out, math.rad(6 - 14 * p), alpha
+end
+
+export class Garland
+    readonly wires: Texture[] = {}
+    readonly bulbs: Texture[] = {}
+    readonly pins: Texture[] = {}
+    readonly puffs: Texture[] = {}
+    rider?: Texture
+    hung: number = 0
+    -- the puffs' clock and where they rise from (moved each frame by the
+    -- driver while the frame shows)
+    driver?: Frame
+    clock: number = 0
+    puffFrom?: { x: number, y: number, size: number }
+
+    constructor(readonly front: Frame, readonly box: Region) end
+
+    private function Part(list: Texture[], i: number, layer: DrawLayer, sublevel: number): Texture
+        local t = list[i]
+        if not t then
+            t = self.front:CreateTexture(nil, layer, nil, sublevel)
+            list[i] = t
+        else
+            stopMotion(t)
+        end
+        t:ClearAllPoints()
+        t:SetRotation(0)
+        t:SetAlpha(1)
+        return t
+    end
+
+    -- Everything off and still.
+    function Take()
+        self.hung += 1
+        for _, list in ipairs({ self.wires, self.bulbs, self.pins, self.puffs }) do
+            for _, t in ipairs(list) do
+                stopMotion(t)
+                t:Hide()
+            end
+        end
+        local rider = self.rider
+        if rider then
+            rider:Hide()
+        end
+        local driver = self.driver
+        if driver then
+            driver:SetScript("OnUpdate", nil)
+        end
+    end
+
+    -- The puffs where they are `clock` seconds into their rises.
+    function MovePuffs()
+        local from = self.puffFrom
+        if not from then
+            return
+        end
+        for i, z in ipairs(self.puffs) do
+            -- (the second half a rise behind the first)
+            local since = self.clock - (i - 1) * PUFF_TIME / 2
+            if since < 0 then
+                z:SetAlpha(0)
+            else
+                local dx, dy, grown, tilt, alpha = puffAt((since % PUFF_TIME) / PUFF_TIME)
+                local size = from.size * PUFF_FROM * grown
+                z:SetSize(size, size)
+                z:ClearAllPoints()
+                z:SetPoint("CENTER", self.box, "TOPLEFT", from.x + dx, from.y + dy)
+                z:SetRotation(tilt)
+                z:SetAlpha(alpha)
+            end
+        end
+    end
+
+    -- The lights along the box's top as it's sized now; the rider and its
+    -- puffs only on a featured frame (true or its name: the rider's file by
+    -- it); a snug frame's string tighter.
+    function Hang(spec: GarlandSpec, featured: (boolean | string)?, snug: boolean?)
+        self:Take()
+        -- (the box's size in the front frame's units: the box may be in a
+        -- scaled window's units, the front at the usual size; measured in
+        -- the box's, the lights covered half the enlarged map, found in
+        -- game 2026-12-13)
+        local width, height = self.box:GetSize()
+        local units = self.box:GetEffectiveScale() / self.front:GetEffectiveScale()
+        width, height = width * units, height * units
+        if width <= 0 or height < (spec.minHeight or 0) then
+            return
+        end
+        local still = motion.reduced()
+        local n, sw = swags(width, spec.span)
+        local wire, sag = spec.wire, spec.sag or SAG
+        local tight = snug and spec.snug
+        if tight then
+            wire, sag = tight.wire, tight.sag
+        end
+        local per = spec.lights or LIGHTS
+        local size = spec.bulbSize or 16
+        for k = 1, n do
+            local w = self:Part(self.wires, k, "ARTWORK", 0)
+            w:SetTexture(wire)
+            w:SetPoint("TOPLEFT", self.box, "TOPLEFT", (k - 1) * sw, 2)
+            w:SetSize(sw, sag + 4)
+            w:Show()
+            for j = 1, per do
+                local i = (k - 1) * per + j
+                local t = j / (per + 1)
+                local b = self:Part(self.bulbs, i, "ARTWORK", 1)
+                b:SetTexture(spec.bulbs[(i - 1) % #spec.bulbs + 1], nil, nil, SMOOTH)
+                b:SetSize(size, size)
+                -- (the wire 1 px above the top at the swag's ends, `sag`
+                -- lower in its middle: y down)
+                local y = -1 + 4 * sag * t * (1 - t)
+                b:SetPoint("TOP", self.box, "TOPLEFT", (k - 1) * sw + sw * t, size * 3 / 16 - y)
+                b:Show()
+                if not still then
+                    twinkle(b, i)
+                end
+            end
+        end
+        if spec.pin then
+            local px = spec.pinSize or 15
+            for i, point in ipairs({ "TOPLEFT", "TOPRIGHT" } :: FramePoint[]) do
+                local p = self:Part(self.pins, i, "ARTWORK", 3)
+                p:SetTexture(spec.pin, nil, nil, SMOOTH)
+                p:SetSize(px, px)
+                p:SetPoint("CENTER", self.box, point, 0, 1.5)
+                if spec.pinColor then
+                    draw.paint(p, spec.pinColor)
+                else
+                    draw.unpaint(p)
+                    p:SetVertexColor(1, 1, 1, 1)
+                end
+                p:Show()
+            end
+        end
+        local r = spec.rider
+        if not (r and featured) then
+            return
+        end
+        local swag, scale = riderAt(r, featured)
+        local mid = (math.min(swag, n) - 0.5) * sw
+        local rider = self.rider
+        if not rider then
+            rider = self.front:CreateTexture(nil, "ARTWORK", nil, 4)
+            self.rider = rider
+        end
+        rider:SetTexture(riderFile(r, featured), nil, nil, SMOOTH)
+        rider:SetSize(r.w * scale, r.h * scale)
+        rider:ClearAllPoints()
+        rider:SetPoint("TOPLEFT", self.box, "TOPLEFT", mid + r.x * scale, r.y * scale)
+        rider:Show()
+        local puff = r.puff
+        if not puff or still then
+            return
+        end
+        for i = 1, 2 do
+            local z = self:Part(self.puffs, i, "OVERLAY", 5)
+            z:SetTexture(puff.file, nil, nil, SMOOTH)
+            z:Show()
+        end
+        self.puffFrom = { x = mid + puff.x * scale, y = puff.y * scale, size = puff.size * scale }
+        self.clock = 0
+        self:MovePuffs()
+        -- (moved by hand each frame, not by the game's animations: a scale
+        -- animation on a z in the settings window, which slides and fades
+        -- in as it opens, grew it over the whole screen, found in game
+        -- 2026-12-13; its OnUpdate runs only while the frame shows)
+        local driver = self.driver
+        if not driver then
+            driver = CreateFrame("Frame", nil, self.front)
+            self.driver = driver
+        end
+        driver:SetScript("OnUpdate", function(_: Frame, elapsed: number)
+            -- (both rising once the second has started: a rise's length
+            -- off the clock past that keeps it small)
+            self.clock += elapsed
+            if self.clock >= PUFF_TIME * 1.5 then
+                self.clock -= PUFF_TIME
+            end
+            self:MovePuffs()
+        end)
+    end
+
+    -- What's shown now (tests): the wires, the lights, the pins, the rider
+    -- (nil: none) and the puffs.
+    function Shown(): (Texture[], Texture[], Texture[], Texture?, Texture[])
+        local function shown(list: Texture[]): Texture[]
+            local out: Texture[] = {}
+            for _, t in ipairs(list) do
+                if t:IsShown() then
+                    out[#out + 1] = t
+                end
+            end
+            return out
+        end
+        local rider = self.rider
+        return shown(self.wires), shown(self.bulbs), shown(self.pins), rider and rider:IsShown() and rider or nil,
+            shown(self.puffs)
+    end
+end

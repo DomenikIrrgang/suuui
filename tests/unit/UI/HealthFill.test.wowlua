@@ -204,6 +204,43 @@ local function castThemed()
     expectNoErrors()
 end
 
+@test("(0.52) a theme's tone: a class colour at its mix over surface-sunk, the left end at its deep; a secret class's shade too")
+local function themeTone()
+    settings.setAccount("healthColor", "class")
+    themes.register({ id = "test-health-tone", tone = { mix = 1, deep = 0.8 } })
+    settings.setAccount("theme", "test-health-tone")
+    themes.apply()
+    local r1, g1, b1, r2, g2, b2 = healthFill.classColors("class-mage")
+    local mr, mg, mb = draw.rgba("class-mage")
+    expect(near(r2, mr) and near(g2, mg) and near(b2, mb)).toBe(true)
+    expect(near(r1, mr * 0.8) and near(g1, mg * 0.8) and near(b1, mb * 0.8)).toBe(true)
+    -- a secret class: the shade over it from 1 - deep to none
+    local b = healthBar()
+    local function hidden(v: number): number
+        return mock.secret(v) :: any :: number
+    end
+    healthFill.paintSecretClass(b, CreateColor(hidden(0.41), hidden(0.8), hidden(0.94), 1))
+    local _, shade = healthFill.layersOf(b)
+    local sh = assert(shade)
+    local alphas: number[] = {}
+    hooksecurefunc(sh, "SetGradient", function(_: Texture, _: string, from: ColorMixin, to: ColorMixin)
+        local _, _, _, a1 = from:GetRGBA()
+        local _, _, _, a2 = to:GetRGBA()
+        alphas = { a1 or -1, a2 or -1 }
+    end)
+    themes.apply()
+    expect(near(alphas[1], 0.2) and near(alphas[2], 0)).toBe(true)
+    -- SuuUI's: 55% over surface-sunk, the left end at 75%
+    settings.setAccount("theme", nil)
+    themes.apply()
+    expect(near(alphas[1], 0.25)).toBe(true)
+    local sr = draw.rgba("surface-sunk")
+    local _, _, _, r = healthFill.classColors("class-mage")
+    expect(near(r, mr * 0.55 + sr * 0.45)).toBe(true)
+    settings.setAccount("healthColor", nil)
+    expectNoErrors()
+end
+
 @test("a secret class: the game's colour, toned in layers over and under the fill; class colours off: the fill")
 local function secretClass()
     settings.setAccount("healthColor", "class")

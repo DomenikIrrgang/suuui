@@ -6,7 +6,8 @@
 -- drift up: fireflies). Each frame says what kind it is when it's made:
 --
 --   dress.register(frame, kind[, head]    kind: "window" (titled panels and
---                  [, headPoint][, box])   the game's skinned windows),
+--                  [, headPoint][, box]    the game's skinned windows),
+--                  [, opts])
 --                                          "minimap", "unit" (the unit
 --                                          frames), "chat"; head: the line
 --                                          under its header (the art fills
@@ -14,7 +15,34 @@
 --                                          the region the art is placed on
 --                                          (default the frame: a skinned
 --                                          window's border reaches past the
---                                          game's frame)
+--                                          game's frame); opts (0.52): the
+--                                          frame's own ground, border and
+--                                          corner ornament (a shell hides
+--                                          them, and its `rings` and
+--                                          `marks`: more edges, ornaments),
+--                                          featured (a main window: a
+--                                          garland's rider; its name: the
+--                                          rider's file by it), round (a
+--                                          button's edge, the textures and
+--                                          the cooldown its round corners
+--                                          cut); (0.52) kinds "panel" (the
+--                                          frames that aren't windows:
+--                                          menus, tooltips, docks, popups),
+--                                          "field" (the chat's typing box,
+--                                          a popup's edit box, a dialog's
+--                                          text box),
+--                                          "button" (the action buttons),
+--                                          "note" (notifications: a theme
+--                                          without it dresses them as
+--                                          "panel"), "meter" (the threat
+--                                          and damage meters: as "note"),
+--                                          "banner" (the alerts, the
+--                                          level-up card)
+--
+-- A frame registered again (a panel made untitled, then dressed as a
+-- window) takes off what it wore as the kind before. A frame scaled up that
+-- should look its usual size (the enlarged world map, the chrome's SetBody)
+-- tells it with scaleArt: its art drawn at its usual size.
 --
 -- A theme's `dress` gives each kind (Themes.wowlua: SuuUI.RegisterTheme):
 --
@@ -43,15 +71,41 @@
 --                                          (0.45) each piece in front of
 --                                          the ones before it
 --   motes = { file, count[, color]        `count` motes (fireflies) drifting
---             [, size] }                   up over the frame and fading
+--             [, size][, edges] }          up over the frame and fading;
+--                                          (0.52) edges: along its left and
+--                                          right edges instead
+--   shell = { file, size, corner, edge }  (0.52) a frame of its own round
+--                                          the frame in place of its ground
+--                                          and edge (Dress/Shell.wowlua)
+--   garland = { wire, bulbs, … }          (0.52) lights along its top,
+--                                          corner to corner, a rider on a
+--                                          featured frame
+--                                          (Dress/Garland.wowlua)
+--   round = { mask, edge }                (0.52) a button's round corners
+--                                          (Dress/Round.wowlua)
+--   ornaments = false                     (0.52) the frame's own corner
+--                                          ornament and marks (opts.corner,
+--                                          opts.marks) hidden, no shell
+--                                          needed (the minimap's corners)
 --
--- SuuUI's own look has no dress: nothing is made then. Motion (sway, motes)
--- stays still with ui.reducedMotion on. A change of theme takes the old
--- dress off and puts the new one on at once.
+-- (0.52) A piece's layer "ground": in front of the frame's ground (and a
+-- shell), behind everything else on the frame.
+--
+-- SuuUI's own look has no dress: nothing is made then. Motion (sway, motes,
+-- a garland's twinkle and puffs) stays still with ui.reducedMotion on. A
+-- change of theme takes the old dress off and puts the new one on at once.
 
 import * as draw from "./Draw"
+import type Border from "./Draw"
+import markOwn, markArt from "./Reskin/Registry"
 import * as motion from "/Core/Motion"
 import * as themes from "/Core/Themes"
+import Shell from "./Dress/Shell"
+import type ShellSpec from "./Dress/Shell"
+import Garland, reach from "./Dress/Garland"
+import type GarlandSpec from "./Dress/Garland"
+import Round from "./Dress/Round"
+import type RoundSpec, RoundOwn from "./Dress/Round"
 
 export type DressPiece = {
     file: string,
@@ -62,18 +116,56 @@ export type DressPiece = {
     h?: number,
     span?: boolean,
     fill?: boolean,
-    layer?: "front" | "back",
+    layer?: "front" | "back" | "ground",
     color?: string,
     sway?: number,
     pivot?: FramePoint,
     flip?: boolean,
 }
-export type DressMotes = { file: string, count: number, color?: string, size?: number }
-export type DressKind = { header?: string, pieces?: DressPiece[], motes?: DressMotes }
+export type DressMotes = { file: string, count: number, color?: string, size?: number, edges?: boolean }
+export type DressShell = ShellSpec
+export type DressGarland = GarlandSpec
+export type DressRound = RoundSpec
+export type DressKind = {
+    header?: string,
+    pieces?: DressPiece[],
+    motes?: DressMotes,
+    shell?: DressShell,
+    garland?: DressGarland,
+    round?: DressRound,
+    -- (0.52) the frame's own ground (opts.ground) at this opacity, where
+    -- no shell covers it (the banners: see-through, asked 2026-12-14)
+    glass?: number,
+    -- (0.52) false: the frame's own corner ornament and marks hidden where
+    -- no shell does it (Pink Cat's minimap: its rim's own moon and stars,
+    -- asked 2026-12-15)
+    ornaments?: boolean,
+}
+-- (0.52) What a frame tells its dress: its own ground, border and corner
+-- ornament (a shell hides them while it's worn), and whether it's one of
+-- the main windows (a garland's rider sits only on those); more edges and
+-- ornaments a shell hides (an anchor panel's rings and second corner, the
+-- NPC dialogue's top line); a button's parts that take round corners;
+-- snug: its title right under its top (the world map's long one), a
+-- garland's tighter string.
+export type DressOptions = {
+    ground?: Texture,
+    border?: Border,
+    corner?: Texture,
+    rings?: Border[],
+    marks?: Region[],
+    -- (true, or the window's name: a garland's rider by it)
+    featured?: boolean | string,
+    snug?: boolean,
+    round?: RoundOwn,
+}
 export type Dress = { [string]: DressKind }
 
 -- The kinds a frame can be (a theme's dress names only these).
 export const KINDS: { [string]: boolean } = themes.DRESS_KINDS
+
+-- (0.52) a kind a theme may leave out, dressed as another then
+local FALLBACK: { [string]: string } = { note = "panel", meter = "panel" }
 
 -- What a dressed frame holds: its textures (kept to reuse) and the frame in
 -- front of it that carries what hangs over it.
@@ -83,6 +175,20 @@ type Worn = {
     head: Region?,
     headPoint: FramePoint,
     front?: Frame,
+    opts: DressOptions,
+    shell?: Shell,
+    garland?: Garland,
+    round?: Round,
+    -- its size watched (motes and a garland follow it)
+    watching?: boolean,
+    -- the art's px in the frame's units (scaleArt)
+    scale: number,
+    -- the ground's opacity (groundAlpha; nil: never set, the frame's own)
+    groundAlpha?: number,
+    -- its own ground at its kind's glass now
+    glazed?: boolean,
+    -- its own corner ornament and marks hidden by its kind's ornaments now
+    trimmed?: boolean,
     pieces: Texture[],
     motes: Texture[],
     header?: Texture,
@@ -99,6 +205,7 @@ local function frontOf(frame: Frame, w: Worn): Frame
         f = CreateFrame("Frame", nil, frame)
         f:SetAllPoints(w.box)
         f:SetFrameLevel(frame:GetFrameLevel() + 12)
+        f:SetScale(w.scale)
         w.front = f
     end
     return f
@@ -125,35 +232,53 @@ local function sway(t: Texture, point: FramePoint, degrees: number, seed: number
     g:Play()
 end
 
+-- (0.52) a ground piece's sublevel: over the frame's ground (0), the
+-- pattern over it (1) and a shell (-7), under the rest of the frame's own
+-- art (BORDER and up)
+const GROUND_SUBLEVEL = 2
+
 local function placePiece(frame: Frame, w: Worn, p: DressPiece, i: number)
-    local back = p.layer == "back"
+    -- (back and ground pieces on the frame itself, front ones on the frame
+    -- in front of it)
+    local behind = p.layer == "back" or p.layer == "ground"
+    local layer: DrawLayer = behind and "BACKGROUND" or "ARTWORK"
     -- (0.45) in front, each piece over the ones before it (a bow over the
     -- ribbon it's tied on: on one sublevel their order is the game's)
-    local sublevel = back and -8 or math.min(7, i - 1)
+    local sublevel = p.layer == "back" and -8 or p.layer == "ground" and GROUND_SUBLEVEL or math.min(7, i - 1)
     w.used += 1
     local t = w.pieces[w.used]
-    if not t then
-        t = (back and frame or frontOf(frame, w)):CreateTexture(
-            nil,
-            back and "BACKGROUND" or "ARTWORK",
-            nil,
-            back and -8 or 2
-        )
+    local wantParent: Frame = behind and frame or frontOf(frame, w)
+    if not t or t:GetParent() ~= wantParent then
+        -- (a texture is made on the frame it first had: a piece that moved
+        -- between front and back is made anew)
+        if t then
+            t:Hide()
+        end
+        t = wantParent:CreateTexture(nil, layer, nil, sublevel)
+        -- (SuuUI's own, on what may be the game's window: Shell's)
+        markOwn(t)
+        markArt(t)
         w.pieces[w.used] = t
     else
-        -- (a texture is made on the layer it first had: a piece that moved
-        -- between front and back is made anew)
-        local wantParent: Frame = back and frame or frontOf(frame, w)
-        if t:GetParent() ~= wantParent then
-            t:Hide()
-            t = wantParent:CreateTexture(nil, back and "BACKGROUND" or "ARTWORK", nil, back and -8 or 2)
-            w.pieces[w.used] = t
-        end
         stopMotion(t)
         t:SetRotation(0)
     end
-    t:SetDrawLayer(back and "BACKGROUND" or "ARTWORK", sublevel)
-    local x, y = p.x or 0, p.y or 0
+    t:SetDrawLayer(layer, sublevel)
+    -- (behind, on the frame: its px in the frame's units; in front, the
+    -- front frame is scaled)
+    local k = behind and w.scale or 1
+    local x, y = (p.x or 0) * k, (p.y or 0) * k
+    -- (a scaled frame's span: repeated at its usual size by hand, the game
+    -- repeating it at the frame's units; nil: the game's repeat will do)
+    local function copies(along: number, more: number, size: number?): number?
+        if k == 1 or not size or size <= 0 then
+            return nil
+        end
+        -- (the box's length in the frame's units, and what the piece's
+        -- offsets add to it)
+        local length = along * w.box:GetEffectiveScale() / frame:GetEffectiveScale() + more
+        return length / (size * k)
+    end
     t:ClearAllPoints()
     if p.fill then
         t:SetPoint("TOPLEFT", w.box, "TOPLEFT", -x, y)
@@ -178,25 +303,33 @@ local function placePiece(frame: Frame, w: Worn, p: DressPiece, i: number)
             local r = (point .. "RIGHT") :: FramePoint
             t:SetPoint(l, w.box, l, x, y)
             t:SetPoint(r, w.box, r, -x, y)
-            t:SetHeight(p.h or 0)
+            t:SetHeight((p.h or 0) * k)
             -- (repeated at its own size: one of its pixels a unit, as the
             -- bars' repeating art, found right in game)
             t:SetTexture(p.file, "REPEAT", "CLAMP")
-            t:SetHorizTile(true)
+            local n = copies(w.box:GetWidth(), -2 * x, p.w)
+            t:SetHorizTile(n == nil)
             t:SetVertTile(false)
+            if n then
+                t:SetTexCoord(p.flip and n or 0, p.flip and 0 or n, 0, 1)
+            end
         else
             local tp = ("TOP" .. point) :: FramePoint
             local bp = ("BOTTOM" .. point) :: FramePoint
             t:SetPoint(tp, w.box, tp, x, y)
             t:SetPoint(bp, w.box, bp, x, -y)
-            t:SetWidth(p.w or 0)
+            t:SetWidth((p.w or 0) * k)
             t:SetTexture(p.file, "CLAMP", "REPEAT")
             t:SetHorizTile(false)
-            t:SetVertTile(true)
+            local n = copies(w.box:GetHeight(), 2 * y, p.h)
+            t:SetVertTile(n == nil)
+            if n then
+                t:SetTexCoord(p.flip and 1 or 0, p.flip and 0 or 1, 0, n)
+            end
         end
     else
         t:SetPoint(p.point, w.box, p.point, x, y)
-        t:SetSize(p.w or 0, p.h or 0)
+        t:SetSize((p.w or 0) * k, (p.h or 0) * k)
         t:SetTexture(p.file)
         t:SetHorizTile(false)
         t:SetVertTile(false)
@@ -239,6 +372,19 @@ local function drift(t: Texture, seed: number)
     g:Play()
 end
 
+-- (0.52) Along the edges instead: each mote's side and its height as a
+-- share of the frame's (a short frame takes the first two).
+local EDGES: { side: number, at: number }[] = {
+    { side = 1, at = 0.15 },
+    { side = -1, at = 0.25 },
+    { side = 1, at = 0.45 },
+    { side = -1, at = 0.6 },
+}
+-- (a frame shorter than this takes only two of them)
+const EDGES_SHORT = 160
+-- (how far past the edge a mote's middle sits, px)
+const EDGES_OUT = 8
+
 -- Each mote's place, as a share of the frame's width and height (a fixed
 -- scatter: the same on every frame, no two in a row).
 local SCATTER: { number }[] = {
@@ -257,9 +403,16 @@ local function placeMotes(frame: Frame, w: Worn, m: DressMotes)
         return
     end
     local front = frontOf(frame, w)
+    -- (in the front frame's units: see Garland's Hang)
     local width, height = w.box:GetSize()
+    local per = w.box:GetEffectiveScale() / front:GetEffectiveScale()
+    width, height = width * per, height * per
     local size = m.size or 6
-    for i = 1, math.min(m.count, #SCATTER) do
+    local count = math.min(m.count, #SCATTER)
+    if m.edges then
+        count = math.min(count, height < EDGES_SHORT and 2 or #EDGES)
+    end
+    for i = 1, count do
         w.motesUsed += 1
         local t = w.motes[w.motesUsed]
         if not t then
@@ -269,9 +422,20 @@ local function placeMotes(frame: Frame, w: Worn, m: DressMotes)
         else
             stopMotion(t)
         end
-        local s = SCATTER[i]
         t:ClearAllPoints()
-        t:SetPoint("CENTER", w.box, "BOTTOMLEFT", s[1] * width, s[2] * height)
+        if m.edges then
+            local e = EDGES[i]
+            t:SetPoint(
+                "CENTER",
+                w.box,
+                e.side > 0 and "BOTTOMRIGHT" or "BOTTOMLEFT",
+                e.side * EDGES_OUT,
+                e.at * height
+            )
+        else
+            local s = SCATTER[i]
+            t:SetPoint("CENTER", w.box, "BOTTOMLEFT", s[1] * width, s[2] * height)
+        end
         t:SetSize(size, size)
         t:SetTexture(m.file)
         if m.color then
@@ -286,9 +450,162 @@ local function placeMotes(frame: Frame, w: Worn, m: DressMotes)
     end
 end
 
-local function dressOne(frame: Frame, w: Worn)
+-- (0.52) The shell on or off.
+-- The theme's dress for a frame's kind (or the kind it falls back to).
+local function kindOf(w: Worn): DressKind?
+    local k = current[w.kind]
+    if k then
+        return k
+    end
+    local other = FALLBACK[w.kind]
+    return other and current[other] or nil
+end
+
+-- (0.52) A kind's glass on the frame's own ground, where no shell covers
+-- it; back to its own opacity without.
+local function glaze(w: Worn, kind: DressKind?)
+    local ground = w.opts.ground
+    if not ground then
+        return
+    end
+    local glass = kind and kind.glass
+    if kind and kind.shell then
+        -- (a shell has the ground: hidden under it, back as it's taken off)
+        w.glazed = false
+    elseif glass then
+        ground:SetAlpha((w.groundAlpha or 1) * glass)
+        w.glazed = true
+    elseif w.glazed then
+        ground:SetAlpha(w.groundAlpha or 1)
+        w.glazed = false
+    end
+end
+
+-- (0.52) A kind's `ornaments = false`: the frame's own corner ornament and
+-- marks hidden; shown again without. After the shell: one taken off shows
+-- them, one worn hides them itself (left to it).
+local function trim(w: Worn, kind: DressKind?)
+    if kind and kind.shell then
+        w.trimmed = false
+        return
+    end
+    local off = kind ~= nil and kind.ornaments == false
+    if off == (w.trimmed == true) then
+        return
+    end
+    w.trimmed = off
+    local alpha = off and 0 or 1
+    local corner = w.opts.corner
+    if corner then
+        corner:SetAlpha(alpha)
+    end
+    for _, mark in ipairs(w.opts.marks or {}) do
+        mark:SetAlpha(alpha)
+    end
+end
+
+local function wearShell(frame: Frame, w: Worn, spec: DressShell?)
+    local s = w.shell
+    if spec then
+        if not s then
+            s = Shell.new(frame, w.box, w.opts)
+            w.shell = s
+            if w.groundAlpha then
+                s.groundAlpha = w.groundAlpha
+            end
+        end
+        s:Wear(spec, w.scale)
+    elseif s then
+        s:Strip()
+    end
+end
+
+-- (0.52) A button's round corners on or off.
+local function wearRound(frame: Frame, w: Worn, spec: DressRound?)
+    local r = w.round
+    local own = w.opts.round
+    if spec and own then
+        if not r then
+            r = Round.new(frame, own)
+            w.round = r
+        end
+        r:Wear(spec)
+    elseif r then
+        r:Strip()
+    end
+end
+
+-- (0.52) The garland up or down.
+local function hangGarland(frame: Frame, w: Worn, spec: DressGarland?)
+    local g = w.garland
+    if spec then
+        if not g then
+            g = Garland.new(frontOf(frame, w), w.box)
+            w.garland = g
+        end
+        local f = w.opts.featured
+        g:Hang(spec, f ~= false and f or nil, w.opts.snug == true)
+    elseif g then
+        g:Take()
+    end
+end
+
+-- motes are scattered over the frame's size and a garland's swags follow
+-- its width: again when it changes (on SuuUI's own frame in front: no hook
+-- on the frame, which may be the game's). Only for a dress that has them:
+-- a front frame on every button and menu would be a waste.
+local dressOne: (frame: Frame, w: Worn) -> ()
+local function watchSize(frame: Frame, w: Worn)
+    if w.watching then
+        return
+    end
+    w.watching = true
+    frontOf(frame, w):SetScript("OnSizeChanged", function()
+        local k = kindOf(w)
+        if worn[frame] == w and k and (k.motes or k.garland) then
+            dressOne(frame, w)
+        end
+    end)
+end
+
+-- What a frame wore taken off (it's registered again as another kind).
+local function undress(w: Worn)
+    local s, g, r = w.shell, w.garland, w.round
+    if s then
+        s:Strip()
+    end
+    if g then
+        g:Take()
+    end
+    if r then
+        r:Strip()
+    end
+    trim(w, nil)
+    glaze(w, nil)
+    for _, t in ipairs(w.pieces) do
+        stopMotion(t)
+        t:Hide()
+    end
+    for _, t in ipairs(w.motes) do
+        stopMotion(t)
+        t:Hide()
+    end
+    if w.header then
+        w.header:Hide()
+    end
+end
+
+function dressOne(frame: Frame, w: Worn)
     w.used, w.motesUsed = 0, 0
-    local kind = current[w.kind]
+    local kind = kindOf(w)
+    wearShell(frame, w, kind and kind.shell)
+    trim(w, kind)
+    glaze(w, kind)
+    hangGarland(frame, w, kind and kind.garland)
+    wearRound(frame, w, kind and kind.round)
+    if kind and (kind.motes or kind.garland) then
+        watchSize(frame, w)
+    end
     if kind then
         for i, p in ipairs(kind.pieces or {}) do
             placePiece(frame, w, p, i)
@@ -298,6 +615,8 @@ local function dressOne(frame: Frame, w: Worn)
             local h = w.header
             if not h then
                 h = frame:CreateTexture(nil, "BACKGROUND", nil, 1)
+                markOwn(h)
+                markArt(h)
                 w.header = h
             end
             h:ClearAllPoints()
@@ -331,30 +650,118 @@ end
 -- its header art reaches down to `head`'s `headPoint` (default its centre:
 -- a divider line; "BOTTOM": a header frame), placed on `box` (default the
 -- frame).
-export function register(frame: Frame, kind: string, head: Region?, headPoint: FramePoint?, box: Region?)
+export function register(
+    frame: Frame,
+    kind: string,
+    head: Region?,
+    headPoint: FramePoint?,
+    box: Region?,
+    opts: DressOptions?
+)
     local w: Worn = {
         kind = kind,
         box = box or frame,
         head = head,
         headPoint = headPoint or "CENTER",
+        opts = opts or {},
         pieces = {},
         motes = {},
         used = 0,
         motesUsed = 0,
+        scale = 1,
     }
-    worn[frame] = w
-    -- motes are scattered over the frame's size: again when it changes (on SuuUI's own frame in front:
-    -- no hook on the frame, which may be the game's)
-    frontOf(frame, w):SetScript("OnSizeChanged", function()
-        local k = current[w.kind]
-        if k and k.motes then
-            dressOne(frame, w)
+    local before = worn[frame]
+    if before then
+        w.scale = before.scale
+        w.groundAlpha = before.groundAlpha
+        undress(before)
+        -- (its front frame kept: what hangs there is the new dress's)
+        w.front = before.front
+        w.watching = false
+        if before.front then
+            before.front:SetScript("OnSizeChanged", nil)
         end
-    end)
+    end
+    worn[frame] = w
     -- (SuuUI's own look: nothing to make)
     if next(current) ~= nil then
         dressOne(frame, w)
     end
+end
+
+-- (0.52) A frame scaled up that should look its usual size (the enlarged
+-- world map: WindowChrome's SetBody): its art drawn at `scale` of the
+-- frame's units (1 / its scale; 1: the frame's own). Without it the lights,
+-- the shell's corners and the stars came out as much bigger (found in game
+-- 2026-12-13).
+export function scaleArt(frame: Frame, scale: number)
+    local w = worn[frame]
+    if not w or w.scale == scale then
+        return
+    end
+    w.scale = scale
+    if w.front then
+        w.front:SetScale(scale)
+    end
+    if next(current) ~= nil then
+        dressOne(frame, w)
+    end
+end
+
+-- (0.52) A frame's ground at `alpha` (a window's own opacity setting, the
+-- whispers' Background): under a theme's shell the shell's, else the
+-- frame's own ground's (its opts.ground). Setting the ground's alpha
+-- itself would bring it out from under the shell, its square corners past
+-- the round ones (found in game 2026-12-13).
+export function groundAlpha(frame: Frame, alpha: number)
+    local w = worn[frame]
+    if not w then
+        return
+    end
+    w.groundAlpha = alpha
+    local s = w.shell
+    local kind = kindOf(w)
+    if s and s:IsWorn() then
+        s:SetGroundAlpha(alpha)
+        return
+    end
+    if s then
+        -- (kept for when one is worn again)
+        s.groundAlpha = alpha
+    end
+    if w.opts.ground then
+        w.opts.ground:SetAlpha(alpha * (w.glazed and kind and kind.glass or 1))
+    end
+end
+
+-- (0.52) How far a frame's content keeps from its sides and bottom so a
+-- square inside it stays within the theme's round corners (px; 0 without
+-- a shell): a pane with a ground of its own running to the window's edge,
+-- the whispers' list.
+export function inset(frame: Frame): number
+    local w = worn[frame]
+    local kind = w and kindOf(w)
+    local spec = kind and kind.shell
+    if not spec then
+        return 0
+    end
+    -- (a corner's round reaches corner - edge px in; a square's corner
+    -- clears it 0.3 of that in, the line 2 px more)
+    return math.ceil((spec.corner - spec.edge) * 0.3 + 2)
+end
+
+-- (0.52) How far below a frame's top its content goes to stay clear of the
+-- theme's lights (px; 0 without a garland): their reach and 1 px. The
+-- chat's tabs go there (the lights covered them, found in game
+-- 2026-12-13). Its garland's minHeight isn't asked: the frame grows by it.
+export function headroom(frame: Frame): number
+    local w = worn[frame]
+    local kind = w and kindOf(w)
+    local spec = kind and kind.garland
+    if not (w and spec) then
+        return 0
+    end
+    return reach(spec, w.opts.snug == true) + 1
 end
 
 -- The theme's dress on every registered frame (Themes.wowlua, on apply).
@@ -384,6 +791,21 @@ export function wornBy(frame: Frame): (Texture[], Texture[], Texture?)
     end
     local header = w.header
     return pieces, motes, header and header:IsShown() and header or nil
+end
+
+-- (0.52) A button's round corners (tests): nil while it has none.
+export function roundOf(frame: Frame): Round?
+    local w = worn[frame]
+    return w and w.round
+end
+
+-- (0.52) A frame's shell and garland (tests): nil while it has none.
+export function partsOf(frame: Frame): (Shell?, Garland?)
+    local w = worn[frame]
+    if not w then
+        return nil, nil
+    end
+    return w.shell, w.garland
 end
 
 -- A theme applied puts its dress on (Core/Themes).

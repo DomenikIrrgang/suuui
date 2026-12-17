@@ -1,0 +1,122 @@
+-- UI/Dress/Shell: a dress's frame of its own round a window (0.52): nine
+-- parts from one file, `edge` px past the window's sides, its corners at
+-- their size; the window's own ground, pattern, edge and corner hidden
+-- while it's worn, back when it comes off.
+
+import test, expect from "wowlua:test"
+import Shell from "/UI/Dress/Shell"
+import * as draw from "/UI/Draw"
+import expectNoErrors, newParent from "../../../helpers"
+
+const FILE = "Interface\\AddOns\\SuuUI\\Media\\Textures\\Themes\\PinkCat\\Shell.tga"
+const SPEC = { file = FILE, size = 64, corner = 30, edge = 16 }
+
+-- A window 300x200 with a ground (a pattern over it), an edge and a corner.
+local function window(): (Frame, Texture, draw.Border, Texture)
+    local f = CreateFrame("Frame", nil, newParent())
+    f:SetSize(300, 200)
+    f:SetPoint("CENTER")
+    local ground = draw.fill(f, "surface-glass")
+    ground:SetAllPoints()
+    local border = draw.border(f, "gilt-line")
+    local corner = draw.ornament(f, 7, "corner", "gilt")
+    corner:SetPoint("CENTER", f, "TOPLEFT")
+    return f, ground, border, corner
+end
+
+@test("worn: nine parts round the window, the corners at their size, edge px past it")
+local function wears()
+    local f, ground, border, corner = window()
+    local s = Shell.new(f, f, { ground = ground, border = border, corner = corner })
+    s:Wear(SPEC)
+    expect(#s.parts).toBe(9)
+    local tl, mid, br = s.parts[1], s.parts[5], s.parts[9]
+    expect(tl:GetLeft()).toBeCloseTo(f:GetLeft() - 16, 3)
+    expect(tl:GetTop()).toBeCloseTo(f:GetTop() + 16, 3)
+    expect(tl:GetWidth()).toBeCloseTo(30, 3)
+    expect(tl:GetHeight()).toBeCloseTo(30, 3)
+    expect(br:GetRight()).toBeCloseTo(f:GetRight() + 16, 3)
+    expect(br:GetBottom()).toBeCloseTo(f:GetBottom() - 16, 3)
+    -- the middle stretched between the corners
+    expect(mid:GetWidth()).toBeCloseTo(300 + 32 - 60, 3)
+    expect(mid:GetHeight()).toBeCloseTo(200 + 32 - 60, 3)
+    local ulx, uly = tl:GetTexCoord()
+    expect(ulx).toBe(0)
+    expect(uly).toBe(0)
+    -- behind the window's own art, on the window itself
+    expect(tl:GetParent()).toBe(f)
+    local layer, sub = tl:GetDrawLayer()
+    expect(layer).toBe("BACKGROUND")
+    expect(sub).toBe(-7)
+    expectNoErrors()
+end
+
+@test("worn, the window's own ground, edge and corner are hidden; stripped, they're back")
+local function hides()
+    local f, ground, border, corner = window()
+    local s = Shell.new(f, f, { ground = ground, border = border, corner = corner })
+    s:Wear(SPEC)
+    expect(s:IsWorn()).toBe(true)
+    expect(ground:GetAlpha()).toBe(0)
+    expect(border.top:IsShown()).toBe(false)
+    expect(corner:GetAlpha()).toBe(0)
+    s:Strip()
+    expect(s:IsWorn()).toBe(false)
+    expect(ground:GetAlpha()).toBe(1)
+    expect(border.top:IsShown()).toBe(true)
+    expect(corner:GetAlpha()).toBe(1)
+    for _, t in ipairs(s.parts) do
+        expect(t:IsShown()).toBe(false)
+    end
+    -- (worn twice, stripped once: back as it was)
+    s:Wear(SPEC)
+    s:Wear(SPEC)
+    s:Strip()
+    expect(ground:GetAlpha()).toBe(1)
+    expectNoErrors()
+end
+
+@test("a window that gives none of its own art is still framed")
+local function bare()
+    local f = window()
+    local s = Shell.new(f, f, {})
+    s:Wear(SPEC)
+    expect(s.parts[1]:IsShown()).toBe(true)
+    s:Strip()
+    expectNoErrors()
+end
+
+@test("(0.52) worn at a scale: its corners and glow that share of the frame's units, the file's corners the same")
+local function scaled()
+    local f, ground, border, corner = window()
+    local s = Shell.new(f, f, { ground = ground, border = border, corner = corner })
+    s:Wear(SPEC, 0.5)
+    local tl = s.parts[1]
+    expect(tl:GetWidth()).toBeCloseTo(15, 3)
+    expect(tl:GetHeight()).toBeCloseTo(15, 3)
+    expect(tl:GetLeft()).toBeCloseTo(f:GetLeft() - 8, 3)
+    local _, _, _, _, urx = tl:GetTexCoord()
+    expect(urx).toBeCloseTo(30 / 64, 3)
+    -- worn again without: its own size
+    s:Wear(SPEC)
+    expect(tl:GetWidth()).toBeCloseTo(30, 3)
+    expectNoErrors()
+end
+
+@test("(0.52) the ground's opacity: the shell's while worn, the window's own ground's when it's off")
+local function groundAlpha()
+    local f, ground, border, corner = window()
+    local s = Shell.new(f, f, { ground = ground, border = border, corner = corner })
+    s:Wear(SPEC)
+    s:SetGroundAlpha(0.5)
+    expect(s.parts[1]:GetAlpha()).toBeCloseTo(0.5, 2)
+    expect(ground:GetAlpha()).toBe(0)
+    s:Strip()
+    expect(ground:GetAlpha()).toBeCloseTo(0.5, 2)
+    s:SetGroundAlpha(0.7)
+    expect(ground:GetAlpha()).toBeCloseTo(0.7, 2)
+    s:Wear(SPEC)
+    expect(ground:GetAlpha()).toBe(0)
+    expect(s.parts[9]:GetAlpha()).toBeCloseTo(0.7, 2)
+    expectNoErrors()
+end

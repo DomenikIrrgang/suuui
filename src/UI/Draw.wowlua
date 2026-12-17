@@ -1108,6 +1108,14 @@ export class Border
     texture?: string
     file?: string
     color?: { r: ColorArg, g: number?, b: number?, a: number? }
+    -- (0.52) one texture in place of the four lines (a dress's round
+    -- corners: Dress/Round), in the border's colour; its layer, the last
+    -- colour set and whether the border is shown
+    shape?: Texture
+    readonly layer: DrawLayer
+    readonly sublevel?: number
+    last: { r: ColorArg, g?: number, b?: number, a?: number }
+    shown: boolean = true
 
     constructor(
         readonly frame: Frame,
@@ -1117,6 +1125,8 @@ export class Border
         public inset: number = opts.inset or 0
     )
         local layer: DrawLayer, sub = opts.layer or "BORDER", opts.sublevel
+        self.layer, self.sublevel = layer, sub
+        self.last = { r = color }
         self.top, self.bottom = crisp(frame:CreateTexture(nil, layer, nil, sub)),
             crisp(frame:CreateTexture(nil, layer, nil, sub))
         self.left, self.right = crisp(frame:CreateTexture(nil, layer, nil, sub)),
@@ -1163,6 +1173,19 @@ export class Border
 
     -- A token name (plus an optional alpha multiplier), { r, g, b, a }, or r, g, b, a.
     function SetColor(r: ColorArg, g: number?, b: number?, a: number?)
+        self.last = { r = r, g = g, b = b, a = a }
+        local shape = self.shape
+        if shape then
+            if type(r) == "string" then
+                paint(shape, r, g)
+            elseif type(r) == "table" then
+                unpaint(shape)
+                shape:SetVertexColor(r[1], r[2], r[3], r[4])
+            else
+                unpaint(shape)
+                shape:SetVertexColor(r :: number, g :: number, b :: number, a)
+            end
+        end
         -- (a textured edge: its lines are its file, tiled, in the colour)
         local file = self.file
         if file and file ~= WHITE then
@@ -1225,9 +1248,34 @@ export class Border
     end
 
     function SetShown(shown: boolean)
+        self.shown = shown
+        local shape = self.shape
         for _, t in ipairs(self.parts) do
-            t:SetShown(shown)
+            t:SetShown(shown and not (shape and shape:GetTexture()))
         end
+        if shape then
+            shape:SetShown(shown and shape:GetTexture() ~= nil)
+        end
+    end
+
+    -- (0.52) `file` (white art over the whole frame, tinted by the
+    -- border's colour) in place of the four lines; nil: the lines again.
+    function Shape(file: string?)
+        local shape = self.shape
+        if file then
+            if not shape then
+                shape = self.frame:CreateTexture(nil, self.layer, nil, self.sublevel)
+                shape:SetAllPoints(self.frame)
+                self.shape = shape
+            end
+            shape:SetTexture(file)
+            local c = self.last
+            self:SetColor(c.r, c.g, c.b, c.a)
+        elseif shape then
+            unpaint(shape)
+            shape:SetTexture(nil)
+        end
+        self:SetShown(self.shown)
     end
 end
 

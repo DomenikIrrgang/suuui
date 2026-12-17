@@ -13,6 +13,9 @@ import internal matchesAny, textColor, sameColor, isPanelButton from "/UI/Reskin
 import expectNoErrors, expectRGB, useTheme from "../../../helpers"
 import tokenOf from "../WindowsHelpers"
 import WHITE, host, resetHost, skin from "./ReskinHelpers"
+import * as dress from "/UI/Dress"
+import type Shell from "/UI/Dress/Shell"
+import * as frames from "wowlua:frames"
 
 -- (a test that switched the theme: SuuUI's again after it)
 local themed = false
@@ -616,4 +619,36 @@ local function dialogPanel()
     mock.click(f.CloseButton)
     expect(f).never.toBeShown()
     reskinDialog(nil)
+end
+
+@test("(0.52) under Pink Cat a small dialog wears the menus' round frame (the guild's information editor)")
+local function dialogDress()
+    local f = CreateFrame("Frame", "SuuUITestDressDialog", host(), "BasicFrameTemplate") :: Frame
+    f:SetSize(300, 200)
+    f:SetPoint("CENTER")
+    local box = CreateFrame("Frame", nil, f)
+    box:SetSize(260, 120)
+    box:SetPoint("CENTER")
+    reskinDialog(f)
+    themed = true
+    useTheme("pinkcat")
+    local found: { shell: Shell, panel: Frame }? = nil
+    for _, c in ipairs(frames.children(f)) do
+        local shell = dress.partsOf(c)
+        if shell then
+            found = { shell = shell, panel = c }
+        end
+    end
+    local got = assert(found, "no dress on the dialog")
+    expect(got.shell:IsWorn()).toBe(true)
+    expect((assert(got.shell.parts[1]:GetTextureFilePath()):match("[^\\]+$"))).toBe("PanelShell.tga")
+    expect(got.panel:GetWidth()).toBe(f:GetWidth())
+    -- SuuUI's own frame never taken for the text's box: sunk and square
+    -- over the round frame (found in game 2026-12-16, the guild's
+    -- information editor)
+    expect(skin(got.panel).box).toBeNil()
+    -- the text's box a field, as a popup's edit box
+    local field = dress.partsOf(box)
+    expect(assert(field):IsWorn()).toBe(true)
+    expect((assert(assert(field).parts[1]:GetTextureFilePath()):match("[^\\]+$"))).toBe("FieldShell.tga")
 end

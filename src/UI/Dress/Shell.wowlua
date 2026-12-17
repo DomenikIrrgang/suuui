@@ -1,0 +1,155 @@
+-- UI/Dress/Shell.wowlua
+-- A dress's shell (0.52, asked 2026-12-13 for Pink Cat's rounded windows):
+-- a frame of its own drawn round a window in place of the window's ground
+-- and edge, from one file as a 3x3 slice (its corners kept at their size,
+-- its sides and middle stretched), reaching `edge` px past the window's
+-- sides for a glow. The window's own ground, the pattern over it, its edge
+-- and its corner ornament are hidden while the shell is worn and shown
+-- again when it comes off (they would poke out square past its round
+-- corners).
+--
+--   local s = Shell.new(frame, box, own)   own: the frame's ground, border
+--   s:Wear(spec[, scale])                   and corner ornament (any left
+--   s:Strip()                               out: nothing of it to hide)
+
+import * as draw from "../Draw"
+import type Border from "../Draw"
+import markOwn, markArt from "../Reskin/Registry"
+
+-- file: the art, `size` px square; corner: each corner's px in the file
+-- (drawn at that size); edge: how far the art reaches past the frame's
+-- sides, px (inside the corners)
+export type ShellSpec = { file: string, size: number, corner: number, edge: number }
+
+-- What a frame draws itself that the shell takes the place of: its ground,
+-- edge and corner ornament; more edges (an anchor panel's inner rings) and
+-- more ornaments or lines (its second corner, a top line).
+export type ShellOwn = { ground?: Texture, border?: Border, corner?: Texture, rings?: Border[], marks?: Region[] }
+
+-- (on the frame itself, in front of its hidden ground, behind the rest:
+-- the frame's text and art stay over it, a shadow on a frame below it
+-- stays under it)
+const SUBLEVEL = -7
+
+-- the nine parts by column and row (1: the near corner, 2: the stretched
+-- middle, 3: the far corner)
+type Cell = { col: number, row: number }
+-- one side of a part: a point of the box's edge and its offset
+type Side = { point: string, off: number }
+local CELLS: Cell[] = {}
+for row = 1, 3 do
+    for col = 1, 3 do
+        CELLS[#CELLS + 1] = { col = col, row = row }
+    end
+end
+
+export class Shell
+    readonly parts: Texture[] = {}
+    -- the frame's own art hidden now (put back by Strip)
+    hidden: boolean = false
+    -- (0.52) the ground's opacity (a window's own setting, the whispers'
+    -- Background): the shell's while it's worn, the frame's ground's off
+    groundAlpha: number = 1
+
+    constructor(readonly frame: Frame, readonly box: Region, readonly own: ShellOwn) end
+
+    private function Hide(hidden: boolean)
+        if self.hidden == hidden then
+            return
+        end
+        self.hidden = hidden
+        local alpha = hidden and 0 or 1
+        self:GroundTo(hidden and 0 or self.groundAlpha)
+        local border = self.own.border
+        if border then
+            border:SetShown(not hidden)
+        end
+        local corner = self.own.corner
+        if corner then
+            corner:SetAlpha(alpha)
+        end
+        for _, ring in ipairs(self.own.rings or {}) do
+            ring:SetShown(not hidden)
+        end
+        for _, mark in ipairs(self.own.marks or {}) do
+            mark:SetAlpha(alpha)
+        end
+    end
+
+    private function GroundTo(alpha: number)
+        local ground = self.own.ground
+        if ground then
+            ground:SetAlpha(alpha)
+            local over = draw.patternOf(ground)
+            if over then
+                over:SetAlpha(alpha)
+            end
+        end
+    end
+
+    -- (0.52) The ground's opacity: the shell's while it's worn (its ground
+    -- is the frame's), the frame's own ground's when it's off.
+    function SetGroundAlpha(alpha: number)
+        self.groundAlpha = alpha
+        if self.hidden then
+            for _, t in ipairs(self.parts) do
+                t:SetAlpha(alpha)
+            end
+        else
+            self:GroundTo(alpha)
+        end
+    end
+
+    -- The shell from `spec` round the box, the frame's own art hidden;
+    -- `scale`: its px in the frame's units (a window scaled up that should
+    -- look its usual size, the enlarged world map: 1 / its scale; else its
+    -- corners and glow came out as much bigger, found in game 2026-12-13).
+    function Wear(spec: ShellSpec, scale: number?)
+        local k = scale or 1
+        local c, e, size = spec.corner * k, spec.edge * k, spec.size
+        local inner = spec.corner / size
+        -- the columns' and rows' file coordinates
+        local coords = { { 0, inner }, { inner, 1 - inner }, { 1 - inner, 1 } }
+        -- each column's left and right, each row's top and bottom, from the
+        -- box's edges (the art `e` px past them)
+        local lefts: Side[] = { { point = "LEFT", off = -e }, { point = "LEFT", off = c - e }, { point = "RIGHT", off = e - c } }
+        local rights: Side[] = { { point = "LEFT", off = c - e }, { point = "RIGHT", off = e - c }, { point = "RIGHT", off = e } }
+        local tops: Side[] = { { point = "TOP", off = e }, { point = "TOP", off = e - c }, { point = "BOTTOM", off = c - e } }
+        local bottoms: Side[] = { { point = "TOP", off = e - c }, { point = "BOTTOM", off = c - e }, { point = "BOTTOM", off = -e } }
+        for i, cell in ipairs(CELLS) do
+            local t = self.parts[i]
+            if not t then
+                t = self.frame:CreateTexture(nil, "BACKGROUND", nil, SUBLEVEL)
+                -- (SuuUI's own on the game's window: what clears its
+                -- textures leaves it, as it once didn't the guild window's
+                -- and the group finder's, found in game 2026-12-13)
+                markOwn(t)
+                markArt(t)
+                self.parts[i] = t
+            end
+            t:SetTexture(spec.file)
+            t:SetAlpha(self.groundAlpha)
+            local u, v = coords[cell.col], coords[cell.row]
+            t:SetTexCoord(u[1], u[2], v[1], v[2])
+            t:ClearAllPoints()
+            local left, right, top, bottom = lefts[cell.col], rights[cell.col], tops[cell.row], bottoms[cell.row]
+            t:SetPoint("TOPLEFT", self.box, (top.point .. left.point) :: FramePoint, left.off, top.off)
+            t:SetPoint("BOTTOMRIGHT", self.box, (bottom.point .. right.point) :: FramePoint, right.off, bottom.off)
+            t:Show()
+        end
+        self:Hide(true)
+    end
+
+    -- Off again: the frame's own art back.
+    function Strip()
+        for _, t in ipairs(self.parts) do
+            t:Hide()
+        end
+        self:Hide(false)
+    end
+
+    -- Worn now (tests).
+    function IsWorn(): boolean
+        return self.hidden
+    end
+end

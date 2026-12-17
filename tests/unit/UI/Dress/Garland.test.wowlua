@@ -1,0 +1,333 @@
+-- UI/Dress/Garland: a dress's lights along a frame's top (0.52): swags of
+-- about `span` px corner to corner (more on a wider frame, never longer),
+-- the lights at even shares of each, twinkling; pins on the top corners; the
+-- rider and its puffs only on a featured frame; none on a short frame; still
+-- with reduced motion.
+
+import test, expect, afterEach, cases from "wowlua:test"
+import Garland, swags, puffAt, reach, riderFile, riderAt, PUFF_FROM, PUFF_GROW from "/UI/Dress/Garland"
+import * as mock from "wowlua:mock"
+import type GarlandSpec from "/UI/Dress/Garland"
+import expectNoErrors, newParent from "../../../helpers"
+import reduceMotion from "../PrimitivesHelpers"
+
+const ART = "Interface\\AddOns\\SuuUI\\Media\\Textures\\Themes\\PinkCat\\"
+
+local function spec(): GarlandSpec
+    return {
+        wire = ART .. "Wire.tga",
+        bulbs = { ART .. "BulbPink.tga", ART .. "BulbCream.tga", ART .. "BulbLilac.tga" },
+        span = 140,
+        sag = 8,
+        pin = ART .. "CornerPaw.tga",
+        pinColor = "gilt",
+        minHeight = 140,
+        rider = {
+            file = ART .. "Cat.tga",
+            w = 76,
+            h = 50,
+            x = -62,
+            y = 27,
+            puff = { file = ART .. "Zz.tga", size = 6, x = -32, y = 18 },
+        },
+    }
+end
+
+-- A garland on a frame `w` x `h`.
+local function hung(w: number, h: number, featured: (boolean | string)?): (Garland, Frame)
+    local f = CreateFrame("Frame", nil, newParent(900, 600))
+    f:SetSize(w, h)
+    f:SetPoint("CENTER")
+    local g = Garland.new(f, f)
+    g:Hang(spec(), featured)
+    return g, f
+end
+
+local function playing(t: Texture): boolean
+    for _, a in ipairs({ t:GetAnimationGroups() }) do
+        if (a :: AnimationGroup):IsPlaying() then
+            return true
+        end
+    end
+    return false
+end
+
+@afterEach
+local function back()
+    reduceMotion(false)
+end
+
+@test("a frame takes one swag about every 140 px, each as wide as the others")
+@cases({
+    { 100, 1 },
+    { 210, 2 },
+    { 300, 2 },
+    { 340, 2 },
+    { 420, 3 },
+    { 760, 5 },
+    { 1160, 8 },
+})
+local function counts(width: number, n: number)
+    local got, each = swags(width, 140)
+    expect(got).toBe(n)
+    expect(each * got).toBeCloseTo(width, 6)
+end
+
+@test("the wires run corner to corner, four lights on each at even shares")
+local function strung()
+    local g, f = hung(420, 300)
+    local wires, bulbs, pins = g:Shown()
+    expect(#wires).toBe(3)
+    expect(#bulbs).toBe(12)
+    expect(#pins).toBe(2)
+    expect(wires[1]:GetLeft()).toBeCloseTo(f:GetLeft(), 3)
+    expect(wires[3]:GetRight()).toBeCloseTo(f:GetRight(), 3)
+    expect(wires[1]:GetWidth()).toBeCloseTo(140, 3)
+    expect(wires[1]:GetHeight()).toBeCloseTo(12, 3)
+    expect(wires[1]:GetTop()).toBeCloseTo(f:GetTop() + 2, 3)
+    -- the first light a fifth of the way along, hung from the wire (lowest
+    -- in the swag's middle)
+    local first, second = bulbs[1], bulbs[2]
+    local cx = (first:GetLeft() + first:GetRight()) / 2
+    expect(cx).toBeCloseTo(f:GetLeft() + 28, 3)
+    expect(second:GetTop() < first:GetTop()).toBe(true)
+    -- the files in turn
+    expect(bulbs[1]:GetTexture() ~= bulbs[2]:GetTexture()).toBe(true)
+    expect(bulbs[4]:GetTexture()).toBe(bulbs[1]:GetTexture())
+    -- the pins over the top corners
+    local pl = pins[1]
+    expect((pl:GetLeft() + pl:GetRight()) / 2).toBeCloseTo(f:GetLeft(), 3)
+    expectNoErrors()
+end
+
+@test("the lights twinkle; with reduced motion they keep still")
+local function twinkles()
+    local g = hung(300, 200)
+    local _, bulbs = g:Shown()
+    for _, b in ipairs(bulbs) do
+        expect(playing(b)).toBe(true)
+    end
+    reduceMotion(true)
+    g = hung(300, 200)
+    _, bulbs = g:Shown()
+    for _, b in ipairs(bulbs) do
+        expect(playing(b)).toBe(false)
+        expect(b:GetAlpha()).toBe(1)
+    end
+    expectNoErrors()
+end
+
+@test("the rider sits only on a featured frame, over the first swag's middle")
+local function rider()
+    local g = hung(300, 200)
+    local _, _, _, cat = g:Shown()
+    expect(cat).toBeNil()
+    local f: Frame
+    g, f = hung(300, 200, true)
+    local _, _, _, sat, puffs = g:Shown()
+    local r = assert(sat)
+    -- (the first of two 150 px swags: its middle 75 px in)
+    expect(r:GetLeft()).toBeCloseTo(f:GetLeft() + 75 - 62, 3)
+    expect(r:GetTop()).toBeCloseTo(f:GetTop() + 27, 3)
+    expect(r:GetWidth()).toBe(76)
+    expect(#puffs).toBe(2)
+    expectNoErrors()
+end
+
+@test("(0.52) a named featured frame: the rider's file for its window, else its own")
+local function riderFiles()
+    local s = spec()
+    local r = assert(s.rider)
+    r.files = { bags = ART .. "CatGingerFluffy.tga" }
+    expect(riderFile(r, "bags")).toBe(ART .. "CatGingerFluffy.tga")
+    expect(riderFile(r, "bank")).toBe(ART .. "Cat.tga")
+    expect(riderFile(r, true)).toBe(ART .. "Cat.tga")
+    local f = CreateFrame("Frame", nil, newParent(900, 600))
+    f:SetSize(300, 200)
+    f:SetPoint("CENTER")
+    local g = Garland.new(f, f)
+    g:Hang(s, "bags")
+    local _, _, _, cat = g:Shown()
+    expect(assert(cat):GetTextureFilePath()).toBe(ART .. "CatGingerFluffy.tga")
+    g:Take()
+    expectNoErrors()
+end
+
+@test("(0.52) a named featured frame's own place: over its swag (the last if it has fewer), scaled, its puffs too; the rest over the first at its size")
+local function riderPlaces()
+    local s = spec()
+    local r = assert(s.rider)
+    r.at = { gamemenu = { swag = 2, scale = 1.25 } }
+    expect({ riderAt(r, "gamemenu") }).toEqual({ 2, 1.25 })
+    expect({ riderAt(r, "bags") }).toEqual({ 1, 1 })
+    expect({ riderAt(r, true) }).toEqual({ 1, 1 })
+    local function placed(w: number, featured: string): (Texture, Frame, Garland)
+        local f = CreateFrame("Frame", nil, newParent(900, 600))
+        f:SetSize(w, 200)
+        f:SetPoint("CENTER")
+        local g = Garland.new(f, f)
+        g:Hang(s, featured)
+        local _, _, _, cat = g:Shown()
+        return assert(cat), f, g
+    end
+    -- (300 px: two swags of 150, the second's middle 225 px in)
+    local cat, f, g = placed(300, "gamemenu")
+    expect(cat:GetWidth()).toBeCloseTo(76 * 1.25, 3)
+    expect(cat:GetLeft()).toBeCloseTo(f:GetLeft() + 225 - 62 * 1.25, 3)
+    expect(cat:GetTop()).toBeCloseTo(f:GetTop() + 27 * 1.25, 3)
+    expect(assert(g.puffFrom).size).toBeCloseTo(6 * 1.25, 3)
+    expect(assert(g.puffFrom).x).toBeCloseTo(225 - 32 * 1.25, 3)
+    g:Take()
+    -- (one swag only: over it)
+    cat, f, g = placed(150, "gamemenu")
+    expect(cat:GetLeft()).toBeCloseTo(f:GetLeft() + 75 - 62 * 1.25, 3)
+    g:Take()
+    cat, f, g = placed(300, "bags")
+    expect(cat:GetWidth()).toBe(76)
+    expect(cat:GetLeft()).toBeCloseTo(f:GetLeft() + 75 - 62, 3)
+    g:Take()
+    expectNoErrors()
+end
+
+@test("the puffs rise in turn, drawn by hand each frame: never bigger than their size (a z once grew over the whole screen), gone when taken down")
+local function puffs()
+    local g, f = hung(300, 200, true)
+    local _, _, _, _, zs = g:Shown()
+    local z1, z2 = zs[1], zs[2]
+    -- (the second waits half a rise)
+    expect(z2:GetAlpha()).toBe(0)
+    local startY = z1:GetBottom()
+    local seen1, seen2, biggest = false, false, 0
+    for _ = 1, 150 do
+        mock.advanceTime(0.1)
+        mock.advanceFrames(1)
+        seen1 = seen1 or z1:GetBottom() > startY + 2
+        seen2 = seen2 or z2:GetAlpha() > 0
+        biggest = math.max(biggest, z1:GetWidth(), z2:GetWidth())
+        -- (no animation group on them: nothing the game can blow up)
+        expect(playing(z1) or playing(z2)).toBe(false)
+    end
+    expect(seen1).toBe(true)
+    expect(seen2).toBe(true)
+    expect(biggest > 5).toBe(true)
+    expect(biggest <= 6 * PUFF_FROM * PUFF_GROW + 0.01).toBe(true)
+    -- near the cat, over the first swag's left half
+    expect(math.abs(z1:GetLeft() - f:GetLeft()) < 120).toBe(true)
+    g:Take()
+    local a = z1:GetAlpha()
+    mock.advanceTime(0.5)
+    mock.advanceFrames(2)
+    expect(z1:IsShown()).toBe(false)
+    expect(z1:GetAlpha()).toBe(a)
+    expectNoErrors()
+end
+
+@test("a puff's rise: in, softer, gone; up and right; growing")
+local function rise()
+    local _, _, size0, _, a0 = puffAt(0)
+    local dx, dy, size1, _, a1 = puffAt(1)
+    local _, _, _, _, mid = puffAt(0.2)
+    expect(a0).toBe(0)
+    expect(mid).toBeCloseTo(0.6, 3)
+    expect(a1).toBeCloseTo(0, 3)
+    expect(size0).toBe(1)
+    expect(size1).toBeCloseTo(PUFF_GROW, 3)
+    expect(dx).toBeCloseTo(7, 3)
+    expect(dy).toBeCloseTo(11, 3)
+end
+
+@test("with reduced motion the rider stays, its puffs don't come")
+local function stillRider()
+    reduceMotion(true)
+    local g = hung(300, 200, true)
+    local _, _, _, cat, puffs = g:Shown()
+    expect(cat).toBeTruthy()
+    expect(#puffs).toBe(0)
+    expectNoErrors()
+end
+
+@test("a frame shorter than minHeight goes without; taken down, everything is off and still")
+local function short()
+    local g = hung(300, 110, true)
+    local wires, bulbs, pins, cat = g:Shown()
+    expect(#wires).toBe(0)
+    expect(#bulbs).toBe(0)
+    expect(#pins).toBe(0)
+    expect(cat).toBeNil()
+    g = hung(300, 200, true)
+    local _, lit = g:Shown()
+    g:Take()
+    wires, bulbs, pins, cat = g:Shown()
+    expect(#wires + #bulbs + #pins).toBe(0)
+    expect(cat).toBeNil()
+    for _, b in ipairs(lit) do
+        expect(playing(b)).toBe(false)
+    end
+    expectNoErrors()
+end
+
+@test("hung again at a new width, the swags follow it")
+local function rehang()
+    local g, f = hung(300, 200)
+    f:SetWidth(700)
+    g:Hang(spec(), false)
+    local wires, bulbs = g:Shown()
+    expect(#wires).toBe(5)
+    expect(#bulbs).toBe(20)
+    expectNoErrors()
+end
+
+@test("(0.52) a snug frame hangs the tighter string, clear of a title under the top; a spec without one its usual")
+local function snug()
+    local f = CreateFrame("Frame", nil, newParent(900, 600))
+    f:SetSize(280, 300)
+    f:SetPoint("CENTER")
+    local g = Garland.new(f, f)
+    local s = spec()
+    s.snug = { wire = ART .. "WireSnug.tga", sag = 3 }
+    g:Hang(s, false, true)
+    local wires, bulbs = g:Shown()
+    expect(wires[1]:GetTextureFilePath()).toBe(ART .. "WireSnug.tga")
+    expect(wires[1]:GetHeight()).toBeCloseTo(7, 3)
+    -- (a window's title line from 16 px under its top: the lights above it)
+    local low = math.huge
+    for _, b in ipairs(bulbs) do
+        low = math.min(low, b:GetBottom())
+    end
+    expect(f:GetTop() - low < 16).toBe(true)
+    -- not snug: the usual string
+    g:Hang(s, false, false)
+    wires = g:Shown()
+    expect(wires[1]:GetTextureFilePath()).toBe(ART .. "Wire.tga")
+    expect(wires[1]:GetHeight()).toBeCloseTo(12, 3)
+    -- snug, but the theme has no tighter string: the usual
+    g:Hang(spec(), false, true)
+    wires = g:Shown()
+    expect(wires[1]:GetTextureFilePath()).toBe(ART .. "Wire.tga")
+    expectNoErrors()
+end
+
+@test("(0.52) reach: the lowest light's bottom under the frame's top, snug or not")
+local function reaches()
+    local f = CreateFrame("Frame", nil, newParent(900, 600))
+    f:SetSize(280, 300)
+    f:SetPoint("CENTER")
+    local g = Garland.new(f, f)
+    local s = spec()
+    s.snug = { wire = ART .. "WireSnug.tga", sag = 3 }
+    for _, tight in ipairs({ false, true }) do
+        g:Hang(s, false, tight)
+        local _, bulbs = g:Shown()
+        local low = math.huge
+        for _, b in ipairs(bulbs) do
+            low = math.min(low, b:GetBottom())
+        end
+        local r = reach(s, tight)
+        expect(f:GetTop() - low <= r).toBe(true)
+        expect(f:GetTop() - low > r - 1.5).toBe(true)
+    end
+    expect(reach(s, false)).toBe(20)
+    expect(reach(s, true)).toBe(15)
+    expect(reach(spec(), true)).toBe(20)
+    expectNoErrors()
+end

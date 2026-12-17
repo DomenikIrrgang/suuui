@@ -1,0 +1,90 @@
+-- UI/Dress/Round: a dress's round corners for buttons (0.52): the button's
+-- textures cut to a mask (one per frame holding them), its edge one
+-- texture in place of the four lines, tinted as before, its cooldown's
+-- sweep cut the same; all of it square again when it comes off.
+
+import test, expect from "wowlua:test"
+import Round from "/UI/Dress/Round"
+import * as draw from "/UI/Draw"
+import expectNoErrors, newParent from "../../../helpers"
+
+const CAT = "Interface\\AddOns\\SuuUI\\Media\\Textures\\Themes\\PinkCat\\"
+const SPEC = { mask = CAT .. "ButtonMask.tga", edge = CAT .. "ButtonEdge.tga" }
+
+type Parts = { button: Frame, art: Texture, flash: Texture, edge: draw.Border, cooldown: Cooldown }
+
+-- A button 36 px square: its art on it, a flash on a frame over it, an edge,
+-- a cooldown.
+local function button(): Parts
+    local b = CreateFrame("Frame", nil, newParent())
+    b:SetSize(36, 36)
+    b:SetPoint("CENTER")
+    local art = b:CreateTexture(nil, "ARTWORK")
+    art:SetAllPoints()
+    local over = CreateFrame("Frame", nil, b)
+    over:SetAllPoints()
+    local flash = over:CreateTexture(nil, "OVERLAY")
+    flash:SetAllPoints()
+    local cooldown = CreateFrame("Cooldown", nil, b, "CooldownFrameTemplate")
+    return { button = b, art = art, flash = flash, edge = draw.border(over, "gilt-hairline"), cooldown = cooldown }
+end
+
+local function masksOf(t: Texture): number
+    return t:GetNumMaskTextures()
+end
+
+@test("worn: each texture cut by a mask of its own frame's, over the button; the edge one texture")
+local function wears()
+    local p = button()
+    local r = Round.new(p.button, { border = p.edge, masked = { p.art, p.flash }, cooldown = p.cooldown })
+    r:Wear(SPEC)
+    expect(r:IsWorn()).toBe(true)
+    expect(masksOf(p.art)).toBe(1)
+    expect(masksOf(p.flash)).toBe(1)
+    local artMask = assert(r.masks[p.button])
+    local flashMask = assert(r.masks[assert(p.flash:GetParent()) :: Frame])
+    expect(artMask ~= flashMask).toBe(true)
+    expect(artMask:GetWidth()).toBeCloseTo(36, 3)
+    -- the four lines hidden, the shape shown in their place
+    local shape = assert(p.edge.shape)
+    expect(shape:IsShown()).toBe(true)
+    expect(shape:GetTextureFilePath()).toBe(SPEC.edge)
+    expect(p.edge.top:IsShown()).toBe(false)
+    -- worn again (a theme change): still one mask each
+    r:Wear(SPEC)
+    expect(masksOf(p.art)).toBe(1)
+    expectNoErrors()
+end
+
+@test("the edge keeps its colour: a state's colour set later tints the shape")
+local function tints()
+    local p = button()
+    Round.new(p.button, { border = p.edge }):Wear(SPEC)
+    p.edge:SetColor(1, 0, 0, 1)
+    local r, g, b = assert(p.edge.shape):GetVertexColor()
+    expect(r).toBeCloseTo(1, 3)
+    expect(g).toBeCloseTo(0, 3)
+    expect(b).toBeCloseTo(0, 3)
+    expectNoErrors()
+end
+
+@test("stripped: no masks, the four lines back, the shape gone; a hidden edge stays hidden")
+local function strips()
+    local p = button()
+    local r = Round.new(p.button, { border = p.edge, masked = { p.art, p.flash }, cooldown = p.cooldown })
+    r:Wear(SPEC)
+    r:Strip()
+    expect(r:IsWorn()).toBe(false)
+    expect(masksOf(p.art)).toBe(0)
+    expect(masksOf(p.flash)).toBe(0)
+    expect(p.edge.top:IsShown()).toBe(true)
+    expect(assert(p.edge.shape):IsShown()).toBe(false)
+    -- (stripping twice does nothing)
+    r:Strip()
+    expect(masksOf(p.art)).toBe(0)
+    p.edge:SetShown(false)
+    r:Wear(SPEC)
+    expect(assert(p.edge.shape):IsShown()).toBe(false)
+    expect(p.edge.top:IsShown()).toBe(false)
+    expectNoErrors()
+end

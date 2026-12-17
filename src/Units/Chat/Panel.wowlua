@@ -43,6 +43,11 @@ export function chatGap(): number
 end
 export const TABS_H = 24
 export const INPUT_H = 30
+-- (2026-12-15) how far a theme's lights may reach into the tab row: the
+-- last px of a light are its faint glow, over the row's empty top above
+-- the names (asked: the chat's lights in the windows' swags, hanging into
+-- the room above the tabs, the tabs where they were)
+export const GLOW_OVER_TABS = 5
 
 -- Widths in the lines' font (texture codes and all).
 local bodyMeasure: FontString? = nil
@@ -119,15 +124,20 @@ export class ChatPanel extends Frame
         self.ground:SetAllPoints()
         UI.Pattern(self.ground, "surface-pattern")
         self.border = UI.Border(self.box, "gilt-line", { texture = "border" })
-        -- a theme's dress for the chat (0.40): a vine at its corner
-        SuuUI.UI.Dress(self.box, "chat")
+        -- a theme's dress for the chat (0.52): a frame of its own in place of
+        -- the ground and edge, its lights in the windows' swags (the tabs go
+        -- below them: TabsTop)
+        SuuUI.UI.Dress(self.box, "chat", nil, nil, nil, { ground = self.ground, border = self.border })
         -- surface-sunk, a gilt-line edge (Blizzard's edit box sits on it)
         self.field = CreateFrame("Frame", nil, self.deco)
         self.field:SetPoint("BOTTOMLEFT")
         self.field:SetPoint("BOTTOMRIGHT")
         self.field:SetHeight(INPUT_H)
-        UI.Fill(self.field, "surface-sunk", "BACKGROUND"):SetAllPoints()
-        UI.Border(self.field, "gilt-line")
+        local fieldGround = UI.Fill(self.field, "surface-sunk", "BACKGROUND")
+        fieldGround:SetAllPoints()
+        local fieldEdge = UI.Border(self.field, "gilt-line")
+        -- (0.52) a theme's dress for the typing box: a frame of its own
+        SuuUI.UI.Dress(self.field, "field", nil, nil, nil, { ground = fieldGround, border = fieldEdge })
         self.tabs = CreateFrame("Frame", nil, self)
         self.tabs:SetFrameStrata("MEDIUM")
         self.tabs:SetHeight(TABS_H)
@@ -137,13 +147,22 @@ export class ChatPanel extends Frame
         self:Place()
     end
 
+    -- The tabs' top under the box's: the padding, or (0.52) below a theme's
+    -- lights (the lights covered the tabs' names, found in game 2026-12-13;
+    -- the chat grows by it, ChatModule:PanelSize), their faint glow's last
+    -- px over the tab row's empty top (GLOW_OVER_TABS).
+    function TabsTop(): number
+        return math.max(padTop(), UI.DressHeadroom(self.box) - GLOW_OVER_TABS)
+    end
+
     -- The box over the field, the tabs and the lines inside the padding: at
-    -- build, and again when a theme changes the spacing.
+    -- build, and again when a theme changes the spacing or the dress.
     function Place()
+        local top = self:TabsTop()
         self.box:SetPoint("BOTTOMRIGHT", 0, INPUT_H + chatGap())
-        self.tabs:SetPoint("TOPLEFT", padX(), -padTop())
-        self.tabs:SetPoint("TOPRIGHT", -padX(), -padTop())
-        self.log:SetPoint("TOPLEFT", padX(), -(padTop() + TABS_H + chatGap()))
+        self.tabs:SetPoint("TOPLEFT", padX(), -top)
+        self.tabs:SetPoint("TOPRIGHT", -padX(), -top)
+        self.log:SetPoint("TOPLEFT", padX(), -(top + TABS_H + chatGap()))
         self.log:SetPoint("BOTTOMRIGHT", -padX(), INPUT_H + chatGap() + padBottom())
     end
 end

@@ -36,11 +36,30 @@
 --                                             corners: nothing reads them
 --                                             yet, kept for themes to come)
 --   dress = { [kind] = { header, pieces,      (0.40) art on the frames, past
---             motes } }                       their edges where it likes:
+--             motes, shell, garland } }       their edges where it likes:
 --                                             vines over windows, a parrot on
 --                                             the minimap, header art,
---                                             fireflies; kinds "window",
---                                             "minimap", "unit", "chat"
+--                                             fireflies; (0.52) a frame of
+--                                             its own round a window, lights
+--                                             along its top; kinds "window",
+--                                             "minimap", "unit", "chat";
+--                                             (0.52) "panel" (menus,
+--                                             tooltips, docks, popups: a
+--                                             shell), "field" (the chat's
+--                                             typing box, a popup's edit
+--                                             box, a dialog's text box),
+--                                             "button" (the
+--                                             action buttons: `round`),
+--                                             "note" (notifications; a
+--                                             theme without it: "panel"'s),
+--                                             "meter" (the threat and
+--                                             damage meters; a theme
+--                                             without it: "panel"'s),
+--                                             "banner" (alerts, the
+--                                             level-up card: `glass`);
+--                                             a kind's `ornaments = false`
+--                                             (the frame's own corner marks
+--                                             hidden: the minimap's)
 --                                             (UI/Dress.wowlua has the shape)
 --   health = "class"                          (0.26) players' health in
 --                                             their class colour ("fill",
@@ -53,6 +72,15 @@
 --                                             cast-fill colours); the "Cast
 --                                             bar colour" setting on Class
 --                                             colours wins
+--   tone = { mix, deep }                      (0.52) how class and reaction
+--                                             colours sit on the health bars
+--                                             (and a class-coloured cast
+--                                             bar): mix, the colour's share
+--                                             over surface-sunk (0.1 to 1;
+--                                             SuuUI's 0.55 darkens it so
+--                                             names read); deep, the bar's
+--                                             left end against its right
+--                                             (0 to 1; SuuUI's 0.75)
 -- Plugins load after SuuUI's saved settings, so a theme can't apply where
 -- colour vision does (Settings' bind); colour vision is applied again after
 -- it, so its signal colours always win. A change applies at once (asked
@@ -73,11 +101,27 @@ import * as settings from "./Settings"
 import * as events from "./Events"
 import * as vision from "./Vision"
 import * as fonts from "./Fonts"
-import type Dress, DressPiece from "/UI/Dress"
+import type Dress, DressPiece, DressShell, DressGarland, DressRound from "/UI/Dress"
 import * as secret from "wowlua:secret"
 
 -- The frame kinds a theme's dress dresses (UI/Dress draws it).
-export const DRESS_KINDS: { [string]: boolean } = { window = true, minimap = true, unit = true, chat = true }
+export const DRESS_KINDS: { [string]: boolean } = {
+    window = true,
+    minimap = true,
+    unit = true,
+    chat = true,
+    -- (0.52) the frames that aren't windows, the chat's typing box, the
+    -- action buttons
+    panel = true,
+    field = true,
+    button = true,
+    -- (0.52) the notifications and the meters (a theme without "note" or
+    -- "meter" dresses them as "panel"), the banners (the alerts, the
+    -- level-up card)
+    note = true,
+    meter = true,
+    banner = true,
+}
 
 -- (SET-7) What draws a theme on SuuUI's frames: UI/Draw (tiled bar art,
 -- the textures, the kept colours, layouts) and UI/Dress (the art on the
@@ -112,6 +156,8 @@ export type ThemeTextures = { [string]: string | ThemeTile }
 export type ThemeGlyphs = { [string]: string }
 export type ThemeNumbers = { [string]: number }
 export type ThemeRadii = { [string]: number | string }
+--- How class and reaction colours sit on the health bars (0.52).
+export type ThemeTone = { mix: number, deep: number }
 export type Theme = {
     id: string,
     name: string,
@@ -126,6 +172,7 @@ export type Theme = {
     dress: Dress,
     health: "fill" | "class",
     cast: "fill" | "class",
+    tone: ThemeTone,
 }
 --- What a plugin passes SuuUI.RegisterTheme.
 export type ThemeDef = {
@@ -142,7 +189,12 @@ export type ThemeDef = {
     dress?: Dress,
     health?: "fill" | "class",
     cast?: "fill" | "class",
+    tone?: { mix?: number, deep?: number },
 }
+
+-- SuuUI's own tone: the colour 55% over surface-sunk, the left end at 75%
+-- (the damage meter's class bars), so ink names read on any class.
+export const TONE: ThemeTone = { mix = 0.55, deep = 0.75 }
 
 local colors: { [string]: Color } = T.color
 local styles: { [string]: TextStyle } = T.type
@@ -256,6 +308,7 @@ local list: Theme[] = {
         dress = {},
         health = "fill",
         cast = "fill",
+        tone = TONE,
     },
 }
 local byId: { [string]: Theme } = { [DEFAULT] = list[1] }
@@ -360,6 +413,34 @@ local function radiusOf(id: string, value: unknown): ThemeRadii
     return out
 end
 
+-- (0.52) A theme's tone: { mix (0.1 to 1), deep (0 to 1) }, each left out
+-- SuuUI's (TONE).
+local function toneOf(id: string, value: unknown): ThemeTone
+    if value == nil then
+        return TONE
+    end
+    if type(value) ~= "table" then
+        error(("SuuUI.RegisterTheme: %s's tone is { mix (0.1 to 1), deep (0 to 1) }"):format(id), 3)
+    end
+    local t = value :: { [unknown]: unknown }
+    for key in pairs(t) do
+        if key ~= "mix" and key ~= "deep" then
+            error(("SuuUI.RegisterTheme: %s's tone has no %s (mix, deep)"):format(id, tostring(key)), 3)
+        end
+    end
+    local mix, deep = t.mix, t.deep
+    if mix ~= nil and (type(mix) ~= "number" or mix < 0.1 or mix > 1) then
+        error(("SuuUI.RegisterTheme: %s's tone.mix is a share from 0.1 to 1, not %s"):format(id, tostring(mix)), 3)
+    end
+    if deep ~= nil and (type(deep) ~= "number" or deep < 0 or deep > 1) then
+        error(("SuuUI.RegisterTheme: %s's tone.deep is a share from 0 to 1, not %s"):format(id, tostring(deep)), 3)
+    end
+    return {
+        mix = type(mix) == "number" and mix or TONE.mix,
+        deep = type(deep) == "number" and deep or TONE.deep,
+    }
+end
+
 local POINTS: { [string]: boolean } = {
     TOPLEFT = true,
     TOP = true,
@@ -377,8 +458,123 @@ local function isFile(v: unknown): boolean
     return type(v) == "string" and v ~= ""
 end
 
+local function isSize(v: unknown, most: number): boolean
+    return type(v) == "number" and (v :: number) > 0 and (v :: number) <= most
+end
+
+-- (0.52) A dress's shell, checked: { file, size, corner, edge }, the corners
+-- within the file.
+local function shellOf(id: string, kind: string, given: unknown): DressShell?
+    if given == nil then
+        return nil
+    end
+    local g = type(given) == "table" and given :: { [string]: unknown } or {}
+    local ok = isFile(g.file) and isSize(g.size, 1024) and isSize(g.corner, 512) and type(g.edge) == "number"
+    if not ok or (g.corner :: number) * 2 >= (g.size :: number) or (g.edge :: number) < 0 or
+        (g.edge :: number) > (g.corner :: number) then
+        error(
+            ("SuuUI.RegisterTheme: %s's dress.%s.shell is { file, size, corner (under half of size), edge (0 to corner) }"):format(
+                id,
+                kind
+            ),
+            4
+        )
+    end
+    return given :: DressShell
+end
+
+-- (0.52) A dress's round corners for buttons, checked: { mask, edge }.
+local function roundOf(id: string, kind: string, given: unknown): DressRound?
+    if given == nil then
+        return nil
+    end
+    local g = type(given) == "table" and given :: { [string]: unknown } or {}
+    if not isFile(g.mask) or not isFile(g.edge) then
+        error(("SuuUI.RegisterTheme: %s's dress.%s.round is { mask, edge } (file paths)"):format(id, kind), 4)
+    end
+    return given :: DressRound
+end
+
+-- (0.52) A dress's garland, checked: its wire and bulbs files, its numbers,
+-- its pin, rider and snug string.
+local function garlandOf(id: string, kind: string, given: unknown): DressGarland?
+    if given == nil then
+        return nil
+    end
+    local where = ("%s's dress.%s.garland"):format(id, kind)
+    local g = type(given) == "table" and given :: { [string]: unknown } or {}
+    if not isFile(g.wire) or type(g.bulbs) ~= "table" or #(g.bulbs :: unknown[]) == 0 then
+        error(("SuuUI.RegisterTheme: %s is { wire, bulbs = { file, … }, … }"):format(where), 4)
+    end
+    for _, b in ipairs(g.bulbs :: unknown[]) do
+        if not isFile(b) then
+            error(("SuuUI.RegisterTheme: %s.bulbs are file paths"):format(where), 4)
+        end
+    end
+    for key, most in pairs({ span = 1024, sag = 64, lights = 12, bulbSize = 128, pinSize = 128, minHeight = 2048 }) do
+        if g[key] ~= nil and not isSize(g[key], most) then
+            error(("SuuUI.RegisterTheme: %s.%s is a number from 1 to %d"):format(where, key, most), 4)
+        end
+    end
+    if g.pin ~= nil and not isFile(g.pin) then
+        error(("SuuUI.RegisterTheme: %s.pin needs a file path"):format(where), 4)
+    end
+    if g.pinColor ~= nil and not colors[tostring(g.pinColor)] then
+        error(("SuuUI.RegisterTheme: %s.pinColor is a colour token"):format(where), 4)
+    end
+    local r: unknown = g.rider
+    if r ~= nil then
+        local rt = type(r) == "table" and r :: { [string]: unknown } or {}
+        if not isFile(rt.file) or not isSize(rt.w, 1024) or not isSize(rt.h, 1024) or type(rt.x) ~= "number" or
+            type(rt.y) ~= "number" then
+            error(("SuuUI.RegisterTheme: %s.rider is { file, w, h, x, y[, puff][, files] }"):format(where), 4)
+        end
+        local files: unknown = rt.files
+        local okFiles = files == nil or type(files) == "table"
+        for name, file in pairs(type(files) == "table" and files :: { [unknown]: unknown } or {}) do
+            if type(name) ~= "string" or not isFile(file) then
+                okFiles = false
+            end
+        end
+        if not okFiles then
+            error(("SuuUI.RegisterTheme: %s.rider.files is { [window] = file }"):format(where), 4)
+        end
+        local at: unknown = rt.at
+        local okAt = at == nil or type(at) == "table"
+        for name, spot in pairs(type(at) == "table" and at :: { [unknown]: unknown } or {}) do
+            local st = type(spot) == "table" and spot :: { [string]: unknown } or nil
+            local swag, scale = st and st.swag, st and st.scale
+            if type(name) ~= "string" or not st or (swag ~= nil and not isSize(swag, 12)) or
+                (scale ~= nil and not (type(scale) == "number" and (scale :: number) >= 0.5 and (scale :: number) <= 2)) then
+                okAt = false
+            end
+        end
+        if not okAt then
+            error(
+                ("SuuUI.RegisterTheme: %s.rider.at is { [window] = { swag (1 to 12), scale (0.5 to 2) } }"):format(where),
+                4
+            )
+        end
+        local puff: unknown = rt.puff
+        if puff ~= nil then
+            local pt = type(puff) == "table" and puff :: { [string]: unknown } or {}
+            if not isFile(pt.file) or not isSize(pt.size, 128) or type(pt.x) ~= "number" or type(pt.y) ~= "number" then
+                error(("SuuUI.RegisterTheme: %s.rider.puff is { file, size, x, y }"):format(where), 4)
+            end
+        end
+    end
+    local snug: unknown = g.snug
+    if snug ~= nil then
+        local st = type(snug) == "table" and snug :: { [string]: unknown } or {}
+        if not isFile(st.wire) or not isSize(st.sag, 64) then
+            error(("SuuUI.RegisterTheme: %s.snug is { wire, sag }"):format(where), 4)
+        end
+    end
+    return given :: DressGarland
+end
+
 -- A theme's dress (0.40), checked: the kinds, each piece's file, point and
--- size, the motes.
+-- size, the motes; (0.52) its shell, garland and round corners.
 local function dressOf(id: string, given: unknown): Dress
     if given == nil then
         return {}
@@ -390,7 +586,7 @@ local function dressOf(id: string, given: unknown): Dress
     for kind, spec in pairs(given :: { [unknown]: unknown }) do
         if type(kind) ~= "string" or not DRESS_KINDS[kind] then
             error(
-                ("SuuUI.RegisterTheme: %s's dress has no frame kind %q (window, minimap, unit, chat)"):format(
+                ("SuuUI.RegisterTheme: %s's dress has no frame kind %q (window, minimap, unit, chat, panel, field, button, note, meter, banner)"):format(
                     id,
                     tostring(kind)
                 ),
@@ -439,8 +635,8 @@ local function dressOf(id: string, given: unknown): Dress
                         error(("SuuUI.RegisterTheme: %s's %s is a number"):format(where, key), 3)
                     end
                 end
-                if p.layer ~= nil and p.layer ~= "front" and p.layer ~= "back" then
-                    error(("SuuUI.RegisterTheme: %s's layer is \"front\" or \"back\""):format(where), 3)
+                if p.layer ~= nil and p.layer ~= "front" and p.layer ~= "back" and p.layer ~= "ground" then
+                    error(("SuuUI.RegisterTheme: %s's layer is \"front\", \"back\" or \"ground\""):format(where), 3)
                 end
                 if p.color ~= nil and not colors[tostring(p.color)] then
                     error(("SuuUI.RegisterTheme: %s's color is a colour token"):format(where), 3)
@@ -459,7 +655,24 @@ local function dressOf(id: string, given: unknown): Dress
                 error(("SuuUI.RegisterTheme: %s's dress.%s.motes.color is a colour token"):format(id, kind), 3)
             end
         end
-        out[kind] = { header = k.header :: string?, pieces = pieces, motes = motes :: Dress[string]["motes"] }
+        local glass: unknown = (spec :: { glass?: unknown }).glass
+        if glass ~= nil and (type(glass) ~= "number" or (glass :: number) < 0 or (glass :: number) > 1) then
+            error(("SuuUI.RegisterTheme: %s's dress.%s.glass is an opacity from 0 to 1"):format(id, kind), 3)
+        end
+        local ornaments: unknown = (spec :: { ornaments?: unknown }).ornaments
+        if ornaments ~= nil and type(ornaments) ~= "boolean" then
+            error(("SuuUI.RegisterTheme: %s's dress.%s.ornaments is true or false"):format(id, kind), 3)
+        end
+        out[kind] = {
+            header = k.header :: string?,
+            glass = glass :: number?,
+            ornaments = ornaments :: boolean?,
+            pieces = pieces,
+            motes = motes :: Dress[string]["motes"],
+            shell = shellOf(id, kind, (spec :: { shell?: unknown }).shell),
+            garland = garlandOf(id, kind, (spec :: { garland?: unknown }).garland),
+            round = roundOf(id, kind, (spec :: { round?: unknown }).round),
+        }
     end
     return out
 end
@@ -537,6 +750,7 @@ export function register(value: unknown): Theme
     if given ~= nil and given ~= "fill" and given ~= "class" then
         error(("SuuUI.RegisterTheme: %s's cast is \"fill\" or \"class\", not %q"):format(def.id, tostring(given)), 2)
     end
+    local toned = toneOf(def.id, def.tone)
     local theme: Theme = {
         id = def.id,
         name = def.name or def.id,
@@ -551,6 +765,7 @@ export function register(value: unknown): Theme
         dress = worn,
         health = def.health == "class" and "class" or "fill",
         cast = def.cast == "class" and "class" or "fill",
+        tone = toned,
     }
     list[#list + 1] = theme
     byId[def.id] = theme
@@ -592,6 +807,13 @@ export function cast(): "fill" | "class"
     end
     local theme = byId[applied] or byId[DEFAULT] :: Theme
     return theme.cast
+end
+
+-- (0.52) How class and reaction colours sit on the health bars, by the
+-- applied theme: the colour's share over surface-sunk and the left end's.
+export function tone(): (number, number)
+    local t = (byId[applied] or byId[DEFAULT] :: Theme).tone
+    return t.mix, t.deep
 end
 
 -- NPCs' health in their reaction's colour (asked 2026-11-12): the "NPC

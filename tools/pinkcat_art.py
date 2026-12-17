@@ -10,6 +10,9 @@ tools/raid_art.py's renderer).
                                                  beside SuuUI's, at 64, 24
                                                  and 16 px, on the theme's
                                                  surface in its colours
+    python3 -I tools/pinkcat_art.py --palette    the theme's bar colours
+                                                 (class, reaction, power)
+                                                 as the theme sets them
 
 Glyphs/<name>.tga (64x64, white, tinted in game): cat versions of SuuUI's
 most seen line glyphs, drawn as SuuUI's own are (a 24-unit box, stroke 1.9,
@@ -18,18 +21,33 @@ did. Each keeps what it stands for (a bag, a magnifier, a gear) and gains
 cat ears, a cat's face, whiskers, a slit pupil, a yarn ball or a sprig of
 catnip.
 
-PawBar.tga (256x32, white): the health bars' fill, repeated along the bar
-at its height (seamless left to right) and tinted by its colour; paw prints at 76% (BAR_SHADE), darker than the
-fill so names on it keep their contrast, still one fill. CastBar.tga
-(256x16): the cast bars' row of paws. PlateBar.tga (256x20): the
-nameplates' bars (about 140x10), simpler three-toed paws that stay paws.
+StarBar.tga (256x32, white): the health bars' fill, repeated along the bar
+at its height (seamless left to right) and tinted by its colour: the
+windows' night sky in the bar (asked 2026-12-15, design "Starlit" with the
+soft glaze), the fill at 79% under a glaze (a little lighter at the top,
+a little darker at the foot), a few four-point sparkles at full colour in
+a soft glow and tiny stars (79%, asked 2026-12-15 with the brighter
+colours: 70% made them dull). StarPlate.tga (256x20): the nameplates' health (about
+140x10), three bigger sparkles that stay sparkles at 10 px. StarPower.tga
+(256x16): the power bars (mana, rage, energy: the player's bar and the
+frames' power lines), a row of twinkles, big and small. StarLine.tga
+(256x16): the other thin bars (XP and reputation, the meters, the swing
+timer, the class bars and drains; asked 2026-12-15, "a quieter star
+line"): small sparkles spaced wide and a few tiny stars, calm under the
+meters' names and numbers.
+
+CastBar.tga (256x16) and PlateBar.tga (256x20, the nameplates' cast bars,
+about 140x10): satin, no pattern (asked 2026-12-15, no more stars and no
+paws in them): the star bars' soft glaze alone, the spell name clearest. Every
+paw is a cat's (asked 2026-12-14): a pad domed on top with three lobes
+along its bottom, four oval toes in an arc tilted outward (PAW_PAD_PATH,
+PAW_TOES).
 
 SurfacePattern.tga (128x128, white, alpha up to PATTERN_ALPHA): paws and
 hearts tiled over every window's ground, in gilt, far apart (asked
 2026-11-13: fainter, repeating less often). TrackPattern.tga (32x32):
-a tiny paw a tile behind the bars. Stitch.tga (8x8): the panels' edge as
-stitches. CornerPaw.tga (32x32): the corners' paw print. Divider.tga
-(32x8): a tiny paw and a dot, tiled along the line under a panel's head.
+a tiny paw a tile behind the bars. CornerPaw.tga (32x32): the corners'
+paw print (and the pins the windows' lights hang from).
 
 PawTapped.tga (32x32, white): a tagged mob's stripes as tiny paw prints,
 tiled at their own size over the fill (in unit-fill-tapped-stripe).
@@ -37,27 +55,39 @@ tiled at their own size over the fill (in unit-fill-tapped-stripe).
 Heart.tga (64x64, white): the checkbox's tick as a little heart (tinted
 on-signal in game), the jewels and the small marks (toggles, sliders).
 
-BeanBar.tga (256x16, white): the thin bars (power lines, XP and the other
-plain bars, aura drains), a row of toe beans at 70%, repeated along the bar
-at its height like the paw bars.
+BeanBar.tga (256x16, white): the aura drains (the bar along an aura
+icon's foot), a row of toe beans at 70%, repeated along the bar at its
+height like the star bars.
 
 Hearts.tga (16x16, white): small hearts, tiled: the absorb shield and a
 swing's delay, where SuuUI draws its hatch.
 
-The dress (asked 2026-11-14: the corners that wrap round the frames, as
-the Icecrown Citadel and Ulduar themes' do, white and sparkles), in its own
-colours: Wrap.tga and WrapLow.tga (96x96, drawn 48x48 on a window's and
-the chat's top and bottom corners): pink satin ribbon round the corner
-with a white shine and white stitches, at most 4 px past the edges; a
-white heart edged in pink on the bottom ones. Bow.tga (64x48, drawn 16x12,
-swaying): the white bow tied over the top corners. Pearls.tga (64x10): a
-string of pearls and hearts along a window's top. Header.tga (128x40):
-plum wallpaper with faint white sparkles behind a window's title (kept
-dark: check_header). Ring.tga (256, drawn RING_PAST px past the minimap's
-disc): a ribbon of pearls with a cat's two ears. Ears.tga (56x24, drawn
-28x12): a cat's two small ears on the big unit frames. Sparkle.tga
-(32x32): the motes, a white sparkle with a little pink one, in a pink
-glow. `--dress out.png` draws them side by side.
+The dress (asked 2026-12-13, in place of 2026-11-14's ribbons, bows and
+pearls: a cozy night lit by fairy lights), in its own colours: Shell.tga
+(64x64, a 3x3 slice round the chat in place of its ground and edge; the
+windows' ShellGlass.tga, its ground at GLASS, the world a little through
+it): the ground with round corners, a pink line round it and a soft pink
+glow outside. PanelShell.tga (40x40) the same for the small frames
+(PanelShellGlass.tga the notifications' and the meters', at GLASS),
+FieldShell.tga the chat's typing box. Glow.tga (128x128, stretched over a window's ground):
+the lights' pink washed down from the top. Stars.tga (512x80, repeated
+along a window's top): still stars thinning out downwards. Wire.tga
+(256x24, one swag of the string; WireSnug.tga, 256x14, a tighter one for
+the world map) and BulbPink, BulbCream, BulbLilac.tga
+(64x64, drawn 16x16): the fairy lights hung corner to corner. Cat.tga
+(256x256, drawn 80x80 on the main windows' top, the cat in its top left
+76x50): a twilight ginger cat
+asleep, its tail hanging between two lights; Cat<coat>.tga the same cat in
+other coats (COATS: a fluffy ginger, a tuxedo, a silver tabby, a calico, a
+Siamese, a pale grey Persian, a blue longhair, a Siberian, a fluffy
+tortie), one for each
+main window. Zz.tga (32x32): its z's.
+Ring.tga (256, drawn RING_PAST px past the minimap's disc): its rim a
+strip of the windows' night sky (stars, sparkles, a crescent moon) in their
+pink line (the player's and the target's frames are SuuUI's own since
+2026-12-15: a glow round them is a debuff to dispel). Sparkle.tga (32x32): the motes, a white
+sparkle with a little pink one, in a pink glow. `--dress out.png` draws
+them side by side.
 
 RoleTank/RoleHealer/RoleDamage.tga (32x32, white, filled): a shield with
 cat's ears, a heart, three claw marks. Claws.tga (64x64, line): the combat
@@ -69,6 +99,7 @@ also stand for the cast lock and the settings' lock and reset.
 import functools
 import math
 import os
+import random
 import struct
 import sys
 import zlib
@@ -259,7 +290,9 @@ def cat_face():
 
 
 def paw_mark(cx, cy, s=1.0):
-    """A small paw print in dots: a pad and three toes."""
+    """A small paw print in dots: a pad and three toes. (Kept at three when
+    the textures' paws became a cat's, 2026-12-14: four dots ran together
+    at 16 and 24 px and read as a face.)"""
     d = "M%s %sh%s" % (f(cx - 0.7 * s), f(cy + 1.3 * s), f(1.4 * s))
     for dx, dy in ((-2.3, -1.0), (0, -2.4), (2.3, -1.0)):
         d += dot(cx + dx * s, cy + dy * s)
@@ -376,17 +409,58 @@ def in_ellipse(x, y, cx, cy, rx, ry, rot=0.0):
     return (u / rx) ** 2 + (v / ry) ** 2 <= 1
 
 
+# A cat's paw print (asked 2026-12-14, design A: the oval pad read as a
+# dog's): drawn in a 24-unit box, y down, then centred on the paw's middle
+# in units of a 12-unit-tall paw. The pad domed on top with three lobes
+# along its bottom; four oval toes in an arc, the outer ones lower, each
+# tilted outward.
+PAW_PAD_PATH = [
+    ((12, 11.6), (15.4, 11.6), (18.7, 14.8), (18.9, 17.8)),
+    ((18.9, 17.8), (19.1, 20.3), (17.4, 21.5), (15.9, 20.7)),
+    ((15.9, 20.7), (14.9, 20.2), (14.1, 20.8), (13.3, 21.4)),
+    ((13.3, 21.4), (12.5, 22), (11.5, 22), (10.7, 21.4)),
+    ((10.7, 21.4), (9.9, 20.8), (9.1, 20.2), (8.1, 20.7)),
+    ((8.1, 20.7), (6.6, 21.5), (4.9, 20.3), (5.1, 17.8)),
+    ((5.1, 17.8), (5.3, 14.8), (8.6, 11.6), (12, 11.6)),
+]
+# (x, y, rx, ry, tilt in degrees) in the 24-unit box
+PAW_TOES = [(4.3, 10.6, 2.0, 2.6, -28), (9.0, 5.6, 2.1, 2.8, -9), (15.0, 5.6, 2.1, 2.8, 9), (19.7, 10.6, 2.0, 2.6, 28)]
+
+
+def _paw_unit(x, y):
+    """From the 24-unit box to the paw's own units (its middle at 0, 0;
+    as big as the oval-padded paw it replaced, 10.7 units tall)."""
+    return (x - 12) / 1.8, (y - 12.4) / 1.8
+
+
+PAW_PAD = [_paw_unit(*p) for seg in PAW_PAD_PATH for p in [seg[0]] + bezier(*seg, n=8)][:-1]
+
+
 def paw_shapes(cx, cy, size, rot):
-    """A paw print `size` px tall as ellipses (pad and four toes), turned."""
+    """A paw print `size` px tall, turned by `rot`: the pad as a polygon
+    ("poly", points, box) and the toes as ellipses ("ellipse", cx, cy, rx,
+    ry, rot)."""
     s = size / 12.0
-    parts = [(0, 2.2, 3.5, 2.9)]  # pad
-    parts += [(-3.9, -1.6, 1.25, 1.6), (-1.35, -3.9, 1.3, 1.7), (1.35, -3.9, 1.3, 1.7), (3.9, -1.6, 1.25, 1.6)]
     c, sn = math.cos(rot), math.sin(rot)
-    out = []
-    for dx, dy, rx, ry in parts:
-        x, y = dx * s, dy * s
-        out.append((cx + x * c - y * sn, cy + x * sn + y * c, rx * s, ry * s, rot))
+
+    def place(x, y):
+        x, y = x * s, y * s
+        return cx + x * c - y * sn, cy + x * sn + y * c
+    pad = [place(x, y) for x, y in PAW_PAD]
+    xs, ys = [p[0] for p in pad], [p[1] for p in pad]
+    out = [("poly", pad, (min(xs), min(ys), max(xs), max(ys)))]
+    for x, y, rx, ry, tilt in PAW_TOES:
+        px, py = place(*_paw_unit(x, y))
+        out.append(("ellipse", px, py, rx / 1.8 * s, ry / 1.8 * s, rot + math.radians(tilt)))
     return out
+
+
+def _moved(shape, ox, oy):
+    if shape[0] == "poly":
+        x1, y1, x2, y2 = shape[2]
+        return ("poly", [(x + ox, y + oy) for x, y in shape[1]], (x1 + ox, y1 + oy, x2 + ox, y2 + oy))
+    _, x, y, rx, ry, r = shape
+    return ("ellipse", x + ox, y + oy, rx, ry, r)
 
 
 def paw_field(width, height, paws, wrap=True):
@@ -394,12 +468,19 @@ def paw_field(width, height, paws, wrap=True):
     for cx, cy, size, rot in paws:
         for ox in ((-width, 0, width) if wrap else (0,)):
             for oy in ((-height, 0, height) if wrap else (0,)):
-                shapes += [(x + ox, y + oy, rx, ry, r) for x, y, rx, ry, r in paw_shapes(cx, cy, size, rot)]
+                shapes += [_moved(sh, ox, oy) for sh in paw_shapes(cx, cy, size, rot)]
 
     def inside(x, y):
-        for sx, sy, rx, ry, r in shapes:
-            if abs(x - sx) <= max(rx, ry) + 0.1 and abs(y - sy) <= max(rx, ry) + 0.1 and in_ellipse(x, y, sx, sy, rx, ry, r):
-                return True
+        for sh in shapes:
+            if sh[0] == "poly":
+                x1, y1, x2, y2 = sh[2]
+                if x1 <= x <= x2 and y1 <= y <= y2 and mt.inside_polygon(x, y, sh[1]):
+                    return True
+            else:
+                _, sx, sy, rx, ry, r = sh
+                near = max(rx, ry) + 0.1
+                if abs(x - sx) <= near and abs(y - sy) <= near and in_ellipse(x, y, sx, sy, rx, ry, r):
+                    return True
         return False
     return supersample(width, height, inside)
 
@@ -484,45 +565,194 @@ def alpha_pixel(cov, strength=1.0):
 BAR_SHADE = 0.76
 
 
-def paw_bar():
-    """256x32: the health bar's fill, a trail of paw prints walking along
-    it, stretched (a unit frame's bar is about 300x30)."""
-    paws = []
-    for i in range(8):
-        x = 16 + 32 * i
-        y = 11 if i % 2 == 0 else 21
-        paws.append((x, y, 15, math.radians(-16 if i % 2 == 0 else 16)))
-    return 256, 32, shade_pixel(paw_field(256, 32, paws), BAR_SHADE)
+def bar_glaze(h, base):
+    """The star bars' soft glaze, a value per row: `base` lit a little
+    towards the top with a faint shine just under the top edge, a little
+    darker at the foot."""
+    rows = []
+    for y in range(h):
+        t = (y + 0.5) / h
+        v = base + 0.14 * (1 - t) ** 1.4 - 0.10 * t ** 2 + 0.04 * math.exp(-((t - 0.16) / 0.07) ** 2)
+        rows.append(min(1.0, v))
+    return rows
+
+
+def star_bar(w, h, sparks, dots, base, glow):
+    """A star bar's fill (white, tinted in game): the glaze at `base`, four-
+    point sparkles ((x, y, r): r from the middle to a point) at full colour,
+    each in a soft glow of strength `glow`, and tiny round stars ((x, y, r),
+    at 80%); seamless left to right."""
+    polys = [ra.star(x, y, r, r * 0.24, 4, 0) for x, y, r in sparks]
+
+    def wrapped(test):
+        return lambda x, y: test(x, y) or test(x - w, y) or test(x + w, y)
+    spark = supersample(w, h, wrapped(lambda x, y: any(mt.inside_polygon(x, y, p) for p in polys)))
+    dot = supersample(w, h, wrapped(lambda x, y: any(math.hypot(x - dx, y - dy) <= r for dx, dy, r in dots)))
+    glaze = bar_glaze(h, base)
+
+    def pixel(x, y):
+        halo = max(math.exp(-(math.hypot(x + 0.5 - sx - ox, y + 0.5 - sy) / (r * 0.9)) ** 2)
+                   for sx, sy, r in sparks for ox in (-w, 0, w))
+        v = glaze[y]
+        v += (1 - v) * glow * halo
+        v += (1 - v) * max(spark[(x, y)], 0.8 * dot[(x, y)])
+        g = round(255 * v)
+        return (g, g, g, 255)
+    return w, h, pixel
+
+
+def star_health():
+    """256x32: the health bars (a unit frame's is about 300x30): five
+    sparkles high and low, tiny stars between."""
+    rng = random.Random(4)
+    sparks = [(22, 11, 8.5), (80, 21, 5.5), (130, 10, 7), (186, 20, 8.5), (236, 10, 5.5)]
+    dots = [(rng.uniform(0, 256), rng.uniform(4, 28), rng.uniform(0.8, 1.3)) for _ in range(18)]
+    return star_bar(256, 32, sparks, dots, 0.79, 0.45)
+
+
+def star_plate():
+    """256x20: the nameplates' health (about 140x10, drawn at twice that):
+    three bold sparkles and a tiny star between each two."""
+    sparks = [(32, 10, 9), (117, 10, 9), (202, 10, 9)]
+    dots = [(75, 6, 1.8), (160, 14, 1.8), (245, 6, 1.8)]
+    return star_bar(256, 20, sparks, dots, 0.77, 0.45)
+
+
+def star_power():
+    """256x16: the power bars, a row of twinkles, big and small in turn."""
+    sparks = [(16 + 32 * i, 8, 7 if i % 2 == 0 else 4.6) for i in range(8)]
+    return star_bar(256, 16, sparks, [], 0.79, 0.5)
+
+
+def star_line():
+    """256x16: the other thin bars (XP, the meters, the drains), quieter
+    than the power bars' under the meters' names: four small sparkles
+    spaced wide, big and small in turn, a few tiny stars between."""
+    rng = random.Random(7)
+    sparks = [(20, 8, 4.4), (84, 6, 2.8), (148, 9, 4.4), (212, 6, 2.8)]
+    dots = [(rng.uniform(0, 256), rng.uniform(3, 13), rng.uniform(0.6, 0.9)) for _ in range(9)]
+    return star_bar(256, 16, sparks, dots, 0.79, 0.35)
+
+
+# --- the bars' colours (asked 2026-12-15) ---------------------------------
+#
+# The class, reaction and power colours leaning a fifth of the way (LEAN)
+# to "Twilight pastels" (each colour's hue at OKLCH lightness 0.80, its
+# chroma 55% of the game's within 0.05 to 0.11; yellows lifted toward 0.89
+# so they don't go khaki; the priest's white a pearl with a blush of lilac),
+# mixed in OKLab: brighter and a little softer, every class as far from the
+# others as the game's colours are (the user's ask: the colours tell first).
+# The theme sets the printout (--palette) as its tokens. On the bars they
+# sit a fifth into the theme's plum (DEPTH, asked 2026-12-15: a little too
+# bright against the world): the health bars by the theme's tone (mix), the
+# power colours (only ever bars) printed already so.
+
+LEAN = 0.20
+DEPTH = 0.80
+PLUM = "#140F15"  # surface-sunk
+POWERS = ("mana", "rage", "energy", "focus")
+BAR_COLOURS = [
+    ("class-warrior", "#C79C6E"), ("class-paladin", "#F58CBA"), ("class-hunter", "#ABD473"),
+    ("class-rogue", "#FFF569"), ("class-priest", "#FFFFFF"), ("class-shaman", "#0070DE"),
+    ("class-mage", "#69CCF0"), ("class-warlock", "#9482C9"), ("class-druid", "#FF7D0A"),
+    ("reaction-hostile", "#FF0000"), ("reaction-neutral", "#FFFF00"), ("reaction-friendly", "#00FF00"),
+    # (Pink Cat's own power colours before)
+    ("mana", "#8C8CFF"), ("rage", "#E0506A"), ("energy", "#F4DE8E"), ("focus", "#E58A5E"),
+]
+
+
+def _lin(v):
+    return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+
+
+def _gam(v):
+    v = max(0.0, min(1.0, v))
+    return v * 12.92 if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055
+
+
+def oklab(rgb):
+    r, g, b = (_lin(v) for v in rgb)
+    lms = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b,
+           0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b,
+           0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    l_, m_, s_ = (math.copysign(abs(v) ** (1 / 3), v) for v in lms)
+    return (0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_,
+            1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_,
+            0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_)
+
+
+def from_oklch(L, C, H):
+    """sRGB (0..1) of an OKLCH colour, its chroma lowered into the gamut."""
+    def rgb(C):
+        a, b = C * math.cos(math.radians(H)), C * math.sin(math.radians(H))
+        l_ = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3
+        m_ = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3
+        s_ = (L - 0.0894841775 * a - 1.2914855480 * b) ** 3
+        return (4.0767416621 * l_ - 3.3077115913 * m_ + 0.2309699292 * s_,
+                -1.2684380046 * l_ + 2.6097574011 * m_ - 0.3413193965 * s_,
+                -0.0041960863 * l_ - 0.7034186147 * m_ + 1.7076147010 * s_)
+    out = rgb(C)
+    while any(v < -1e-4 or v > 1 + 1e-4 for v in out) and C > 0:
+        C -= 0.002
+        out = rgb(C)
+    return tuple(_gam(v) for v in out)
+
+
+def from_oklab(L, a, b):
+    return from_oklch(L, math.hypot(a, b), math.degrees(math.atan2(b, a)) % 360)
+
+
+def twilight(rgb):
+    """A colour's "Twilight pastel"."""
+    L, a, b = oklab(rgb)
+    c0, h = math.hypot(a, b), math.degrees(math.atan2(b, a)) % 360
+    if c0 < 0.02:
+        return from_oklch(0.83, 0.03, 325)
+    c = max(0.05, min(0.11, c0 * 0.55))
+    L = min(0.93, 0.80 + 0.09 * max(0.0, math.cos(math.radians(h - 105))) ** 2)
+    if abs(((h - 105 + 180) % 360) - 180) < 25:
+        c = max(c, 0.09)
+    return from_oklch(L, c, h)
+
+
+def bar_colour(hexc, lean=LEAN):
+    """A bar colour leaning `lean` of the way to its pastel, "#RRGGBB"."""
+    rgb = ra.c(hexc)[:3]
+    rgb = tuple(v / 255 for v in rgb)
+    a, b = oklab(rgb), oklab(twilight(rgb))
+    out = from_oklab(*(x + (y - x) * lean for x, y in zip(a, b)))
+    return "#" + "".join(f"{max(0, min(255, round(v * 255))):02X}" for v in out)
+
+
+# The cast bars' satin: the star bars' glaze without the stars, a little
+# lighter than theirs (asked 2026-12-15: "Satin", the calmest of four).
+CAST_SATIN = 0.84
+
+
+def satin(w, h):
+    """A satin fill (white, tinted in game): bar_glaze alone, no pattern."""
+    glaze = bar_glaze(h, CAST_SATIN)
+
+    def pixel(x, y):
+        g = round(255 * glaze[y])
+        return (g, g, g, 255)
+    return w, h, pixel
 
 
 def cast_bar():
-    """256x16: the cast bars' fill (about 300x20), a row of paws, stretched."""
-    paws = [(12.8 + 25.6 * i, 8, 11, math.radians(-12 if i % 2 == 0 else 12)) for i in range(10)]
-    return 256, 16, shade_pixel(paw_field(256, 16, paws), BAR_SHADE)
-
-
-def simple_paw(cx, cy, size):
-    """A paw for small sizes: a round pad and three toes, as ellipses."""
-    s = size / 12.0
-    return [(cx, cy + 2.4 * s, 3.6 * s, 3.0 * s), (cx - 3.6 * s, cy - 2.6 * s, 1.6 * s, 1.9 * s),
-            (cx, cy - 4.0 * s, 1.7 * s, 2.0 * s), (cx + 3.6 * s, cy - 2.6 * s, 1.6 * s, 1.9 * s)]
+    """256x16: the cast bars' fill (about 300x20), satin."""
+    return satin(256, 16)
 
 
 def plate_bar():
-    """256x20: the nameplates' fill (about 140x10, so drawn at twice that):
-    simple three-toed paws, few and bold, that stay paws at 10 px."""
-    shapes = []
-    for i in range(6):
-        shapes += simple_paw(21.3 + 42.67 * i, 10, 15)
-
-    def inside(x, y):
-        return any(in_ellipse(x, y, cx, cy, rx, ry) for cx, cy, rx, ry in shapes)
-    return 256, 20, shade_pixel(supersample(256, 20, inside), BAR_SHADE)
+    """256x20: the nameplates' cast bars (about 140x10, drawn at twice
+    that), the same satin."""
+    return satin(256, 20)
 
 
 def bean_bar():
-    """256x16: the thin bars' fill (power lines, XP, meters, drains): a row
-    of toe beans, stretched along the bar."""
+    """256x16: the aura drains' fill: a row of toe beans, repeated along
+    the bar."""
     def inside(x, y):
         i = int(x // 16)
         return in_ellipse(x, y, 8 + 16 * i, 8, 4.2, 5.4)
@@ -555,179 +785,27 @@ def track_pattern():
     return 32, 32, alpha_pixel(cov, 0.09)
 
 
-def stitch():
-    """8x8: the panels' edge as stitches (its first row and column are what
-    a 1 px line shows): 5 px on, 3 px softly through."""
-    def pixel(x, y):
-        on = x < 5 if y == 0 else y < 5 if x == 0 else x < 5
-        return (255, 255, 255, 255 if on else 70)
-    return 8, 8, pixel
-
-
 def corner_paw():
     """32x32: a paw print for the panels' corners."""
     cov = paw_field(32, 32, [(16, 16.5, 27, 0)], wrap=False)
     return 32, 32, alpha_pixel(cov)
 
 
-def divider():
-    """32x8: the divider under a panel's head, a tiny paw and a dot a tile."""
-    shapes = simple_paw(10, 4, 7.6)
-    shapes.append((26, 4.5, 1.3, 1.3))
-
-    def inside(x, y):
-        return any(in_ellipse(x, y, cx, cy, rx, ry) for cx, cy, rx, ry in shapes)
-    return 32, 8, alpha_pixel(supersample(32, 8, inside))
-
-
-# --- the dress (asked 2026-11-14: the corners that wrap, white, sparkles) ---
+# --- the dress: the minimap, the sparkles (2026-11-14) ----------------------
 #
 # Coloured art in its own colours (RGBA, drawn with tools/raid_art.py's
-# renderer: later shapes over earlier ones). Pink satin ribbon with white
-# stitches and a white edge wraps round every corner of the windows and the
-# chat (an L along both edges, at most 4 px past them and 6 in, as the
-# Icecrown Citadel and Ulduar themes' corners); a white bow on the top
-# corners, a heart on the bottom ones; a string of pearls and hearts along a
-# window's top between them; pink-and-white sparkles drifting up. The
-# minimap in a pink ribbon with pearls and a cat's two ears, the big unit
-# frames with a cat's two small ears on their top.
+# renderer: later shapes over earlier ones). The minimap's rim a strip of
+# the windows' night sky (2026-12-14, in place of a pink ribbon with pearls
+# and a cat's ears), pink-and-white sparkles drifting up. (The windows' art,
+# 2026-12-13, is further down.)
 
-PINK, PINK_HI, PINK_DEEP = ra.c("#E48DBA"), ra.c("#F8BCD8"), ra.c("#B55A8A")
-RIBBON_EDGE = ra.c("#86385F")
-SNOW, SNOW_SHADE = ra.c("#FFFFFF"), ra.c("#F0CFE0")
-EAR_INNER = ra.c("#FFE4F0")
-
-
-def flip_y(shape, h):
-    """A shape upside down in a file `h` tall."""
-    b = shape.bbox
-    return ra.Shape((b[0], h - b[3], b[2], h - b[1]), lambda x, y, fn=shape.fn: fn(x, h - y))
+PINK, PINK_HI = ra.c("#E48DBA"), ra.c("#F8BCD8")
+SNOW = ra.c("#FFFFFF")
 
 
 def sparkle_shapes(cx, cy, r, col, thin=0.2):
     """A four-point sparkle `r` from its middle to a point (a star twinkle)."""
     return [ra.polygon(ra.star(cx, cy, r, r * thin, 4, 0), col)]
-
-
-def heart_shapes(cx, cy, w, fill, edge=None, shine=None):
-    """A heart `w` wide: its fill, a white edge round it, a shine."""
-    out = []
-    if edge:
-        out.append(ra.polygon(heart_points(cx, cy, w + 3.2, 80), edge))
-    out.append(ra.polygon(heart_points(cx, cy, w, 80), fill))
-    if shine:
-        out.append(ra.ellipse(cx - w * 0.22, cy - w * 0.16, w * 0.12, w * 0.08, shine, -0.6))
-    return out
-
-
-def ribbon_arm():
-    """The wrap's top arm (96 x 20 of the 96x96 file, the frame's edge at
-    y 8, its corner at x 88): pink satin lit from above, a white shine along
-    its top, white stitches down its middle and one white sparkle; its end
-    cut as a ribbon's (a notch)."""
-    ws, wt = ra.WS, ra.WT
-    band = [(8, 0), (ws, 0), (ws - wt, wt), (8, wt), (14, wt / 2)]
-    shapes = [ra.polygon(band, ra.lit(PINK_HI, PINK_DEEP, 0, wt)),
-              ra.stroke([(12, 18.9), (ws - wt + 1, 18.9)], 1.6, RIBBON_EDGE),
-              ra.stroke([(11, 2.0), (ws - 2, 2.0)], 1.5, ra.fade(SNOW, 0.85))]
-    # the stitches, a gap for the sparkle (kept off the corner: the bow's)
-    for x0 in (19, 26, 44, 51, 58, 65):
-        shapes.append(ra.stroke([(x0, 10.4), (x0 + 3.6, 10.4)], 1.7, ra.fade(SNOW, 0.92)))
-    shapes.append(ra.glow(36, 10, 9, SNOW, 0.35))
-    shapes += sparkle_shapes(36, 10, 6.5, SNOW, 0.18)
-    return shapes
-
-
-@functools.lru_cache(None)
-def wrap_top():
-    """96x96 (drawn 48x48 at the top corners; flipped for the left): the
-    ribbon round the corner, mitred (the bow is its own piece, over it)."""
-    return ra.wrap(ribbon_arm())
-
-
-@functools.lru_cache(None)
-def wrap_low():
-    """96x96, the bottom corners: the ribbon upside down, a white heart
-    edged in deep pink on the corner (upright)."""
-    arm = ribbon_arm()
-    shapes = [flip_y(s, ra.WS) for s in arm + [ra.diag(s) for s in arm]]
-    shapes += heart_shapes(ra.WS - 10, ra.WS - 10, 15, ra.lit(SNOW, SNOW_SHADE, ra.WS - 18, ra.WS - 3), PINK_DEEP,
-                           ra.fade(PINK, 0.8))
-    return ra.render(ra.WS, ra.WS, shapes)
-
-
-@functools.lru_cache(None)
-def bow():
-    """64x48 (drawn 16x12 on the top corners, swaying a little): a white
-    satin bow, pink in its folds, a pink knot."""
-    k = (32, 19)
-    shapes = []
-    for side in (-1, 1):
-        def sx(x, side=side):
-            return k[0] + side * (k[0] - x)
-        # the tail, then the loop (its outline a pink line, its hollow pink)
-        tail = [(sx(30), 22), (sx(19), 44), (sx(23.5), 41), (sx(26.5), 46.5), (sx(36), 24)]
-        shapes.append(ra.polygon(tail, ra.lit(SNOW, SNOW_SHADE, 22, 46)))
-        shapes.append(ra.stroke(tail + [tail[0]], 1.4, ra.fade(PINK_DEEP, 0.75)))
-        loop = ra.bez((sx(30), 16), (sx(22), 1), (sx(6), 1), (sx(4), 13), 14) + \
-            ra.bez((sx(4), 13), (sx(2), 26), (sx(17), 29), (sx(30), 23), 14)[1:]
-        shapes.append(ra.polygon(loop, ra.lit(SNOW, SNOW_SHADE, 2, 28)))
-        shapes.append(ra.stroke(loop + [loop[0]], 1.6, ra.fade(PINK_DEEP, 0.8)))
-        shapes.append(ra.ellipse(sx(17), 15, 7.5, 3.6, ra.fade(PINK, 0.55), side * -0.25))
-    shapes.append(ra.ellipse(k[0], k[1] + 1, 5.6, 6.6, ra.lit(PINK_HI, PINK_DEEP, 13, 26)))
-    shapes.append(ra.ellipse(k[0] - 1.8, k[1] - 1.6, 1.6, 2.2, ra.fade(SNOW, 0.85)))
-    return ra.render(64, 48, shapes)
-
-
-def pearls():
-    """64x10 (drawn as it is, along a window's top between the wraps): a
-    string of white pearls swagged between two small pink hearts."""
-    shapes = []
-    for xa, xb in ((16, 48), (48, 80), (-16, 16)):
-        for k in range(1, 8):
-            x = xa + (xb - xa) * k / 8
-            y = 3.4 + 2.6 * math.sin(math.pi * k / 8)
-            shapes.append(ra.ellipse(x, y, 1.35, 1.35, ra.lit(SNOW, SNOW_SHADE, y - 1.3, y + 1.3)))
-    for x in (16, 48):
-        shapes += heart_shapes(x, 4.4, 6.2, PINK, None, ra.fade(SNOW, 0.85))
-    return ra.band(64, 10, shapes)
-
-
-def ear_outline(bl, tip, br, bulge=0.07, round_=0.2):
-    """A cat's ear's outline from one foot over its rounded tip to the
-    other: its sides bowed a little outward (points y down)."""
-    cx, cy = (bl[0] + tip[0] + br[0]) / 3, (bl[1] + tip[1] + br[1]) / 3
-
-    def lerp(p, q, t):
-        return (p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t)
-
-    def side(p, q):
-        dx, dy = q[0] - p[0], q[1] - p[1]
-        length = math.hypot(dx, dy)
-        nx, ny = -dy / length, dx / length
-        mx, my = (p[0] + q[0]) / 2, (p[1] + q[1]) / 2
-        if (mx - cx) * nx + (my - cy) * ny < 0:
-            nx, ny = -nx, -ny
-        c1, c2 = lerp(p, q, 0.33), lerp(p, q, 0.66)
-        return ra.bez(p, (c1[0] + nx * bulge * length, c1[1] + ny * bulge * length),
-                      (c2[0] + nx * bulge * length, c2[1] + ny * bulge * length), q, 12)
-    tl, tr = lerp(bl, tip, 1 - round_), lerp(br, tip, 1 - round_)
-    top = ra.bez(tl, lerp(tl, tip, 0.7), lerp(tr, tip, 0.7), tr, 8)
-    return side(bl, tl) + top[1:] + list(reversed(side(br, tr)))[1:]
-
-
-def ear_shapes(bl, tip, br, inner, lit_y):
-    """A cat's ear: pink, a white edge along its sides, its inside pale
-    (`inner`: how much of the ear it fills, from the foot's middle)."""
-    outer = ear_outline(bl, tip, br)
-    mx, my = (bl[0] + br[0]) / 2, (bl[1] + br[1]) / 2
-
-    def toward(p, t):
-        return (mx + (p[0] - mx) * t, my + (p[1] - my) * t)
-    pale = ear_outline(toward(bl, inner * 0.8), toward(tip, inner), toward(br, inner * 0.8))
-    return [ra.polygon(outer, ra.lit(PINK, PINK_DEEP, *lit_y)),
-            ra.polygon(pale, ra.lit(EAR_INNER, PINK_HI, *lit_y)),
-            ra.stroke(outer, 1.5, ra.fade(SNOW, 0.92))]
 
 
 # The minimap's ring: drawn this many px past the disc (room for the ears).
@@ -736,45 +814,44 @@ RING_PAST = 28
 
 def ring():
     """The minimap (256, drawn RING_PAST px past its disc, behind its
-    buttons) in a pink satin ribbon with a white line each side and white
-    pearls on it, and a cat's two ears on its top (clear of the N and the
-    buttons)."""
+    buttons): its rim a strip of the windows' night sky (asked 2026-12-14,
+    in place of the pink ribbon with pearls and a cat's ears): the windows'
+    plum ground, tiny stars on it, a few four-point sparkles and a cream
+    crescent moon (clear of the N and the buttons), the windows' pink line
+    round it in a soft pink glow."""
     cx = cy = 128
     r = ra.rim(RING_PAST)
     k = 128 / (88 + RING_PAST)  # file px a screen px
-    shapes = []
-    # (each ear on the ring at `deg`, its tip leaning `lean` degrees up from
-    # the ring's outward line, as a cat's ears stand)
-    for deg, lean in ((230, 16), (310, -16)):
-        a = math.radians(deg)
-        spread = math.radians(10.5)
-
-        def p(rr, da, a=a):
-            return ra.polar(cx, cy, rr, a + da)
-        foot = p(r + 3, 0)
-        tip = ra.polar(foot[0], foot[1], 23 * k, a + math.radians(lean))
-        shapes += ear_shapes(p(r + 3, -spread), tip, p(r + 3, spread), 0.62, (tip[1], foot[1] + 6))
-    # (a deeper pink than the corners' ribbon: lighter, it outshone the map)
-    band = 7 * k
-    shapes.append(ra.ring_band(cx, cy, r - 0.5, r + band, ra.ridge(PINK, RIBBON_EDGE, 1.1)))
-    shapes.append(ra.annulus(cx, cy, r + 0.9, r + 0.9, 1.1, ra.fade(SNOW, 0.8)))
-    shapes.append(ra.annulus(cx, cy, r + band - 0.6, r + band - 0.6, 1.0, ra.fade(SNOW, 0.6)))
-    for deg in range(0, 360, 18):
-        if ra.clear(deg):
-            continue
+    band = 8 * k
+    rng = random.Random(11)
+    outer = r + band
+    shapes = [
+        # the glow outside the line, fading over 5 px
+        ra.ring_band(cx, cy, outer, outer + 6 * k,
+                     lambda t: ra.fade(LIGHT, 0.3 * (1 - t) ** 1.6)),
+        ra.ring_band(cx, cy, r - 0.5, outer, lambda t: SHELL_GROUND),
+        # a faint line along the map's edge, the windows' pink line outside
+        ra.annulus(cx, cy, r + 0.4, r + 0.4, 0.8, ra.fade(SHELL_LINE, 0.35)),
+        ra.annulus(cx, cy, outer + 0.2, outer + 0.2, 1.5 * k, SHELL_LINE),
+    ]
+    pink, white = ra.c("#FFC8E2"), ra.c("#FFFFFF")
+    for _ in range(70):
+        a = rng.random() * 2 * math.pi
+        x, y = ra.polar(cx, cy, r + 1.2 + rng.random() * (band - 2.4), a)
+        s = 0.35 + rng.random() * rng.random() * 0.6
+        col = pink if rng.random() < 0.3 else white
+        shapes.append(ra.ellipse(x, y, s, s, ra.fade(col, 0.35 + rng.random() * 0.5)))
+    # (the sparkles and the moon where the buttons aren't: ra.clear)
+    for deg, size in ((200, 4.2), (245, 3.4), (300, 4.0), (335, 3.2), (115, 3.6), (65, 3.0)):
         x, y = ra.polar(cx, cy, r + band / 2, math.radians(deg))
-        shapes.append(ra.ellipse(x + 0.5, y + 0.7, 2.6, 2.6, ra.fade(RIBBON_EDGE, 0.5)))
-        shapes.append(ra.ellipse(x, y, 2.5, 2.5, ra.lit(SNOW, SNOW_SHADE, y - 2.5, y + 2.5)))
+        shapes.append(ra.ellipse(x, y, size * 1.5, size * 1.5, ra.fade(LIGHT, 0.12)))
+        shapes.append(ra.polygon(ra.star(x, y, size, size * 0.18, 4, 0), ra.fade(white, 0.85)))
+    mx, my = ra.polar(cx, cy, r + band / 2, math.radians(222))
+    moon = 3.3 * k
+    shapes.append(ra.ellipse(mx, my, moon * 1.9, moon * 1.9, ra.fade(ra.c("#FFF1C9"), 0.12)))
+    shapes.append(ra.ellipse(mx, my, moon, moon, ra.c("#FFF1C9")))
+    shapes.append(ra.ellipse(mx + moon * 0.45, my - moon * 0.32, moon * 0.86, moon * 0.86, SHELL_GROUND))
     return ra.render(256, 256, shapes)
-
-
-def unit_ears():
-    """56x24 (drawn 28x12 on the big unit frames' top, twitching a little):
-    a cat's two ears peeking over the frame."""
-    shapes = []
-    for x0, lean in ((5, -1.4), (32, 1.4)):
-        shapes += ear_shapes((x0, 25), (x0 + 9.5 + lean, 2.6), (x0 + 19, 25), 0.6, (2, 25))
-    return ra.render(56, 24, shapes)
 
 
 def sparkle():
@@ -788,69 +865,488 @@ def sparkle():
     return ra.render(32, 32, shapes)
 
 
-def header():
-    """128x40, behind a window's title (stretched to its height, repeated
-    along it): plum wallpaper in soft stripes, a few faint white sparkles
-    (stretched, they stay sparkles), darker at its foot. Kept dark: the
-    titles keep their contrast over its brightest pixel (check_header)."""
+# --- the window (asked 2026-12-13: a cozy night lit by fairy lights) --------
+#
+# A window as a night sky lit by a string of fairy lights: a rounded frame
+# with a soft pink glow round its edge (Shell), a few still stars along its
+# top and a faint pink light washed down from them (Stars, Glow), the lights
+# hung corner to corner in swags (Wire, Bulb*), a ginger cat asleep on the
+# main windows' top with its tail hanging between two lights (Cat), its z's
+# drifting up (Zz). The numbers below are mirrored by the theme
+# (src/Core/ThemesBuiltin.wowlua, Pink Cat's dress).
+
+# Shell.tga: SHELL px square; the frame's edge SHELL_EDGE px in from the
+# file's (the glow outside it), each corner SHELL_CORNER px of the 3x3
+# slice, the ground's corners rounded RADIUS px, the outline 1.5 px outside
+# the frame.
+SHELL, SHELL_EDGE, SHELL_CORNER, RADIUS = 64, 16, 30, 12
+SHELL_GROUND, SHELL_LINE, LIGHT = ra.c("#1B0D1F", 252), ra.c("#E99AC0"), ra.c("#F3A9CB")
+
+# (asked 2026-12-13, the rest of the UI in the windows' look) the small
+# frame (PanelShell: menus, tooltips, the meters, the action bars' dock,
+# the NPC dialogue, notifications) and the chat's typing box (FieldShell,
+# a darker ground): the same line, rounder for their size, a softer glow.
+# Each SMALL px square, its edge SMALL_EDGE px in, its corners SMALL_CORNER
+# px of the slice, rounded SMALL_RADIUS px.
+SMALL, SMALL_EDGE, SMALL_CORNER, SMALL_RADIUS = 40, 8, 18, 8
+FIELD_GROUND = ra.c("#140818", 252)
+
+# (asked 2026-12-14: the world a little through the windows) the windows',
+# the notifications' and (2026-12-15) the meters' grounds at GLASS of the
+# others' (ShellGlass, PanelShellGlass); their line and glow as solid. The theme's banners (the
+# alerts, the level-up card) take the same (ThemesBuiltin: PINKCAT_GLASS).
+GLASS = 0.85
+GLASS_GROUND = ra.c("#1B0D1F", round(252 * GLASS))
+
+# The action buttons' round corners (ButtonMask: the button's art and its
+# cooldown's sweep cut to it; ButtonEdge: its edge, white, tinted by the
+# button's state): BUTTON px square, stretched over the button, the corners
+# rounded BUTTON_RADIUS px (6 px on a 38 px slot), the edge BUTTON_LINE px.
+BUTTON, BUTTON_RADIUS, BUTTON_LINE = 64, 10, 2.5
+
+# A swag's dip below its ends, px; the lights hang at these shares of it.
+# SNUG_SAG: the tighter string over a window whose title sits right under
+# its top (the world map's long one).
+SAG, SNUG_SAG = 8, 3
+LIGHTS = (0.2, 0.4, 0.6, 0.8)
+WIRE = ra.c("#7A4A6E")
+BULBS = {"BulbPink": "#FFB3D6", "BulbCream": "#FFF1C9", "BulbLilac": "#D9B8FF"}
+
+
+def _over(top, under):
+    """`top` (r, g, b, a in 0..1) over `under`."""
+    a = top[3] + under[3] * (1 - top[3])
+    if a <= 0:
+        return (0.0, 0.0, 0.0, 0.0)
+    return tuple((top[i] * top[3] + under[i] * under[3] * (1 - top[3])) / a for i in range(3)) + (a,)
+
+
+def _rgba(px):
+    return (round(px[0]), round(px[1]), round(px[2]), round(255 * px[3]))
+
+
+def _rounded(lo, hi, radius):
+    """The signed distance to a square from `lo` to `hi` (px, both ways)
+    with `radius` px round corners: below 0 inside."""
+    c, half = (lo + hi) / 2, (hi - lo) / 2
+
+    def sdf(x, y):
+        qx, qy = abs(x - c) - (half - radius), abs(y - c) - (half - radius)
+        out = math.hypot(max(qx, 0), max(qy, 0))
+        return out + min(max(qx, qy), 0) - radius
+
+    return sdf
+
+
+def _shade(size, colour):
+    """`size` square rows, each pixel the mean of `colour(x, y)` → (rgb,
+    alpha) over 4x4 samples."""
+    ss = 4
+    rows = []
+    for py in range(size):
+        row = []
+        for px in range(size):
+            acc = [0.0, 0.0, 0.0, 0.0]
+            for sy in range(ss):
+                for sx in range(ss):
+                    col, a = colour(px + (sx + 0.5) / ss, py + (sy + 0.5) / ss)
+                    for i in range(3):
+                        acc[i] += col[i] * a
+                    acc[3] += a
+            a = acc[3] / (ss * ss)
+            row.append((0, 0, 0, 0) if a <= 0 else
+                       (round(acc[0] / acc[3]), round(acc[1] / acc[3]), round(acc[2] / acc[3]), round(255 * a)))
+        rows.append(row)
+    return rows
+
+
+def _shell(size, edge, radius, ground, glow, sigma):
+    """A frame's own frame (a 3x3 slice, `edge` px past the frame's edges):
+    the ground with `radius` px round corners, a 1.5 px pink line round it,
+    a soft pink glow outside (`glow` its alpha at the line, fading over
+    `sigma` px)."""
+    sdf = _rounded(edge, size - edge, radius)
+
+    def colour(x, y):
+        d = sdf(x, y)
+        if d < 0:
+            return ground, ground[3] / 255
+        if d < 1.5:
+            return SHELL_LINE, 1.0
+        return LIGHT, glow * math.exp(-0.5 * ((d - 1.5) / sigma) ** 2)
+
+    return _shade(size, colour)
+
+
+def shell():
+    """64x64 (round a window, SHELL_EDGE px past its edges, in place of its
+    ground and edge): RADIUS px round corners, the glow over 5 px."""
+    return _shell(SHELL, SHELL_EDGE, RADIUS, SHELL_GROUND, 0.25, 5)
+
+
+def panel_shell():
+    """40x40 (round a small frame, SMALL_EDGE px past its edges): rounder
+    for its size, a softer glow over 3 px."""
+    return _shell(SMALL, SMALL_EDGE, SMALL_RADIUS, SHELL_GROUND, 0.2, 3)
+
+
+def shell_glass():
+    """64x64: Shell's frame round the windows, its ground at GLASS."""
+    return _shell(SHELL, SHELL_EDGE, RADIUS, GLASS_GROUND, 0.25, 5)
+
+
+def panel_shell_glass():
+    """40x40: PanelShell's frame round the notifications, its ground at
+    GLASS."""
+    return _shell(SMALL, SMALL_EDGE, SMALL_RADIUS, GLASS_GROUND, 0.2, 3)
+
+
+def field_shell():
+    """40x40 (round the chat's typing box): as PanelShell on a darker
+    ground, the glow fainter."""
+    return _shell(SMALL, SMALL_EDGE, SMALL_RADIUS, FIELD_GROUND, 0.14, 3)
+
+
+WHITE = (255, 255, 255)
+
+
+def button_mask():
+    """64x64 (stretched over an action button, its art cut to it): white
+    inside a square with BUTTON_RADIUS px round corners."""
+    sdf = _rounded(0, BUTTON, BUTTON_RADIUS)
+    return _shade(BUTTON, lambda x, y: (WHITE, 1.0 if sdf(x, y) < 0 else 0.0))
+
+
+def button_edge():
+    """64x64 (stretched over an action button, tinted by its state): a
+    BUTTON_LINE px white line just inside the mask's edge."""
+    sdf = _rounded(0, BUTTON, BUTTON_RADIUS)
+    return _shade(BUTTON, lambda x, y: (WHITE, 1.0 if -BUTTON_LINE <= sdf(x, y) < 0 else 0.0))
+
+
+def glow():
+    """128x128 (stretched over the window's ground): the lights' pink
+    washed down from the top's middle, fading out by three quarters down,
+    nothing at the sides (the rounded corners stay clear)."""
+    rows = []
+    for y in range(128):
+        row = []
+        for x in range(128):
+            u, v = (x + 0.5) / 128, (y + 0.5) / 128
+            d = math.hypot(u - 0.5, v / 0.75)
+            a = 0.2 + (0.06 - 0.2) * d / 0.5 if d < 0.5 else max(0.0, 0.06 * (1 - (d - 0.5) / 0.5))
+            edge = ra.clamp(min(u, 1 - u, 1 - v) / 0.05)
+            a *= edge * edge * (3 - 2 * edge)
+            row.append((LIGHT[0], LIGHT[1], LIGHT[2], round(255 * a)))
+        rows.append(row)
+    return rows
+
+
+BRIGHT_APART = 64
+
+
+def stars():
+    """512x80 (repeated along a window's top, in front of its ground): a
+    still night sky, small stars thinning out downwards, a few bright
+    four-point ones, at least BRIGHT_APART px from each other (also across
+    the strip's repeat: three fell together, asked 2026-12-14); none in the
+    top 5 px (the rounded corners)."""
+    rng = random.Random(7)
+    pink, white = ra.c("#FFC8E2"), ra.c("#FFFFFF")
     shapes = []
-    for x in range(0, 128, 16):
-        shapes.append(ra.polygon(ra.rect(x, 0, x + 8, 40), ra.c("#25152A")))
-        shapes.append(ra.polygon(ra.rect(x + 8, 0, x + 16, 40), ra.c("#2C1830")))
-        shapes.append(ra.stroke([(x + 8, 0), (x + 8, 40)], 0.6, ra.fade(PINK, 0.12)))
-    for x, y, r in ((22, 11, 3.4), (61, 27, 2.4), (97, 14, 2.8), (118, 31, 2.0), (40, 33, 1.8)):
-        shapes += sparkle_shapes(x, y, r, ra.fade(SNOW, 0.24), 0.22)
-    for x, y in ((80, 8), (8, 26), (52, 6), (106, 24)):
-        shapes.append(ra.ellipse(x, y, 0.7, 0.7, ra.fade(PINK_HI, 0.3)))
-    shade = ra.c("#120914")
-    shapes.append(ra.polygon(ra.rect(-1, 22, 129, 40), ra.lit(ra.fade(shade, 0.02), ra.fade(shade, 0.45), 22, 40)))
-    return ra.band(128, 40, shapes)
+    for _ in range(64):
+        y = 5 + rng.random() ** 1.7 * 65
+        x = rng.random() * 512
+        a = (0.8 - y / 95) * (0.45 + rng.random() * 0.55)
+        r = 0.45 + rng.random() * rng.random() * 0.9
+        col = pink if rng.random() < 0.25 else white
+        shapes.append(ra.ellipse(x, y, r, r, ra.fade(col, max(0.08, a))))
+    bright = []
+    while len(bright) < 6:
+        x, y, r = 20 + rng.random() * 472, 9 + rng.random() * 25, 2.2 + rng.random() * 1.2
+        if any(min(abs(x - bx), 512 - abs(x - bx)) < BRIGHT_APART for bx in bright):
+            continue
+        bright.append(x)
+        shapes.append(ra.ellipse(x, y, r * 1.6, r * 1.6, ra.fade(LIGHT, 0.09)))
+        shapes.append(ra.polygon(ra.star(x, y, r, r * 0.16, 4, 0), ra.fade(white, 0.55)))
+    return ra.band(512, 80, shapes)
 
 
-def lum(c3):
-    def lin(v):
-        v /= 255
-        return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
-    return 0.2126 * lin(c3[0]) + 0.7152 * lin(c3[1]) + 0.0722 * lin(c3[2])
+def wire(sag=SAG):
+    """256x(2 (sag + 4)) (one swag, drawn its width x (sag + 4) px: 1 px
+    above the window's top at its ends, `sag` px lower in its middle)."""
+    pts = [(256 * t, 2 * (1 + 4 * sag * t * (1 - t))) for t in (k / 48 for k in range(49))]
+    return ra.render(256, 2 * (sag + 4), [ra.stroke(pts, 2.3, WIRE)])
 
 
-def check_header(rows):
-    """The titles over the header's brightest pixel: gilt-text and ink at
-    7:1, ink-muted at 4.5:1 (as over the windows' pattern)."""
-    surface = (0x19, 0x0D, 0x1B)
-    worst = 0.0
-    for row in rows:
-        for px in row:
-            t = px[3] / 255
-            worst = max(worst, lum(tuple(px[i] * t + surface[i] * (1 - t) for i in range(3))))
-    for name, text, least in (("gilt-text", (0xFB, 0xCD, 0xE3), 7), ("ink", (0xFF, 0xF4, 0xE8), 7),
-                              ("ink-muted", (0xBF, 0xA3, 0xBA), 4.5)):
-        ratio = (lum(text) + 0.05) / (worst + 0.05)
-        assert ratio >= least, "%s on the header: %.2f:1, under %s:1" % (name, ratio, least)
+def bulb(hex_):
+    """64x64 (drawn 16x16, hung by its cap at (8, 3)): a little light in
+    its soft glow, under a plum cap."""
+    col = ra.c(hex_)
+    k = 4
+    return ra.render(64, 64, [
+        ra.glow(8 * k, 7 * k, 7.5 * k, col, 0.5, power=1.5),
+        ra.ellipse(8 * k, 7.5 * k, 2.6 * k, 3.4 * k, ra.lit(ra.light(col, 0.35), col, 4.5 * k, 10 * k)),
+        ra.ellipse(7.2 * k, 6.2 * k, 0.7 * k, 0.9 * k, ra.fade(ra.c("#FFFFFF"), 0.6)),
+        ra.polygon(ra.rect(6.4 * k, 2.5 * k, 9.6 * k, 4.7 * k), WIRE),
+    ])
+
+
+# The cat (drawn CAT_W x CAT_H from (6, -27) of a window's top left, in
+# the window's px, the first swag's middle at 68; the cat itself in its top
+# left 76 x 50, the rest clear): its body and head in its own px, scaled
+# 1.1 from (8, -28.7); its tail from inside its rump over the window's
+# edge, down between the second and third lights. A square file of
+# CAT_FILE px (a power of two: the game's smaller copies of it, smooth
+# when it's drawn small; asked 2026-12-14, the cat looked jagged).
+CAT_FILE = 256
+CAT_W = CAT_H = 80
+CAT_K = CAT_FILE / CAT_W
+COAT_TOP, COAT_FOOT = ra.c("#E39A78"), ra.c("#A9614F")
+STRIPE, TAIL, CREAM = ra.c("#94503F"), ra.c("#BA6E55"), ra.c("#F8DECF")
+TAIL_PATH = [((62, -4), (66, -3.6), (69.6, -1.6), (70.2, 1.6)),
+             ((70.2, 1.6), (70.8, 6), (70.6, 10), (69.2, 13.4)),
+             ((69.2, 13.4), (68.4, 15.2), (67, 15.9), (65.8, 15.6))]
+
+
+def _win(x, y):
+    """A window px (from its top left) in the cat's file px."""
+    return ((x - 6) * CAT_K, (y + 27) * CAT_K)
+
+
+def _own(x, y):
+    """The cat's own px in its file px."""
+    return _win(8 + 1.1 * x, -28.7 + 1.1 * y)
+
+
+def _quad(p0, c, p1, n=10):
+    return [((1 - t) ** 2 * p0[0] + 2 * (1 - t) * t * c[0] + t * t * p1[0],
+             (1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * c[1] + t * t * p1[1]) for t in (k / n for k in range(n + 1))]
+
+
+def cat_outlines():
+    """The body and the head, in the cat's own px."""
+    body = [(6, 27)] + ra.bez((6, 27), (6, 17), (15, 12), (27, 12), 14)[1:] + \
+        ra.bez((39, 12), (48, 12), (53, 18), (53, 27), 14)
+    head = [(8.5, 18), (7.5, 7.5), (12.5, 11.5), (20.5, 11.5), (25.5, 7.5), (24.5, 18)]
+    head += [(16.5 + 8.5 * math.cos(a), 18 + 7.5 * math.sin(a)) for a in (math.pi * k / 24 for k in range(1, 24))]
+    return body, head
+
+
+def _clip(shape, polys):
+    def fn(x, y, f=shape.fn):
+        return f(x, y) if any(mt.inside_polygon(x, y, p) for p in polys) else None
+    return ra.Shape(shape.bbox, fn)
+
+
+def tail_shape(col=TAIL, band=STRIPE, w0=4.8, w1=2.6, ragged=0.0):
+    """The tail: tapered `w0` to `w1` px from the rump to its round tip,
+    banded with `band` (None: plain); `ragged`, a fluffy tail's tufts (its
+    width that much more at their tips)."""
+    pts = []
+    for seg in TAIL_PATH:
+        line = ra.bez(*seg, 16)
+        pts += line if not pts else line[1:]
+    pts = [_win(x, y) for x, y in pts]
+    lens = [0.0]
+    for a, b in zip(pts, pts[1:]):
+        lens.append(lens[-1] + math.hypot(b[0] - a[0], b[1] - a[1]))
+    total = lens[-1]
+    w0, w1 = w0 * CAT_K, w1 * CAT_K
+    k = CAT_K
+    banded = ra.mix(col, band, 0.75) if band is not None else col
+
+    def fn(x, y):
+        best, at = None, 0.0
+        for i, (a, b) in enumerate(zip(pts, pts[1:])):
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            ll = dx * dx + dy * dy or 1
+            t = ra.clamp(((x - a[0]) * dx + (y - a[1]) * dy) / ll)
+            d = math.hypot(x - a[0] - t * dx, y - a[1] - t * dy)
+            if best is None or d < best:
+                best, at = d, lens[i] + t * math.sqrt(ll)
+        w = (w0 + (w1 - w0) * (at / total) ** 0.8) / 2
+        if ragged:
+            w *= 1 + ragged * abs(math.sin(at / k * 1.3))
+        if best > w:
+            return None
+        return banded if ((at - total) / k + 3.4) % 4.7 < 1.5 else col
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    m = w0 * (1 + ragged)
+    return ra.Shape((min(xs) - m, min(ys) - m, max(xs) + m, max(ys) + m), fn)
+
+
+def _densify(poly, step=0.4):
+    out = []
+    for a, b in zip(poly, poly[1:] + poly[:1]):
+        n = max(1, int(math.hypot(b[0] - a[0], b[1] - a[1]) / step))
+        out += [(a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n) for i in range(n)]
+    return out
+
+
+def _fluff(poly, centre, amp, period, keep):
+    """A fluffy outline: scalloped tufts `amp` px out from `centre`, one
+    every `period` px, where keep(x, y) is false (the ears, the bottom)."""
+    pts = _densify(poly)
+    out, s = [], 0.0
+    for i, (x, y) in enumerate(pts):
+        if i:
+            s += math.hypot(x - pts[i - 1][0], y - pts[i - 1][1])
+        if keep(x, y):
+            out.append((x, y))
+            continue
+        dx, dy = x - centre[0], y - centre[1]
+        d = math.hypot(dx, dy) or 1
+        o = amp * abs(math.sin(math.pi * s / period))
+        out.append((x + dx / d * o, y + dy / d * o))
+    return out
+
+
+def _blur(grid, sigma):
+    """A Gaussian blur of a grid of numbers (two passes)."""
+    r = int(sigma * 3)
+    kern = [math.exp(-0.5 * (i / sigma) ** 2) for i in range(-r, r + 1)]
+    s = sum(kern)
+    kern = [v / s for v in kern]
+    h, w = len(grid), len(grid[0])
+    tmp = [[sum(kern[j] * row[min(w - 1, max(0, x + j - r))] for j in range(len(kern))) for x in range(w)]
+           for row in grid]
+    return [[sum(kern[j] * tmp[min(h - 1, max(0, y + j - r))][x] for j in range(len(kern))) for x in range(w)]
+            for y in range(h)]
+
+
+# (asked 2026-12-14: a different cat on each main window, some fluffy) the
+# coats: top and foot, the coat's light from its back to its feet; stripe,
+# a tabby's stripes (and its tail's bands; tail_band, bands of their own);
+# tail, its colour; cream, the muzzle and paws (paw: the paws' own); bib, a
+# patch on its chest (bib_col: its colour); mask, a Siamese's dark face;
+# patches, (colour, x, y, rx, ry) in the cat's own px, clear of the head
+# where they're on the body; ear, the inner ears; eye, the closed eyes;
+# fluffy, a tufted outline and a plumed tail.
+FLUFFY = {"fluffy": True, "tail_w": (7.2, 5.2), "ragged": 0.18}
+COATS = {
+    # the twilight ginger (the first cat)
+    "Cat": {"top": "#E39A78", "foot": "#A9614F", "stripe": "#94503F", "tail": "#BA6E55", "cream": "#F8DECF"},
+    "CatGingerFluffy": dict(FLUFFY, top="#E39A78", foot="#A9614F", tail="#C47A5C", cream="#F8DECF"),
+    "CatTuxedo": {"top": "#4E4560", "foot": "#2A2433", "tail": "#3B3349", "cream": "#F6F0F4", "bib": True,
+                  "bib_col": "#9C95A8", "eye": "#1A1520", "ear": "#E58DB4"},
+    "CatSilver": {"top": "#CFCBDA", "foot": "#8D88A0", "stripe": "#625D78", "tail": "#ABA6BD", "cream": "#F6F4FA"},
+    "CatCalico": {"top": "#F7EFEA", "foot": "#CDBDB8", "tail": "#E39A78", "tail_band": "#3E3542", "cream": "#FFFFFF",
+                  "patches": [("#E39A78", 30, 14, 7, 4.5), ("#3E3542", 44, 17, 5.5, 4),
+                              ("#E39A78", 22.5, 12.5, 4, 3.2), ("#3E3542", 10.5, 12, 3.8, 3.4)]},
+    "CatSiamese": {"top": "#F5E6D0", "foot": "#CDB596", "tail": "#6A4B3C", "cream": "#FBF3E8", "mask": "#6A4B3C",
+                   "paw": "#6A4B3C", "ear": "#C98DA6", "eye": "#3A2520"},
+    # (a soft pale grey, not white: less bright on the dark windows, asked
+    # 2026-12-14)
+    "CatPersian": dict(FLUFFY, top="#E3DEE5", foot="#A99FAC", tail="#CEC6D0", cream="#F1EDF2", eye="#6A4E58"),
+    "CatBlue": dict(FLUFFY, top="#7D81A2", foot="#474A66", tail="#666A8C", cream="#E2E0EE", eye="#28263A"),
+    # a Siberian: a brown tabby longhair with a pale ruff (the game menu's)
+    "CatSiberian": dict(FLUFFY, top="#B99272", foot="#6F5240", stripe="#5A4134", tail="#9C7A5E", cream="#F4E9DC",
+                        bib=True, bib_col="#EADCCB", eye="#3A2820"),
+    "CatTortie": dict(FLUFFY, top="#5A3F3C", foot="#2F2224", tail="#6E4A3E", tail_band="#C7794E", cream="#E9C9A8",
+                      patches=[("#C7794E", 31.5, 15, 4.5, 3.4), ("#D99A68", 43, 17.5, 4.5, 3.2),
+                               ("#C7794E", 13, 12, 3.6, 3)], eye="#1E1416"),
+}
+
+
+def cat(coat=None):
+    """256x256 (drawn 80x80 over a main window's top left, the cat in its
+    top left 76x50): a cat asleep as
+    a loaf in `coat` (COATS; default the twilight ginger: stripes on its
+    back and brow, cream muzzle and paws), pink inner ears, blush and nose,
+    eyes shut; its tail hanging down; a soft pink glow round it."""
+    v = coat or COATS["Cat"]
+    c = ra.c
+    body, head = cat_outlines()
+    if v.get("fluffy"):
+        body = _fluff(body, (29.5, 30), 1.1, 2.6, lambda x, y: y > 26.5)
+        head = _fluff(head, (16.5, 18), 0.9, 2.2, lambda x, y: y < 12.5)
+    bodyf, headf = [_own(*p) for p in body], [_own(*p) for p in head]
+    k = CAT_K * 1.1
+    top, foot = c(v["top"]), c(v["foot"])
+    band = c(v["tail_band"]) if v.get("tail_band") else c(v["stripe"]) if v.get("stripe") else None
+    shapes = [tail_shape(c(v["tail"]), band, *v.get("tail_w", (4.8, 2.6)), v.get("ragged", 0.0)),
+              ra.polygon(bodyf, ra.lit(top, foot, _own(0, 12)[1], _own(0, 27)[1])),
+              ra.polygon(headf, ra.lit(top, foot, _own(0, 7.5)[1], _own(0, 25.5)[1]))]
+    marks = [ra.ellipse(*_own(x, y), rx * k, ry * k, c(col)) for col, x, y, rx, ry in v.get("patches", [])]
+    if v.get("stripe"):
+        stripe = ra.fade(c(v["stripe"]), 0.85)
+        marks += [ra.stroke([_own(*p) for p in _quad(a, m, b)], 1.5 * k, stripe) for a, m, b in (
+            ((29, 12.3), (27.8, 15.3), (28.8, 18.5)), ((34.5, 12.2), (33.3, 15.6), (34.3, 19.2)),
+            ((40, 12.4), (39, 15.6), (40, 19)), ((45.5, 14), (44.7, 16.6), (45.7, 19.4)))]
+        marks += [ra.stroke([_own(*a), _own(*b)], 1.0 * k, stripe) for a, b in (
+            ((14.6, 11.6), (15.1, 13.8)), ((16.6, 11.3), (16.6, 13.8)), ((18.6, 11.6), (18.1, 13.8)))]
+    if v.get("mask"):
+        marks.append(ra.ellipse(*_own(16.6, 20.6), 5.2 * k, 3.6 * k, ra.fade(c(v["mask"]), 0.5)))
+    cream = c(v["cream"])
+    if v.get("bib"):
+        marks.append(ra.ellipse(*_own(16.6, 26.5), 6 * k, 3.4 * k, c(v.get("bib_col", v["cream"]))))
+    marks.append(ra.ellipse(*_own(16.6, 21.4), 4.2 * k, 2.6 * k, cream))
+    paw = c(v.get("paw", v["cream"]))
+    marks.append(ra.ellipse(*_own(11.5, 27), 3 * k, 1.8 * k, paw))
+    marks.append(ra.ellipse(*_own(18, 27.2), 3 * k, 1.8 * k, paw))
+    shapes += [_clip(s, [bodyf, headf]) for s in marks]
+    ear = ra.fade(c(v.get("ear", "#F7A9C9")), 0.85)
+    shapes.append(ra.polygon([_own(9, 8.8), _own(9.5, 13), _own(12.1, 11.4)], ear))
+    shapes.append(ra.polygon([_own(24.6, 8.8), _own(24, 13), _own(21.4, 11.4)], ear))
+    eye = c(v.get("eye", "#5E2E2A"))
+    for a, m, b in (((11, 18), (12.7, 19.3), (14.4, 18)), ((18.8, 18), (20.5, 19.3), (22.2, 18))):
+        shapes.append(ra.stroke([_own(*p) for p in _quad(a, m, b)], 1.0 * k, eye))
+    shapes.append(ra.polygon([_own(15.8, 20.4), _own(17.4, 20.4), _own(16.6, 21.3)], c("#E77FA9")))
+    blush = ra.fade(c("#F39BC0"), 0.45)
+    shapes.append(ra.ellipse(*_own(11, 20.6), 1.4 * k, 0.8 * k, blush))
+    shapes.append(ra.ellipse(*_own(22.2, 20.6), 1.4 * k, 0.8 * k, blush))
+    art = ra.render(CAT_FILE, CAT_FILE, shapes)
+    halo = _blur([[px[3] / 255 for px in row] for row in art], 2.5 * CAT_K)
+    out = []
+    for row, hrow in zip(art, halo):
+        line = []
+        for px, g in zip(row, hrow):
+            under = (LIGHT[0], LIGHT[1], LIGHT[2], min(1.0, g * 0.8))
+            line.append(_rgba(_over((px[0], px[1], px[2], px[3] / 255), under)))
+        out.append(line)
+    return out
+
+
+def zz():
+    """32x32 (drawn small over the cat, drifting up): a 'z' in the
+    lights' pink."""
+    return ra.render(32, 32, [ra.stroke([(9, 9), (23, 9), (9, 23), (23, 23)], 4.2, LIGHT)])
 
 
 DRESS = {
-    "Header": header,
-    "Wrap": wrap_top,
-    "WrapLow": wrap_low,
-    "Bow": bow,
-    "Pearls": pearls,
+    "Shell": shell,
+    "PanelShell": panel_shell,
+    "ShellGlass": shell_glass,
+    "PanelShellGlass": panel_shell_glass,
+    "FieldShell": field_shell,
+    "ButtonMask": button_mask,
+    "ButtonEdge": button_edge,
+    "Glow": glow,
+    "Stars": stars,
+    "Wire": wire,
+    "WireSnug": lambda: wire(SNUG_SAG),
+    "BulbPink": lambda: bulb(BULBS["BulbPink"]),
+    "BulbCream": lambda: bulb(BULBS["BulbCream"]),
+    "BulbLilac": lambda: bulb(BULBS["BulbLilac"]),
+    **{name: (lambda coat=coat: cat(coat)) for name, coat in COATS.items()},
+    "Zz": zz,
     "Ring": ring,
-    "Ears": unit_ears,
     "Sparkle": sparkle,
 }
 
 
 TEXTURES = {
-    "PawBar": paw_bar,
+    "StarBar": star_health,
+    "StarPlate": star_plate,
+    "StarPower": star_power,
+    "StarLine": star_line,
     "CastBar": cast_bar,
     "PlateBar": plate_bar,
     "BeanBar": bean_bar,
     "SurfacePattern": surface_pattern,
     "TrackPattern": track_pattern,
-    "Stitch": stitch,
     "CornerPaw": corner_paw,
-    "Divider": divider,
     "PawTapped": paw_tapped,
     "Hearts": hearts,
     "Heart": heart_texture,
@@ -982,6 +1478,15 @@ def main():
     if args[:1] == ["--preview"]:
         preview(args[1], args[2:])
         return
+    if args[:1] == ["--palette"]:
+        plum = [v / 255 for v in ra.c(PLUM)[:3]]
+        for token, hexc in BAR_COLOURS:
+            out = bar_colour(hexc)
+            if token in POWERS:
+                rgb = [v / 255 for v in ra.c(out)[:3]]
+                out = "#" + "".join(f"{round(255 * (p + (v - p) * DEPTH)):02X}" for v, p in zip(rgb, plum))
+            print(f'        ["{token}"] = "{out}",')
+        return
     if args[:1] == ["--dress"]:
         dress_sheet(args[1])
         return
@@ -1004,8 +1509,6 @@ def main():
         if only and name not in only:
             continue
         rows = make()
-        if name == "Header":
-            check_header(rows)
         path = os.path.join(OUT, name + ".tga")
         write_rgba_tga(path, rows)
         print("wrote", os.path.relpath(path, ROOT))

@@ -6,8 +6,9 @@ import test, expect, beforeEach, afterEach from "wowlua:test"
 import * as mock from "wowlua:mock"
 import SuuUI from "/Core/API"
 import internal M from "/Units/Chat"
-import links from "/Units/Chat/Panel"
-import expectNoErrors, captureMenus, choose, aimedChat, clearAim from "../../../helpers"
+import links, GLOW_OVER_TABS from "/Units/Chat/Panel"
+import expectNoErrors, captureMenus, choose, aimedChat, clearAim, useTheme from "../../../helpers"
+import * as dress from "/UI/Dress"
 import printedSince, printedCount, hasLine from "../../SettingsUI/UiSettingsHelpers"
 import ready, frameOf, lastLine, focused, resetChat from "./ChatHelpers"
 
@@ -208,4 +209,58 @@ local function linksOfItsOwn()
     mock.script(f, "OnHyperlinkLeave", "", "")
     expect(GameTooltip).never.toBeShown()
     f:Hide()
+end
+
+@test("(0.52) under a dress's frame of its own the chat's glass and edge are hidden, back after; no cat on the chat")
+local function shelled()
+    local p = assert(M.panel)
+    useTheme("pinkcat")
+    mock.advanceFrames(1)
+    local shell, lights = dress.partsOf(p.box)
+    expect(assert(shell):IsWorn()).toBe(true)
+    expect(p.ground:GetAlpha()).toBe(0)
+    expect(p.border.top:IsShown()).toBe(false)
+    local _, _, _, cat = assert(lights):Shown()
+    expect(cat).toBeNil()
+    -- (0.52) the typing box in its own darker frame
+    local field = assert((dress.partsOf(p.field)))
+    expect(field:IsWorn()).toBe(true)
+    expect(field.parts[1]:GetTextureFilePath()).toBe("Interface\\AddOns\\SuuUI\\Media\\Textures\\Themes\\PinkCat\\FieldShell.tga")
+    useTheme(nil)
+    expect(field:IsWorn()).toBe(false)
+    expect(p.ground:GetAlpha()).toBe(1)
+    expect(p.border.top:IsShown()).toBe(true)
+end
+
+@test("(0.52) under a theme's lights the tabs sit below them (the lights covered the tabs' names) and the chat grows by as much, its lines' area the same; back after")
+local function tabsUnderLights()
+    local p = assert(M.panel)
+    local h0, tabs0 = p:GetHeight(), p:GetTop() - p.tabs:GetTop()
+    expect(p.log:GetHeight()).toBeCloseTo(M:Get("logHeight"), 1)
+    useTheme("pinkcat")
+    mock.advanceFrames(2)
+    local _, lights = dress.partsOf(p.box)
+    local wires, bulbs = assert(lights):Shown()
+    expect(#bulbs > 0).toBe(true)
+    -- (2026-12-15: the windows' string, its swags hanging into the room
+    -- above the tabs; the tighter one before)
+    expect(wires[1]:GetTextureFilePath()).toBe("Interface\\AddOns\\SuuUI\\Media\\Textures\\Themes\\PinkCat\\Wire.tga")
+    expect(bulbs[2]:GetBottom() < bulbs[1]:GetBottom() - 2).toBe(true)
+    -- (only a light's faint last px over the tab row's empty top)
+    local low = math.huge
+    for _, b in ipairs(bulbs) do
+        low = math.min(low, b:GetBottom())
+    end
+    expect(p.tabs:GetTop() <= low + GLOW_OVER_TABS).toBe(true)
+    expect(p.tabs:GetTop() > low).toBe(true)
+    expect(p:GetTop() - p.tabs:GetTop() > tabs0 + 8).toBe(true)
+    -- (the chat taller: its lines' area the height set, under the tabs)
+    local _, h = M:PanelSize()
+    expect(p:GetHeight()).toBeCloseTo(h, 1)
+    expect(p.log:GetHeight()).toBeCloseTo(M:Get("logHeight"), 1)
+    expect(p.log:GetTop() < p.tabs:GetBottom()).toBe(true)
+    useTheme(nil)
+    mock.advanceFrames(2)
+    expect(p:GetHeight()).toBeCloseTo(h0, 1)
+    expect(p:GetTop() - p.tabs:GetTop()).toBeCloseTo(tabs0, 1)
 end

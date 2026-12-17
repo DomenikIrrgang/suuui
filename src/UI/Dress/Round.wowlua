@@ -1,0 +1,112 @@
+-- UI/Dress/Round.wowlua
+-- A dress's round corners for buttons (0.52, asked 2026-12-13 for Pink
+-- Cat's action buttons, in the windows' look): the button's own art cut to
+-- a mask with round corners, its square edge drawn as one texture with
+-- round corners instead (still tinted by its state: Border's shape), its
+-- cooldown's sweep cut the same. Off again, all of it square as before.
+--
+--   local r = Round.new(frame, own)   own: the edge, the textures to cut,
+--   r:Wear(spec)                       the cooldown (any left out: nothing
+--   r:Strip()                          of it to change)
+
+import * as draw from "../Draw"
+import type Border from "../Draw"
+
+-- mask: white inside the round corners, stretched over the frame; edge:
+-- the edge's line, white (tinted by the border's colour)
+export type RoundSpec = { mask: string, edge: string }
+
+-- What a frame draws itself that takes the round corners.
+export type RoundOwn = { border?: Border, masked?: Texture[], cooldown?: Cooldown }
+
+-- (the sweep's square texture: a cooldown's own is a plain colour; and its
+-- colour, the action buttons' black at 70%)
+const SWEEP_A = 0.7
+const SQUARE = "Interface\\Buttons\\WHITE8X8"
+
+export class Round
+    -- one mask per frame holding a masked texture (a mask cuts the textures
+    -- of its own frame)
+    readonly masks: { [Frame]: MaskTexture } = {}
+    worn: boolean = false
+    -- what's cut now
+    cut: Texture[] = {}
+
+    constructor(readonly frame: Frame, readonly own: RoundOwn) end
+
+    private function MaskFor(t: Texture): MaskTexture
+        local holder = t:GetParent() :: Frame
+        local m = self.masks[holder]
+        if not m then
+            m = holder:CreateMaskTexture()
+            m:SetAllPoints(self.frame)
+            self.masks[holder] = m
+        end
+        return m
+    end
+
+    -- The textures cut: the frame's own and their patterns.
+    private function Targets(): Texture[]
+        local out: Texture[] = {}
+        for _, t in ipairs(self.own.masked or {}) do
+            out[#out + 1] = t
+            -- (a ground's pattern over it, cut the same)
+            local over = draw.patternOf(t)
+            if over then
+                out[#out + 1] = over
+            end
+        end
+        return out
+    end
+
+    -- The round corners from `spec`.
+    function Wear(spec: RoundSpec)
+        local had: { [Texture]: boolean } = {}
+        for _, t in ipairs(self.cut) do
+            had[t] = true
+        end
+        local cut = self:Targets()
+        for _, t in ipairs(cut) do
+            local m = self:MaskFor(t)
+            m:SetTexture(spec.mask, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+            if not had[t] then
+                t:AddMaskTexture(m)
+            end
+        end
+        self.cut = cut
+        self.worn = true
+        local border = self.own.border
+        if border then
+            border:Shape(spec.edge)
+        end
+        local cd = self.own.cooldown
+        if cd then
+            cd:SetSwipeTexture(spec.mask, 0, 0, 0, SWEEP_A)
+        end
+    end
+
+    -- Square again.
+    function Strip()
+        if not self.worn then
+            return
+        end
+        self.worn = false
+        for _, t in ipairs(self.cut) do
+            t:RemoveMaskTexture(self:MaskFor(t))
+        end
+        self.cut = {}
+        local border = self.own.border
+        if border then
+            border:Shape(nil)
+        end
+        local cd = self.own.cooldown
+        if cd then
+            cd:SetSwipeTexture(SQUARE, 0, 0, 0, SWEEP_A)
+        end
+    end
+
+    -- Worn now (tests).
+    function IsWorn(): boolean
+        return self.worn
+    end
+end

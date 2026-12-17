@@ -11,9 +11,10 @@ import * as extend from "/Core/Extend"
 import * as tooltip from "/UI/Tooltip"
 import * as reskin from "/UI/Reskin"
 import measureText from "/UI/Text"
+import * as dress from "/UI/Dress"
 import skinWindow, isCoveredByWindow, chromeOf, WINDOW_HEAD_H from "/UI/WindowSkin/Chrome"
 import internal fitTabs, tabSkins from "/UI/WindowSkin/Chrome"
-import expectNoErrors, newParent from "../../../helpers"
+import expectNoErrors, newParent, useTheme from "../../../helpers"
 import tokenOf, themeChanged from "../WindowsHelpers"
 import window, tab, closeWindows, headH from "./WindowSkinHelpers"
 
@@ -667,4 +668,48 @@ local function notMovable()
     expect(chrome.movable).toBe(false)
     expect(chrome.head:IsMouseEnabled()).toBe(false)
     expect(chrome.moved).toBeNil()
+end
+
+@test("(0.52) under a dress's frame of its own, the skin's ground, edge and corner are hidden; a featured window gets the cat")
+local function shelled()
+    useTheme("pinkcat")
+    local plain = skinWindow(window(), { title = "Plain" })
+    local main = skinWindow(window(), { title = "Main", featured = true })
+    mock.advanceFrames(1)
+    expect(plain.bg:GetAlpha()).toBe(0)
+    expect(plain.edge.top:IsShown()).toBe(false)
+    expect(plain.jewel:GetAlpha()).toBe(0)
+    local shell, lights = dress.partsOf(plain.frame)
+    expect(assert(shell):IsWorn()).toBe(true)
+    local _, _, _, none = assert(lights):Shown()
+    expect(none).toBeNil()
+    local _, mainLights = dress.partsOf(main.frame)
+    local _, _, _, cat = assert(mainLights):Shown()
+    expect(cat).toBeTruthy()
+    useTheme(nil)
+    expect(plain.bg:GetAlpha()).toBe(1)
+    expect(plain.edge.top:IsShown()).toBe(true)
+    expect(plain.jewel:GetAlpha()).toBe(1)
+end
+
+@test("(0.52) pad: a theme's dress a little past the window's sides and bottom; snug: its lights on the tighter string")
+local function padded()
+    useTheme("pinkcat")
+    local c = skinWindow(window(), { title = "Map", pad = 5, snug = true })
+    mock.advanceFrames(1)
+    local box, edge = c.dressBox, c.edgeHolder
+    expect(box ~= edge).toBe(true)
+    expect(box:GetLeft()).toBeCloseTo(edge:GetLeft() - 5, 3)
+    expect(box:GetRight()).toBeCloseTo(edge:GetRight() + 5, 3)
+    expect(box:GetBottom()).toBeCloseTo(edge:GetBottom() - 5, 3)
+    expect(box:GetTop()).toBeCloseTo(edge:GetTop(), 3)
+    local shell, lights = dress.partsOf(c.frame)
+    expect(assert(shell).parts[1]:GetLeft()).toBeCloseTo(box:GetLeft() - 16, 3)
+    local wires = assert(lights):Shown()
+    expect(wires[1]:GetTextureFilePath()).toBe("Interface\\AddOns\\SuuUI\\Media\\Textures\\Themes\\PinkCat\\WireSnug.tga")
+    -- (without pad: the edge's own box)
+    local plain = skinWindow(window(), { title = "Plain" })
+    expect(plain.dressBox).toBe(plain.edgeHolder)
+    useTheme(nil)
+    expectNoErrors()
 end

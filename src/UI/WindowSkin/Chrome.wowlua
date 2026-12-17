@@ -58,6 +58,17 @@ export type WindowSkinOptions = {
     -- dragged by its header (0.52): the professions window (asked
     -- 2026-12-12); once moved it stays there, out of the row and the middle
     movable?: boolean,
+    -- 0.52: one of the main windows (the Character window): a theme's dress
+    -- may give it more (Pink Cat's sleeping cat); its name: a theme's
+    -- rider by it
+    featured?: boolean | string,
+    -- 0.52: a theme's dress reaching `pad` px further out on the left, right
+    -- and bottom than the window's edge: a window whose content runs to its
+    -- edges (the world map), so its square corners sit inside a round frame
+    pad?: number,
+    -- 0.52: its title right under its top (the world map's long one): a
+    -- dress's lights on a tighter string
+    snug?: boolean,
 }
 
 -- A tab of the window's (chrome:SetTabs).
@@ -240,6 +251,11 @@ export class WindowChrome
     rowMid: number
     bg: Texture
     edgeHolder: Frame
+    -- (0.52) what a theme's dress is placed on: the edge's box, or `pad`
+    -- past it
+    dressBox: Region
+    -- (its `pad` frame, at the usual size on a scaled window: SetBody)
+    padded: Frame? = nil
     edge: draw.Border
     head: Frame
     jewel: Texture
@@ -367,7 +383,28 @@ export class WindowChrome
         self.title:SetValue(o.title or "")
         -- a theme's dress for windows (0.40): its header art over the head
         -- (on the border's box: it reaches past the game's frame)
-        dress.register(frame, "window", head, "BOTTOM", edgeHolder)
+        -- ((0.52) a frame of its own in place of the ground, edge and corner)
+        -- ((0.52) on `pad` past the edge's box, a frame following it: at
+        -- the scale the edge shows at)
+        local box: Region = edgeHolder
+        local pad = o.pad or 0
+        if pad > 0 then
+            local padded = CreateFrame("Frame", nil, edgeHolder)
+            padded:SetPoint("TOPLEFT", -pad, 0)
+            padded:SetPoint("BOTTOMRIGHT", pad, -pad)
+            padded:EnableMouse(false)
+            markOwn(padded)
+            box = padded
+            self.padded = padded
+        end
+        self.dressBox = box
+        dress.register(frame, "window", head, "BOTTOM", box, {
+            ground = bg,
+            border = self.edge,
+            corner = self.jewel,
+            featured = o.featured,
+            snug = o.snug,
+        })
         -- close: Blizzard's button (its click closes the window as always), SuuUI's cross
         local close = o.close
         if close then
@@ -613,6 +650,10 @@ export class WindowChrome
         self.bg:ClearAllPoints()
         self.edgeHolder:ClearAllPoints()
         head:ClearAllPoints()
+        -- ((0.52) its pad in px at the usual size too)
+        if self.padded then
+            self.padded:SetScale(1 / k)
+        end
         if body then
             self.riseH, self.rise = self.bodyRise, self.bodyRise
             self.bg:SetPoint("TOPLEFT", body, "TOPLEFT")
@@ -665,6 +706,8 @@ export class WindowChrome
         self.bodyRise = rise or 0
         self.cutW = body and (cutW or 0) or 0
         self:PlaceHead(true)
+        -- (0.52) a theme's dress at its usual size too
+        dress.scaleArt(self.frame, 1 / self.bodyScale)
     end
 
     -- The title, and the key chip for another binding (a window whose tabs
