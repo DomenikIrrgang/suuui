@@ -1,0 +1,125 @@
+-- Units/ConsumesBar/Share: a list packed into text and read back; every bad
+-- text gives a message and never an error; what an import would do.
+
+import test, expect, afterEach from "wowlua:test"
+import * as serialize from "wowlua:serialize"
+import * as share from "/Units/ConsumesBar/Share"
+import type Entry from "/Units/ConsumesBar/List"
+import expectNoErrors from "../../../helpers"
+
+const TITANS = 13510
+const MONGOOSE = 13452
+const OIL = 20748
+const STONE = 12404
+
+@afterEach
+local function noErrors()
+    expectNoErrors()
+end
+
+const LIST: Entry[] = {
+    { id = TITANS, warn = 300 },
+    { id = MONGOOSE },
+    { id = OIL, hand = "main" },
+    { id = STONE, hand = "off" },
+}
+
+local function packed(value: unknown): string
+    return serialize.exportString(value, { version = 1, prefix = "SUUC" })
+end
+
+@test("a list survives its text")
+local function aListSurvivesItsTextCase()
+    local text = share.pack(LIST)
+    expect(text:sub(1, 8)).toBe("!SUUC:1!")
+    expect(text:find("13510", 1, true)).toBeNil()
+    local back, why = share.unpack("  " .. text .. "\n")
+    expect(why).toBeNil()
+    expect(back).toEqual(LIST)
+end
+
+@test("nothing pasted is no mistake")
+local function nothingPastedIsNoMistakeCase()
+    local none, why = share.unpack("   ")
+    expect(none).toBeNil()
+    expect(why).toBeNil()
+end
+
+@test("other and damaged texts give a message")
+local function otherAndDamagedTextsGiveCase()
+    local text = share.pack(LIST)
+    local cases: { [string]: string } = {
+        hello = "This isn't a SuuUI consumes list.",
+        ["!SUU:2!abc"] = "This isn't a SuuUI consumes list.",
+        ["!SUUC:9!abc"] = "This list is from a newer SuuUI. Update SuuUI to read it.",
+        ["!SUUC:1!"] = "The text is damaged or incomplete. Copy all of it.",
+        ["!SUUC:1!\1\2\255"] = "The text is damaged or incomplete. Copy all of it.",
+        [text:sub(1, #text - 4)] = "The text is damaged or incomplete. Copy all of it.",
+        [text .. ("A"):rep(5000)] = "The text is damaged or incomplete. Copy all of it.",
+    }
+    for given, message in pairs(cases) do
+        local none, why = share.unpack(given)
+        expect(none).toBeNil()
+        expect(why).toBe(message)
+    end
+end
+
+@test("a whole text with the wrong things inside gives a message")
+local function aWholeTextWithTheCase()
+    const DAMAGED = "The text is damaged or incomplete. Copy all of it."
+    local long: number[][] = {}
+    for i = 1, 201 do
+        long[i] = { i }
+    end
+    for _, value in ipairs({
+        "text",
+        { "row" },
+        { { "13510" } },
+        { { 1.5 } },
+        { { -3 } },
+        { { 2 ^ 40 } },
+        { { math.huge } },
+        { { math.huge - math.huge } },
+        long,
+    } :: unknown[]) do
+        local none, why = share.unpack(packed(value))
+        expect(none).toBeNil()
+        expect(why).toBe(DAMAGED)
+    end
+    expect(select(2, share.unpack(packed({})))).toBe("This list is empty.")
+    -- odd warn-at times and hands fall back
+    expect((share.unpack(packed({ { TITANS, "x", {} } })))).toEqual({ { id = TITANS } })
+end
+
+@test("adding keeps the list, skips what is there or unknown")
+local function addingKeepsTheListSkipsCase()
+    local current: Entry[] = { { id = TITANS }, { id = STONE, hand = "main" } }
+    local p = share.preview(current, {
+        { id = TITANS, warn = 300 },
+        { id = MONGOOSE, warn = 120 },
+        { id = OIL, hand = "main" },
+        { id = OIL, hand = "off" },
+        { id = 6948 },
+    }, false)
+    expect(p.fresh).toBe(2)
+    expect(p.there).toBe(1)
+    expect(p.skipped).toBe(2)
+    expect(p.rows[1].status).toBe("there")
+    expect(p.rows[3].status).toBe("hand")
+    expect(p.rows[4].hand).toBe("off")
+    expect(p.rows[5].status).toBe("unknown")
+    expect(p.list).toEqual({
+        { id = TITANS },
+        { id = MONGOOSE, warn = 120 },
+        { id = STONE, hand = "main" },
+        { id = OIL, hand = "off" },
+    })
+    expect(#current).toBe(2)
+end
+
+@test("replacing takes the list as it came")
+local function replacingTakesTheListAsCase()
+    local p = share.preview({ { id = MONGOOSE } }, { { id = TITANS, warn = 300 } }, true)
+    expect(p.fresh).toBe(1)
+    expect(p.list).toEqual({ { id = TITANS, warn = 300 } })
+end

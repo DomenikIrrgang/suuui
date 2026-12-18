@@ -1,0 +1,142 @@
+-- Units/ConsumesBar/Dialogs: Export (the text selected, the copy key's
+-- words) and Import (a bad text's message, the preview row by row, Add and
+-- Replace, nothing in a fight).
+
+import test, expect, beforeEach, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import internal M from "/Units/ConsumesBar"
+import * as dialogs from "/Units/ConsumesBar/Dialogs"
+import ExportDialog, ImportDialog from "/Units/ConsumesBar/Dialogs"
+import * as share from "/Units/ConsumesBar/Share"
+import * as h from "./ConsumesHelpers"
+
+@beforeEach
+local function setup()
+    h.defineItems()
+end
+
+@afterEach
+local function cleanup()
+    dialogs.close()
+    h.reset()
+end
+
+local function exporting(): ExportDialog
+    dialogs.openExport(M)
+    return assert((dialogs.shown()))
+end
+local function importing(): ImportDialog
+    dialogs.openImport(M)
+    return assert((select(2, dialogs.shown())))
+end
+
+local function paste(d: ImportDialog, text: string)
+    d.field.edit:SetText(text)
+    mock.advanceFrames(2)
+end
+
+@test("Export: the list as text, all selected, and how to copy it")
+local function export()
+    h.listOf(h.TITANS, h.MONGOOSE)
+    local d = exporting()
+    expect(d:IsShown()).toBe(true)
+    expect(d.field.edit:GetText()).toBe(share.pack(M:List()))
+    expect(d.field.edit:HasFocus()).toBe(true)
+    expect((mock.textOf(d.what) or ""):find("list: 2 consumables", 1, true)).toBeTruthy()
+    mock.click(d.copy)
+    expect((mock.textOf(d.help) or ""):match("^Press .+%+C to copy$")).toBeTruthy()
+    -- what is typed over it doesn't stay
+    mock.typeText(d.field.edit, "x")
+    mock.advanceFrames(2)
+    expect(d.field.edit:GetText()).toBe(share.pack(M:List()))
+    mock.click(d.close)
+    expect(d:IsShown()).toBe(false)
+end
+
+@test("Cmd on a Mac, Ctrl elsewhere")
+local function copyKey()
+    mock.stub(_G, "IsMacClient", function(): boolean
+        return true
+    end)
+    expect(dialogs.copyWords()).toBe("Press Cmd+C to copy")
+    mock.stub(_G, "IsMacClient", function(): boolean
+        return false
+    end)
+    expect(dialogs.copyWords()).toBe("Press Ctrl+C to copy")
+end
+
+@test("Import: a bad text gives its message, and Import stays off")
+local function bad()
+    local d = importing()
+    expect(d.ok:IsEnabled()).toBe(false)
+    for _, text in ipairs({ "hello", "!SUUC:1!zz", "!SUU:2!abc", ("!SUUC:1!"):rep(400) }) do
+        paste(d, text)
+        expect(d.sum:IsShown()).toBe(true)
+        expect(mock.textOf(d.sum) ~= "").toBe(true)
+        expect(d.ok:IsEnabled()).toBe(false)
+        expect(d.mode:IsShown()).toBe(false)
+    end
+    d:Import()
+    expect(d:IsShown()).toBe(true)
+end
+
+@test("Import: adds what is new, says what is there or unknown")
+local function add()
+    h.listOf(h.TITANS)
+    local d = importing()
+    paste(d, share.pack({
+        { id = h.TITANS },
+        { id = h.MONGOOSE, warn = 600 },
+        { id = h.WIZARD_OIL, hand = "main" },
+        { id = 999999 },
+    }))
+    expect(mock.textOf(d.sum)).toBe("In this list: 4. 2 new \194\183 1 already on your bar \194\183 1 skipped")
+    expect(mock.textOf(d.rows[1].status)).toBe("Already on your bar")
+    expect(mock.textOf(d.rows[2].status)).toBe("New")
+    expect(mock.textOf(d.rows[3].status)).toBe("New \194\183 main hand")
+    expect(mock.textOf(d.rows[4].status)).toBe("Not known: skipped")
+    expect(mock.textOf(d.ok.label)).toBe("Import 2")
+    expect(h.ids()).toEqual({ h.TITANS })
+    mock.click(d.ok)
+    expect(d:IsShown()).toBe(false)
+    expect(M:List()).toEqual({
+        { id = h.TITANS },
+        { id = h.MONGOOSE, warn = 600 },
+        { id = h.WIZARD_OIL, hand = "main" },
+    })
+end
+
+@test("Import: replaces the list")
+local function replace()
+    h.listOf(h.TITANS)
+    local d = importing()
+    local many: { id: number }[] = {}
+    for i, id in ipairs({ 13452, 9187, 8949, 9206, 13445, 13511, 13512, 9264, 22192, 12460, 8411, 20079 }) do
+        many[i] = { id = id }
+    end
+    paste(d, share.pack(many))
+    d.replace = true
+    d:Refresh()
+    expect(mock.textOf(d.ok.label)).toBe("Replace")
+    expect(d.more:IsShown()).toBe(true)
+    expect(mock.textOf(d.more)).toBe("and 2 more")
+    mock.click(d.ok)
+    expect(#M:List()).toBe(12)
+    expect(h.ids()[1]).toBe(13452)
+end
+
+@test("no import in a fight")
+local function fight()
+    local d = importing()
+    paste(d, share.pack({ { id = h.TITANS } }))
+    expect(d.ok:IsEnabled()).toBe(true)
+    mock.player:enterCombat()
+    h.settle()
+    expect(d.ok:IsEnabled()).toBe(false)
+    expect(mock.textOf(d.sum)).toBe("In combat the bar can't change. Try again after the fight.")
+    d:Import()
+    expect(#M:List()).toBe(0)
+    mock.player:leaveCombat()
+    h.settle()
+    expect(d.ok:IsEnabled()).toBe(true)
+end

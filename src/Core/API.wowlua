@@ -20,6 +20,8 @@ import * as rolePresets from "/Core/RolePresets"
 import * as rulesets from "/Core/Rulesets"
 import * as realm from "/Core/Realm"
 import * as writs from "/Core/Writs"
+import * as consumables from "/Core/Consumables"
+import type ConsumableItem as ConsumableItemType, ConsumableStats as ConsumableStatsType, ConsumableWeapon as ConsumableWeaponType from "/Data/Consumables"
 import * as prices from "/Core/Prices"
 import * as holdings from "/Core/Holdings"
 import type Holding as HoldingType, HoldingReader from "/Core/Holdings"
@@ -1474,6 +1476,49 @@ function API.IsQuestCompleted(questID: number): boolean?
     return writs.isQuestCompleted(questID)
 end
 
+-- 0.54: Forever's consumables (Core/Consumables, Data/Consumables from the
+-- client tables: tools/update_consumables.sh), for the Consumes bar and
+-- plugins: what an item is, a buff's stats, the groups kept to one at a
+-- time, ranks, and whether the buffs you have give what an item would
+-- (per stat, the strongest counts). Pure lookups: no game calls.
+API.Consumables = {
+    -- an item: { kind, buffs, stats, group, cd, chain, rank, stacks, school,
+    -- weapon }, read only; nil for an item that is no consumable
+    Info = function(itemID: number): ConsumableItem?
+        return consumables.info(itemID)
+    end,
+    -- a buff spell's stats (an item's, or a class buff's that counts as
+    -- cover), read only; nil for any other spell
+    BuffStats = function(spellID: number): ConsumableStats?
+        return consumables.buffStats(spellID)
+    end,
+    -- whether a buff's amount is the item's that gave it (a Well Fed)
+    IsVariable = function(spellID: number): boolean
+        return consumables.isVariable(spellID)
+    end,
+    -- "flask", "wellfed", "alcohol", "zanza", "blasted": one at a time; nil for none
+    GroupOf = function(spellID: number): string?
+        return consumables.groupOf(spellID)
+    end,
+    -- seconds before a kind's buff ends that the bar warns by default
+    WarnAt = function(kind: string): number
+        return consumables.warnAt(kind)
+    end,
+    -- an item's family best first, and its rank (1 the best)
+    RankChain = function(itemID: number): (number[]?, number?)
+        return consumables.rankChain(itemID)
+    end,
+    -- its family's other items at its rank or lower, best first
+    Fallbacks = function(itemID: number): number[]
+        return consumables.fallbacks(itemID)
+    end,
+    -- whether your buffs (spell IDs, or { spellID, stats }) give what the
+    -- item would: { state = "up" | "partly" | "missing", by, group, parts }
+    Covers = function(active: (number | ConsumableActiveBuff)[], itemID: number): ConsumableCover
+        return consumables.covers(active, itemID)
+    end,
+}
+
 --------------------------------------------------------------------------------
 -- 0.48: the price store (Core/Prices): what the auction house showed, one
 -- copy per ruleset, the last 60 days, owned by neither the auction house
@@ -1796,6 +1841,13 @@ export type FilterList = auraFilters.FilterList
 export type FilterRef = auraFilters.FilterRef
 export type FilterSet = auraFilters.FilterSet
 export type FilterSpell = auraFilters.FilterSpell
+-- Core/Consumables, Data/Consumables (0.53)
+export type ConsumableActiveBuff = consumables.ActiveBuff
+export type ConsumableCover = consumables.Cover
+export type ConsumableCoverPart = consumables.CoverPart
+export type ConsumableItem = ConsumableItemType
+export type ConsumableStats = ConsumableStatsType
+export type ConsumableWeapon = ConsumableWeaponType
 -- Core/Data
 export type LazyData<T> = data.LazyData<T>
 -- Core/Extend

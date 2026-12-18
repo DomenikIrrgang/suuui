@@ -1,0 +1,533 @@
+-- Diagnostics/ConsumesProbe/Read.wowlua
+-- What the consumes probe reads of the game: the consumables it knows
+-- (items, rank families, buffs), the bags, the player's own buffs, weapon
+-- enchants, the absorb, item counts and cooldowns, the instance, the APIs
+-- there are; and a snapshot of all of it into the record.
+
+import isSecret from "wowlua:secret"
+import * as tbl from "wowlua:table"
+import store, push, show, errText, results, resolve, num, stamp, inCombat, returns from "/Diagnostics/ConsumesProbe/Store"
+import type Snapshot, Store from "/Diagnostics/ConsumesProbe/Store"
+
+local field = tbl.field
+
+const SNAP_CAP = 30
+const BAG_CAP = 60
+const TRACK_CAP = 40
+
+--------------------------------------------------------------------------------
+-- What to look for
+--------------------------------------------------------------------------------
+
+-- Known consumables by item ID (Forever 1.60.1 client data, research of
+-- 2026-12-13): tracked even when the bags hold none, and preferred for the
+-- bar's use buttons.
+export const KNOWN = {
+    -- flasks
+    [13510] = "flask", [13511] = "flask", [13512] = "flask",
+    [274273] = "flask", [274274] = "flask", [274275] = "flask", [274276] = "flask",
+    -- elixirs
+    [13452] = "elixir", [9187] = "elixir", [8949] = "elixir", [3390] = "elixir", [2457] = "elixir",
+    [250351] = "elixir", [250328] = "elixir", [250334] = "elixir", [250335] = "elixir",
+    [250329] = "elixir", [2458] = "elixir", [9206] = "elixir", [13445] = "elixir", [8951] = "elixir",
+    [5997] = "elixir", [9179] = "elixir", [250353] = "elixir", [250354] = "elixir", [3383] = "elixir",
+    [13447] = "elixir", [13454] = "elixir", [9155] = "elixir", [9264] = "elixir", [6373] = "elixir",
+    [20007] = "elixir", [20004] = "elixir", [12820] = "firewater", [246948] = "firewater",
+    -- scrolls
+    [10309] = "scroll", [4425] = "scroll", [1477] = "scroll", [3012] = "scroll",
+    [10305] = "scroll", [4421] = "scroll", [1478] = "scroll", [3013] = "scroll",
+    [10306] = "scroll", [10307] = "scroll", [10308] = "scroll", [10310] = "scroll",
+    -- Zanza, Blasted Lands, juju
+    [20079] = "zanza", [20081] = "zanza", [20080] = "zanza", [8410] = "blasted",
+    [12451] = "juju", [12460] = "juju",
+    -- food and drink
+    [12217] = "food", [13928] = "food", [287974] = "food", [18045] = "food", [287973] = "food",
+    [13931] = "food", [18254] = "food", [21217] = "food", [20452] = "food", [13810] = "food",
+    [21151] = "alcohol", [18269] = "alcohol",
+    -- potions (protection potions: an absorb)
+    [13446] = "potion", [223913] = "potion", [3928] = "potion", [288896] = "potion", [1710] = "potion",
+    [223914] = "potion", [287977] = "potion", [929] = "potion", [858] = "potion", [287967] = "potion",
+    [118] = "potion", [287966] = "potion",
+    [13444] = "potion", [13443] = "potion", [288897] = "potion", [6149] = "potion", [3827] = "potion",
+    [3385] = "potion", [287969] = "potion", [2455] = "potion", [287968] = "potion",
+    [5634] = "potion", [287976] = "potion", [13442] = "potion", [13455] = "potion",
+    [6049] = "protection", [6048] = "protection", [6050] = "protection", [6051] = "protection",
+    [6052] = "protection", [13456] = "protection", [13457] = "protection", [13458] = "protection",
+    [13459] = "protection", [13460] = "protection", [13461] = "protection",
+    -- healthstones, bandages
+    [19013] = "healthstone", [19012] = "healthstone", [9421] = "healthstone", [19011] = "healthstone",
+    [19010] = "healthstone", [5510] = "healthstone", [19009] = "healthstone", [19008] = "healthstone",
+    [5509] = "healthstone", [19007] = "healthstone", [19006] = "healthstone", [5511] = "healthstone",
+    [19005] = "healthstone", [19004] = "healthstone", [5512] = "healthstone",
+    [14530] = "bandage", [14529] = "bandage", [8545] = "bandage", [8544] = "bandage",
+    [6451] = "bandage", [6450] = "bandage", [3531] = "bandage", [3530] = "bandage",
+    [2581] = "bandage", [1251] = "bandage",
+    -- stones, oils, staff imbue scrolls: onto a weapon
+    [18262] = "stone", [287980] = "stone", [12404] = "stone", [7964] = "stone", [2871] = "stone",
+    [2863] = "stone", [2862] = "stone", [287978] = "stone",
+    [12643] = "stone", [7965] = "stone", [3241] = "stone", [3239] = "stone",
+    [20749] = "oil", [20750] = "oil", [20744] = "oil", [20748] = "oil", [20745] = "oil",
+    [277502] = "imbue", [277500] = "imbue", [277501] = "imbue", [277503] = "imbue",
+} :: { [number]: string }
+
+-- Rank families, best first (Forever's own copies beside the classic IDs):
+-- the bar's rank macro and its "none left" button take the first family
+-- with an item in the bags.
+export type Family = { name: string, ids: number[] }
+export const FAMILIES = {
+    {
+        name = "healing potion",
+        ids = { 13446, 223913, 3928, 288896, 1710, 223914, 287977, 929, 858, 287967, 118, 287966 },
+    },
+    { name = "mana potion", ids = { 13444, 13443, 288897, 6149, 3827, 3385, 287969, 2455, 287968 } },
+    { name = "healthstone", ids = { 19013, 19012, 9421, 19011, 19010, 5510, 19009, 19008, 5509, 5511, 5512 } },
+    { name = "bandage", ids = { 14530, 14529, 8545, 8544, 6451, 6450, 3531, 3530, 2581, 1251 } },
+    { name = "sharpening stone", ids = { 18262, 287980, 12404, 7964, 2871, 2863, 2862, 287978 } },
+} :: Family[]
+
+-- Known consumable buffs by spell ID: the secrecy check, the by-spell read
+-- and the engine container's list (plus any buff that appears after a
+-- click on the bar).
+export const AURA_SPELLS = {
+    -- flasks, elixirs
+    17626, 17627, 17628, 1293740, 1293741, 1293742, 1293743,
+    17538, 11334, 11328, 3160, 1250986, 1250918, 1250928, 1250931, 1250920, 11405, 11348, 11349,
+    11396, 17539, 11390, 11474, 7844, 24363, 17038,
+    -- scrolls, juju, Zanza, Blasted Lands, alcohol
+    12174, 12175, 12176, 12177, 12178, 12179, 16323, 16329, 24382, 24383, 10667, 25804,
+    -- Well Fed per stat (Forever's)
+    1248422, 1248420, 1248406, 1248421, 1249520, 1249927, 1249926, 1249519, 1249523, 1319310,
+} :: number[]
+
+-- Names of things that go onto a weapon (items the KNOWN list lacks).
+local WEAPON_NAMES = { "Sharpening Stone", "Weightstone", " Oil", "Scroll of Imbue" }
+
+-- Functions the bar depends on: present or missing.
+local API_NAMES = {
+    "C_UnitAuras.GetAuraDataByIndex",
+    "C_UnitAuras.GetPlayerAuraBySpellID",
+    "C_UnitAuras.GetAuraDataBySpellName",
+    "C_UnitAuras.GetAuraDuration",
+    "C_Container.GetItemCooldown",
+    "C_Container.GetContainerItemCooldown",
+    "C_Item.GetItemCooldown",
+    "GetItemCooldown",
+    "C_Item.GetItemCount",
+    "GetItemCount",
+    "C_Item.GetItemSpell",
+    "C_Item.IsUsableItem",
+    "C_Item.GetItemInfoInstant",
+    "C_Item.GetWeaponEnchantInfo",
+    "GetWeaponEnchantInfo",
+    "UnitGetTotalAbsorbs",
+    "GetCursorInfo",
+    "ClearCursor",
+    "IsInInstance",
+    "GetInstanceInfo",
+    "C_Secrets.GetSpellAuraSecrecy",
+    "C_Secrets.ShouldSpellAuraBeSecret",
+    "C_DurationUtil.CreateDuration",
+    "C_Spell.GetSpellCooldownDuration",
+    "RegisterStateDriver",
+}
+-- C_Item / C_Container functions named like these are listed.
+local SCAN_HINTS = { "cooldown", "duration", "count", "enchant" }
+
+
+export function itemName(id: number): string
+    local r = results(field(C_Item, "GetItemNameByID"), id)
+    local n = r[2]
+    if r[1] == true and type(n) == "string" and not isSecret(n) then
+        return n
+    end
+    local g = results(field(_G, "GetItemInfo"), id)
+    local gn = g[2]
+    if g[1] == true and type(gn) == "string" and not isSecret(gn) then
+        return gn
+    end
+    return "item " .. id
+end
+
+export function itemCount(id: number): unknown
+    local r = results(field(C_Item, "GetItemCount"), id)
+    if r[1] ~= true then
+        r = results(field(_G, "GetItemCount"), id)
+    end
+    if r[1] ~= true then
+        return nil
+    end
+    return r[2]
+end
+
+export function ownedCount(id: number): number
+    return num(itemCount(id)) or 0
+end
+
+-- class and subclass of an item ("0/2" an elixir), from the instant info
+export function itemClass(id: number): (number?, number?)
+    local r = results(field(C_Item, "GetItemInfoInstant"), id)
+    if r[1] ~= true then
+        return nil, nil
+    end
+    return num(r[7]), num(r[8])
+end
+
+export function isWeaponItem(id: number): boolean
+    local kind = KNOWN[id]
+    if kind == "stone" or kind == "oil" or kind == "imbue" then
+        return true
+    end
+    if kind then
+        return false
+    end
+    local name = itemName(id)
+    for _, n in ipairs(WEAPON_NAMES) do
+        if name:find(n, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+
+--------------------------------------------------------------------------------
+-- Reading the game
+--------------------------------------------------------------------------------
+
+-- Consumables in the bags: item IDs (each once), in bag order.
+export function bagConsumables(): number[]
+    local ids: number[] = {}
+    local seen: { [number]: boolean } = {}
+    local numSlots = field(C_Container, "GetContainerNumSlots")
+    -- (the item's ID needs no item data; the info does)
+    local itemID = field(C_Container, "GetContainerItemID")
+    local info = field(C_Container, "GetContainerItemInfo")
+    for bag = 0, 4 do
+        local r = results(numSlots, bag)
+        local n = r[1] == true and num(r[2]) or 0
+        for slot = 1, n or 0 do
+            local ri = results(itemID, bag, slot)
+            local id = ri[1] == true and num(ri[2]) or nil
+            if not id then
+                local rinfo = results(info, bag, slot)
+                id = rinfo[1] == true and num(field(rinfo[2], "itemID")) or nil
+            end
+            if id and not seen[id] then
+                local class = itemClass(id)
+                if KNOWN[id] or class == 0 then
+                    seen[id] = true
+                    ids[#ids + 1] = id
+                end
+            end
+        end
+    end
+    return ids
+end
+
+-- What the probe follows: the consumables in the bags, then the first of
+-- each rank family (cooldowns are shared), at most TRACK_CAP.
+local tracked: number[] = {}
+export function track()
+    local list: number[] = {}
+    local seen: { [number]: boolean } = {}
+    local function add(id: number)
+        if not seen[id] and #list < TRACK_CAP then
+            seen[id] = true
+            list[#list + 1] = id
+        end
+    end
+    for _, id in ipairs(bagConsumables()) do
+        add(id)
+    end
+    for _, f in ipairs(FAMILIES) do
+        add(f.ids[1])
+    end
+    tracked = list
+end
+
+-- The items followed now (track() sets them).
+export function trackedItems(): number[]
+    return tracked
+end
+
+export function instanceText(): string
+    local r = results(field(_G, "IsInInstance"))
+    local gi = results(field(_G, "GetInstanceInfo"))
+    return ("in instance %s, kind %s; %s (%s, difficulty %s %s, max %s)"):format(
+        show(r[2]),
+        show(r[3]),
+        show(gi[2]),
+        show(gi[3]),
+        show(gi[4]),
+        show(gi[5]),
+        show(gi[6])
+    )
+end
+
+export function instanceKind(): string
+    local r = results(field(_G, "IsInInstance"))
+    return show(r[3])
+end
+
+-- An effect-amount list ("25, 2"), or why not.
+export function pointsText(p: unknown): string
+    if isSecret(p) then
+        return "secret"
+    end
+    if type(p) ~= "table" then
+        return show(p)
+    end
+    if issecrettable(p) then
+        return "secret table"
+    end
+    local parts: string[] = {}
+    for _, v in ipairs(p :: unknown[]) do
+        parts[#parts + 1] = show(v)
+    end
+    return table.concat(parts, ",")
+end
+
+-- One own buff in a line, and its key and points for the diff.
+local function auraLine(a: unknown): (string, string, string)
+    local id, name = field(a, "spellId"), field(a, "name")
+    local exp, dur = field(a, "expirationTime"), field(a, "duration")
+    local e = num(exp)
+    local left = e and (e > 0 and ("%.0f"):format(e - GetTime()) or "none") or show(exp)
+    local points = pointsText(field(a, "points"))
+    local line = ("%s %s dur=%s left=%s points=%s src=%s stacks=%s id=%s"):format(
+        show(id),
+        show(name),
+        show(dur),
+        left,
+        points,
+        show(field(a, "sourceUnit")),
+        show(field(a, "applications")),
+        show(field(a, "auraInstanceID"))
+    )
+    return show(id) .. " " .. show(name), points, line
+end
+
+export type AuraRead = { ok: boolean, why: string, lines: string[], set: { [string]: string } }
+
+-- The player's own buffs now: each in a line, and key -> points for diffs.
+export function readAuras(): AuraRead
+    local out: AuraRead = { ok = true, why = "ok", lines = {}, set = {} }
+    local getter = field(C_UnitAuras, "GetAuraDataByIndex")
+    if type(getter) ~= "function" then
+        return { ok = false, why = "missing", lines = {}, set = {} }
+    end
+    for i = 1, 40 do
+        local r = results(getter, "player", i, "HELPFUL")
+        if r[1] ~= true then
+            out.ok = false
+            out.why = "error: " .. errText(r[2])
+            break
+        end
+        local a = r[2]
+        if a == nil then
+            break
+        end
+        if isSecret(a) or (type(a) == "table" and issecrettable(a)) then
+            out.ok = false
+            out.why = "secret"
+            break
+        end
+        local ok, key, points, line = pcall(auraLine, a)
+        if not ok then
+            out.ok = false
+            out.why = "error: " .. errText(key)
+            break
+        end
+        out.lines[#out.lines + 1] = line
+        out.set[key] = points
+    end
+    return out
+end
+
+-- The known consumable buffs by spell (only those found, and how many not).
+export function bySpell(): { [string]: string }
+    local out: { [string]: string } = {}
+    local getter = field(C_UnitAuras, "GetPlayerAuraBySpellID")
+    if type(getter) ~= "function" then
+        out.all = "missing"
+        return out
+    end
+    local none = 0
+    for _, id in ipairs(AURA_SPELLS) do
+        local r = results(getter, id)
+        local a = r[2]
+        if r[1] ~= true then
+            out[tostring(id)] = "error: " .. errText(a)
+        elseif a == nil then
+            none = none + 1
+        elseif isSecret(a) or (type(a) == "table" and issecrettable(a)) then
+            out[tostring(id)] = "secret"
+        else
+            local ok, _, _, line = pcall(auraLine, a)
+            out[tostring(id)] = ok and line or ("error: " .. errText(line))
+        end
+    end
+    out.none = tostring(none)
+    return out
+end
+
+-- GetWeaponEnchantInfo's returns, and a signature (has + enchant ID per hand).
+export function enchants(): (string, string)
+    local r = results(field(_G, "GetWeaponEnchantInfo"))
+    if r[1] ~= true then
+        local why = r[2] == "missing" and "missing" or ("error: " .. errText(r[2]))
+        return why, why
+    end
+    local mh = ("MH %s left %s charges %s id %s"):format(show(r[2]), show(r[3]), show(r[4]), show(r[5]))
+    local oh = ("OH %s left %s charges %s id %s"):format(show(r[6]), show(r[7]), show(r[8]), show(r[9]))
+    local sig = ("%s/%s %s/%s"):format(show(r[2]), show(r[5]), show(r[6]), show(r[9]))
+    return mh .. " | " .. oh, sig
+end
+
+-- The main hand's and off hand's enchant signature alone.
+export function mainHandSig(): string
+    local _, sig = enchants()
+    return sig
+end
+
+-- GetCursorInfo's returns in a line.
+export function cursorText(): string
+    return returns(field(_G, "GetCursorInfo"))
+end
+
+export function absorb(): string
+    return returns(field(_G, "UnitGetTotalAbsorbs"), "player")
+end
+
+export function countsText(): string
+    local parts: string[] = {}
+    for _, id in ipairs(tracked) do
+        parts[#parts + 1] = id .. ":" .. show(itemCount(id))
+    end
+    return table.concat(parts, " ")
+end
+
+-- C_Container.GetItemCooldown per tracked item: the running ones (or the
+-- secret ones), "id start/duration".
+export function cooldownsText(): string
+    local parts: string[] = {}
+    local getter = field(C_Container, "GetItemCooldown")
+    if type(getter) ~= "function" then
+        return "no C_Container.GetItemCooldown"
+    end
+    for _, id in ipairs(tracked) do
+        local r = results(getter, id)
+        if r[1] ~= true then
+            parts[#parts + 1] = id .. " error: " .. errText(r[2])
+        else
+            local start, dur = r[2], r[3]
+            local d = num(dur)
+            if d == nil or d > 0 then
+                local st = num(start)
+                parts[#parts + 1] = ("%d %s/%s"):format(
+                    id,
+                    st and ("%.1f"):format(st) or show(start),
+                    d and ("%.1f"):format(d) or show(dur)
+                )
+            end
+        end
+    end
+    return #parts > 0 and table.concat(parts, " ") or "none running"
+end
+
+-- The scanned item-cooldown functions, called with a sample item.
+local scanned: string[] = {}
+export function cdApis(): { [string]: string }
+    local out: { [string]: string } = {}
+    local id = tracked[1] or 13446
+    out.sample = tostring(id)
+    out["C_Container.GetItemCooldown"] = returns(field(C_Container, "GetItemCooldown"), id)
+    out["C_Item.GetItemCooldown"] = returns(field(C_Item, "GetItemCooldown"), id)
+    out["GetItemCooldown"] = returns(field(_G, "GetItemCooldown"), id)
+    out["C_Item.GetItemCount"] = returns(field(C_Item, "GetItemCount"), id)
+    for _, path in ipairs(scanned) do
+        local low = path:lower()
+        if out[path] == nil and path:find("%.Get") and (low:find("cooldown", 1, true) or low:find("duration", 1, true)) then
+            out[path] = returns(resolve(path), id)
+        end
+    end
+    return out
+end
+
+export function snapshot(what: string): Snapshot
+    local auras = readAuras()
+    local ench = enchants()
+    local s: Snapshot = {
+        at = date("%H:%M:%S"),
+        t = stamp(),
+        what = what,
+        combat = inCombat(),
+        instance = instanceText(),
+        auraRead = auras.why,
+        auras = auras.lines,
+        bySpell = bySpell(),
+        enchant = ench,
+        absorb = absorb(),
+        counts = countsText(),
+        cooldowns = cooldownsText(),
+        cdApis = cdApis(),
+    }
+    push(store().snapshots, s, SNAP_CAP)
+    return s
+end
+
+export function apiCheck(s: Store)
+    for _, path in ipairs(API_NAMES) do
+        s.api[path] = type(resolve(path))
+    end
+    local found: string[] = {}
+    for _, ns in ipairs({ "C_Item", "C_Container" }) do
+        local t = resolve(ns)
+        if type(t) == "table" then
+            for k, v in pairs(t) do
+                if type(k) == "string" and type(v) == "function" then
+                    local low = k:lower()
+                    for _, h in ipairs(SCAN_HINTS) do
+                        if low:find(h, 1, true) then
+                            found[#found + 1] = ns .. "." .. k
+                            break
+                        end
+                    end
+                end
+            end
+        end
+    end
+    table.sort(found)
+    scanned = found
+    s.apiScan = found
+end
+
+export function secrecyCheck(s: Store)
+    local getter = field(C_Secrets, "GetSpellAuraSecrecy")
+    local should = field(C_Secrets, "ShouldSpellAuraBeSecret")
+    for _, id in ipairs(AURA_SPELLS) do
+        s.secrecy[tostring(id)] = ("level %s, should be secret %s"):format(returns(getter, id), returns(should, id))
+    end
+end
+
+export function bagList(s: Store)
+    local list: string[] = {}
+    for _, id in ipairs(bagConsumables()) do
+        if #list >= BAG_CAP then
+            break
+        end
+        local class, sub = itemClass(id)
+        local spell = results(field(C_Item, "GetItemSpell"), id)
+        list[#list + 1] = ("%d %s (%s/%s, %s) count %s, spell %s %s"):format(
+            id,
+            itemName(id),
+            show(class),
+            show(sub),
+            KNOWN[id] or "-",
+            show(itemCount(id)),
+            show(spell[2]),
+            show(spell[3])
+        )
+    end
+    s.bags = list
+end

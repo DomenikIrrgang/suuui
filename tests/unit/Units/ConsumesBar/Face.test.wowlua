@@ -1,0 +1,116 @@
+-- Units/ConsumesBar/Face: each state as a button shows it, on a plain frame:
+-- greyed or full colour, its edge and glow, the corner, the time's colour,
+-- the count, the hand, the lower rank's marker, the cooldown's sweep.
+
+import test, expect, beforeEach, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import Face from "/Units/ConsumesBar/Face"
+import type Look, StateName from "/Units/ConsumesBar/State"
+import * as h from "./ConsumesHelpers"
+import expectNoErrors, newParent from "../../../helpers"
+
+@beforeEach
+local function setup()
+    h.defineItems()
+end
+
+@afterEach
+local function noErrors()
+    expectNoErrors()
+end
+
+local function look(state: StateName, left: number?): Look
+    return {
+        state = state,
+        item = h.MONGOOSE,
+        count = 3,
+        lower = false,
+        expires = left and (GetTime() + left) or nil,
+        parts = {},
+        wants = false,
+    }
+end
+
+local function face(): Face
+    return Face.new(newParent(30, 30), 30)
+end
+
+@test("missing glows arcane, with a line inside its edge")
+local function missing()
+    local f = face()
+    f:Draw(look("missing"), nil, true)
+    expect(f.icon.borderToken).toBe("arcane")
+    expect(f.icon.glowToken).toBe("glow-arcane")
+    expect(f.icon.art:IsDesaturated()).toBe(false)
+    expect(f.inner).never.toBeNil()
+    expect(mock.textOf(f.time)).toBe("")
+    f:Draw(look("up", 300), nil, true)
+    expect(f.icon.glowToken).toBeNil()
+    expect(f.icon.art:IsDesaturated()).toBe(true)
+    expect(mock.textOf(f.time)).toBe("5:00")
+end
+
+@test("covered shows the other buff's icon, dim, with the corner; partly its own")
+local function covered()
+    local f = face()
+    local l = look("covered", 600)
+    l.coverIcon = 777
+    f:Draw(l, nil, true)
+    expect(f.icon.art:GetTexture()).toBe(777)
+    expect(assert(f.cornerMark):IsShown()).toBe(true)
+    f:Draw(look("partly"), nil, true)
+    expect(f.icon.art:GetTexture()).toBe(101)
+    expect(f.icon.art:IsDesaturated()).toBe(false)
+    expect(f.icon.borderToken).toBe("arcane")
+    expect(f.icon.glowToken).toBeNil()
+    expect(assert(f.cornerMark):IsShown()).toBe(true)
+    f:Draw(look("ready"), nil, true)
+    expect(assert(f.cornerMark):IsShown()).toBe(false)
+end
+
+@test("none in the bags: a dashed edge and the count in ember")
+local function none()
+    local f = face()
+    local l = look("none")
+    l.count = 0
+    f:Draw(l, nil, true)
+    expect(assert(f.dashes).frame:IsShown()).toBe(true)
+    expect(mock.textOf(f.count)).toBe("0")
+    f:Draw(look("missing"), nil, true)
+    expect(assert(f.dashes).frame:IsShown()).toBe(false)
+end
+
+@test("a running-out buff keeps its time when the others' is hidden")
+local function times()
+    local f = face()
+    f:Draw(look("up", 300), nil, false)
+    expect(mock.textOf(f.time)).toBe("")
+    expect(f:Tick(GetTime())).toBe(false)
+    f:Draw(look("soon", 100), nil, false)
+    expect(mock.textOf(f.time)).toBe("1:40")
+    expect(f:Tick(GetTime() + 40)).toBe(true)
+    expect(mock.textOf(f.time)).toBe("1:00")
+end
+
+@test("the cooldown's sweep and time; the hand; the lower rank's marker; the hover")
+local function rest()
+    local f = face()
+    local l = look("cooldown")
+    l.cooldown = { start = GetTime() - 30, duration = 120 }
+    l.lower = true
+    f:Draw(l, "off", true)
+    expect(mock.textOf(f.time)).toBe("1:30")
+    expect(f.sweepDuration).toBe(120)
+    expect(mock.textOf(f.hand)).toBe("OH")
+    expect(assert(f.lowerMark):IsShown()).toBe(true)
+    f:SetHovered(true)
+    expect(f.icon.borderToken).toBe("gilt")
+    f:SetHovered(false)
+    expect(f.icon.borderToken).toBeNil()
+    f:Draw(look("active", 60), "main", true)
+    expect(f.sweepDuration).toBeNil()
+    expect(mock.textOf(f.hand)).toBe("MH")
+    expect(f.icon.glowToken).toBe("glow-ward")
+    f:SetSize(40)
+    expect(f.size).toBe(40)
+end

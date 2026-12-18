@@ -1,0 +1,132 @@
+-- Diagnostics/ConsumesProbe/Bar: the consumes probe's test bar: a use
+-- button per consumable in the bags (or the IDs given), the stone on the
+-- main hand by target-slot and by macro, the rank macro best first, an item
+-- you have none of, the lockdown test's and the combat-only buttons; a
+-- click's record and its results; a drop's cursor; the lockdown test.
+
+import test, expect, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as rec from "/Diagnostics/ConsumesProbe/Store"
+import * as bar from "/Diagnostics/ConsumesProbe/Bar"
+import type ButtonInfo from "/Diagnostics/ConsumesProbe/Store"
+import expectNoErrors from "../../../helpers"
+
+const ELIXIR = 13452
+const POTION = 3928
+const STONE = 12404
+
+mock.defineItem(ELIXIR, { name = "Test Elixir", quality = 1, classID = 0, subclassID = 2, stackCount = 20, icon = 134400 })
+mock.defineItem(POTION, { name = "Test Potion", quality = 1, classID = 0, subclassID = 1, stackCount = 5, icon = 134830 })
+mock.defineItem(STONE, { name = "Test Sharpening Stone", quality = 1, classID = 0, subclassID = 8, stackCount = 20, icon = 135250 })
+
+local function fill()
+    mock.setBag(0, {
+        slots = 16,
+        items = {
+            [1] = { id = ELIXIR, count = 3 },
+            [2] = { id = POTION, count = 2 },
+            [3] = { id = STONE, count = 5 },
+        },
+    })
+end
+
+local function info(key: string): ButtonInfo
+    for _, b in ipairs(rec.store().bar) do
+        if b.key == key then
+            return b
+        end
+    end
+    error("no button " .. key)
+end
+
+local function anyLine(list: string[], needle: string): boolean
+    for _, l in ipairs(list) do
+        if l:find(needle, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+@afterEach
+local function cleanup()
+    if InCombatLockdown() then
+        mock.player:leaveCombat()
+    end
+    bar.lockdownRestore()
+    bar.hide()
+    mock.setBag(0, { slots = 16, items = {} })
+    rec.reset()
+    mock.advanceTime(2)
+    expectNoErrors()
+end
+
+@test("the buttons: use, stone by slot and by macro, ranks best first, none left, lockdown, combat only")
+local function buttons()
+    fill()
+    bar.build(nil)
+    expect(bar.shown()).toBe(true)
+    expect(info("U1").attrs).toBe("type=item item=item:" .. ELIXIR)
+    expect(info("U2").attrs).toBe("type=item item=item:" .. POTION)
+    -- the stone isn't a use button: it goes on a weapon
+    expect(info("MH").attrs).toBe("type=item item=item:" .. STONE .. " target-slot=16")
+    expect(info("MHm").attrs).toBe("type=macro macrotext=/use item:" .. STONE .. " \\n /use 16")
+    -- the healing potions: the best rank first, the one owned further down
+    local ranks = info("R").attrs
+    local best, owned = ranks:find("item:13446", 1, true), ranks:find("item:" .. POTION, 1, true)
+    expect(best ~= nil and owned ~= nil and best < owned).toBe(true)
+    expect(#ranks <= 255 + #"type=macro macrotext=" + 40).toBe(true)
+    expect(info("0").attrs).toBe("type=item item=item:13446")
+    expect(info("L").attrs).toBe("")
+    expect(info("C").attrs).toBe("")
+    local u1 = assert(bar.button("U1"))
+    expect(u1:GetAttribute("type")).toBe("item")
+    expect(u1:GetAttribute("item")).toBe("item:" .. ELIXIR)
+    expect(assert(bar.button("MH")):GetAttribute("target-slot")).toBe("16")
+end
+
+@test("the IDs given take the use buttons")
+local function given()
+    fill()
+    bar.build({ 929, 858 })
+    expect(info("U1").attrs).toBe("type=item item=item:929")
+    expect(info("U2").attrs).toBe("type=item item=item:858")
+end
+
+@test("a click: recorded with the count before, its results after; a drop: the cursor, cleared")
+local function click()
+    fill()
+    bar.build(nil)
+    mock.click(assert(bar.button("U1")))
+    local s = rec.store()
+    local c = assert(s.clicks[1])
+    expect(c.key).toBe("U1")
+    expect(c.combat).toBe(false)
+    expect(c.countBefore).toBe("3")
+    bar.noteError("50 A more powerful spell is already active")
+    expect(bar.sinceClick():find("after click U1", 1, true)).never.toBeNil()
+    mock.advanceTime(2)
+    local result = assert(c.result)
+    expect(result:find("count 3->", 1, true)).never.toBeNil()
+    expect(result:find("A more powerful spell is already active", 1, true)).never.toBeNil()
+    expect(result:find("new buffs:", 1, true)).never.toBeNil()
+    mock.script(assert(bar.button("U2")), "OnReceiveDrag")
+    expect(anyLine(s.log, "drop on button U2 out of combat: cursor")).toBe(true)
+    expect(anyLine(s.log, "ClearCursor ran")).toBe(true)
+end
+
+@test("the lockdown test in combat: each change refused or not, the blocked actions after it")
+local function lockdown()
+    fill()
+    bar.build(nil)
+    mock.player:enterCombat()
+    bar.lockdownTest(1)
+    mock.refusals()
+    local entry = assert(rec.store().lockdown[1])
+    expect(entry.results.combat).toBe("true")
+    expect((entry.results.Hide or ""):find("blocked", 1, true)).never.toBeNil()
+    expect((entry.results["count SetText"] or ""):find("ran, text 9", 1, true)).never.toBeNil()
+    expect(entry.results["drop box Hide/Show"]).toBe("ran, hidden true")
+    mock.advanceTime(1.5)
+    expect(entry.blocked).never.toBeNil()
+end

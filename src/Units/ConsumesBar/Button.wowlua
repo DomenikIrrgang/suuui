@@ -1,0 +1,96 @@
+-- Units/ConsumesBar/Button.wowlua
+-- One button of the Consumes bar: a secure action button with a Face. Its
+-- action (Actions) is set out of combat only; a click then uses the item in
+-- a fight too. Out of combat it acts as the mouse comes up, so dragging it
+-- never uses it; in a fight, where nothing drags, as the mouse goes down.
+-- With something on the cursor it uses nothing (the bar's catcher takes the
+-- drop before it gets here).
+
+import Face from "./Face"
+import type Action from "./Actions"
+
+-- What the bar does for its buttons.
+export type ButtonHooks = {
+    enter: (b: ConsumeButton) -> (),
+    leave: (b: ConsumeButton) -> (),
+    dragStart: (b: ConsumeButton) -> (),
+    dragStop: (b: ConsumeButton) -> (),
+}
+
+const ATTRIBUTES = { "type", "item", "macrotext", "target-slot" }
+
+export class ConsumeButton
+    readonly frame: Button
+    readonly face: Face
+    -- its place in the list
+    index: number
+    action: Action? = nil
+    -- the action taken off while something is on the cursor
+    held: boolean = false
+
+    constructor(parent: Frame, index: number, size: number, hooks: ButtonHooks)
+        local b = CreateFrame("Button", "SuuUIConsume" .. index, parent, "SecureActionButtonTemplate")
+        self.frame = b
+        self.index = index
+        b:SetSize(size, size)
+        b:RegisterForClicks("AnyUp", "AnyDown")
+        b:RegisterForDrag("LeftButton")
+        b:SetAttribute("useOnKeyDown", false)
+        self.face = Face.new(b, size)
+        b:SetScript("OnEnter", function()
+            self.face:SetHovered(true)
+            hooks.enter(self)
+        end)
+        b:SetScript("OnLeave", function()
+            self.face:SetHovered(false)
+            hooks.leave(self)
+        end)
+        b:SetScript("OnDragStart", function()
+            hooks.dragStart(self)
+        end)
+        b:SetScript("OnDragStop", function()
+            hooks.dragStop(self)
+        end)
+        b:SetScript("PreClick", function()
+            if not InCombatLockdown() and GetCursorInfo() ~= nil then
+                self.held = true
+                b:SetAttribute("type", nil)
+            end
+        end)
+        b:SetScript("PostClick", function()
+            if self.held and not InCombatLockdown() then
+                self.held = false
+                local a = self.action
+                b:SetAttribute("type", a and a.type)
+            end
+        end)
+    end
+
+    -- Its action (out of combat); nil: none.
+    function SetAction(a: Action?)
+        local values: { [string]: string? } = {
+            type = a and a.type,
+            item = a and a.item,
+            macrotext = a and a.macrotext,
+            ["target-slot"] = a and a.slot,
+        }
+        self.action = a
+        for _, k in ipairs(ATTRIBUTES) do
+            if self.frame:GetAttribute(k) ~= values[k] then
+                self.frame:SetAttribute(k, values[k])
+            end
+        end
+    end
+
+    -- Acting as the mouse goes down (a fight) or comes up.
+    function SetPress(down: boolean)
+        if self.frame:GetAttribute("useOnKeyDown") ~= down then
+            self.frame:SetAttribute("useOnKeyDown", down)
+        end
+    end
+
+    function SetSize(size: number)
+        self.frame:SetSize(size, size)
+        self.face:SetSize(size)
+    end
+end

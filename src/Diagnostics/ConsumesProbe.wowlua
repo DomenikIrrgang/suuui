@@ -1,0 +1,504 @@
+-- Diagnostics/ConsumesProbe.wowlua
+-- "/suu probe consumes" (asked 2026-12-13, for the Consumes bar: secure
+-- buttons, one per consumable the player chose, that use the item in and
+-- out of combat, put stones and oils on a hand, fall back to a lower rank,
+-- count what's in the bags, show the buff's time left and mark what's
+-- missing; Docs/plans/consumes-stacking.md has the stacking research and
+-- its probe list). One command, then the user plays; everything lands in
+-- SuuUIProbe.consumes on /reload.
+--
+--   now:   the APIs the bar needs (present, missing) and the C_Item /
+--          C_Container functions about cooldowns, durations, counts and
+--          enchants; the consumables in the bags (item, class, count, the
+--          spell it casts); C_Secrets' aura secrecy of known consumable
+--          buffs; a snapshot (below)
+--   a snapshot: combat, the instance kind, the player's own buffs (spell
+--          ID, name, duration, time left, the effect amounts "points",
+--          source, or the read's error), C_UnitAuras.GetPlayerAuraBySpellID
+--          for the known consumable buffs, the weapon enchants
+--          (GetWeaponEnchantInfo), the absorb (UnitGetTotalAbsorbs), each
+--          tracked item's count and cooldown, and each item-cooldown API's
+--          answer as secret / readable. Taken at the start, 1 s and 5 s
+--          into each fight and after it, on entering an instance, on
+--          "snap" and on logout (a /reload)
+--   then (until /reload or "off"): what changes, as it changes:
+--          own buffs added, removed, their points changed (the stacking
+--          answers: did the weaker elixir land, replace or bounce?); the
+--          UNIT_AURA payload in combat; UI errors ("A more powerful spell
+--          is already active"); the player's casts and failed casts; item
+--          counts on BAG_UPDATE_DELAYED (and how long after a click);
+--          cooldowns on BAG_UPDATE_COOLDOWN; weapon enchants; the absorb;
+--          blocked actions; the cursor while carrying an item
+--   bar:   a test bar under the screen's centre (ConsumesProbe/Bar has
+--          the details), secure buttons:
+--            U1…  type=item, item:ID: consumables from the bags (or the
+--                 IDs given: "/suu probe consumes bar <itemID> …")
+--            MH   a stone or oil: type=item + target-slot=16
+--            MHm  the same as a macro: /use item:ID, /use 16
+--            OH   target-slot=17 (with an off-hand weapon)
+--            R    a macro listing a family's ranks best first (/use each)
+--            0    type=item with an item of that family you have none of
+--            L    the lockdown test: attribute, Show/Hide, SetPoint,
+--                 SetAlpha and text changes tried 1 s into the first three
+--                 fights (refused or not, the blocked actions after them)
+--            C    shown by a state driver only in combat ([combat])
+--          Each click: when, in combat or not, the item's count before and
+--          1.5 s after, the casts, UI errors and blocked actions between,
+--          the main-hand enchant before and after, new buffs. Drag a bag
+--          item onto any button (or the drop box): what GetCursorInfo
+--          says, in combat or not, then the cursor is cleared (nothing is
+--          added). Above the bar an engine aura container shows your own
+--          consumable buffs by spell ID (in combat too, if the engine
+--          allows); how often its buttons showed is counted per combat
+--          state.
+--
+--   /suu probe consumes             start (again: a new snapshot, the bar
+--                                   rebuilt, the lists go on)
+--   /suu probe consumes bar <ids>   the bar's use buttons for these items
+--   /suu probe consumes snap        a snapshot now (in combat too)
+--   /suu probe consumes off         stop listening, hide the bar
+--   /suu probe consumes reset       off, and forget what was recorded
+--
+-- Every list is a ring (the newest kept), so a long session stays small.
+-- Values the game hides read "secret"; every call is under pcall. Nothing
+-- here touches Blizzard's frames (no taint); the bar's buttons are SuuUI's
+-- own, made out of combat.
+--
+-- The parts: ConsumesProbe/Store (the record, rings, helpers),
+-- ConsumesProbe/Read (the known consumables and what the game says),
+-- ConsumesProbe/Bar (the test bar and the lockdown test). This file: the
+-- watching, the events and the command.
+
+import after from "wowlua:timer"
+import isSecret from "wowlua:secret"
+import * as tbl from "wowlua:table"
+import print, version from "/Core/Init"
+import store, push, show, errText, results, stamp, log, inCombat, combatWord from "/Diagnostics/ConsumesProbe/Store"
+import reset as resetStore from "/Diagnostics/ConsumesProbe/Store"
+import * as read from "/Diagnostics/ConsumesProbe/Read"
+import * as bar from "/Diagnostics/ConsumesProbe/Bar"
+
+local field = tbl.field
+
+const AURA_CAP = 200
+const SESSION_CAP = 10
+const USE_MAX = 8
+-- fights that get the 1 s / 5 s / after snapshots, and the lockdown test
+const SAMPLED_FIGHTS = 6
+const LOCK_FIGHTS = 3
+-- in-combat UNIT_AURA payloads logged per fight
+const PAYLOADS_PER_FIGHT = 40
+
+--------------------------------------------------------------------------------
+-- Watching: auras, counts, cooldowns, enchants, absorb, cursor
+--------------------------------------------------------------------------------
+
+local lastAuras: { [string]: string }? = nil
+local auraError: string? = nil
+local lastCounts: { [number]: string } = {}
+local lastCooldowns = ""
+local lastEnchant = ""
+local lastAbsorb = ""
+local lastCursor = ""
+local payloads = 0
+local auraQueued = false
+-- the items the bar's use buttons take ("bar <ids>"); nil: from the bags
+local chosen: number[]? = nil
+
+-- Own buffs added, removed or changed since the last look; a read's error
+-- once per fight.
+local function auraDiff()
+    local r = read.readAuras()
+    local s = store()
+    if not r.ok then
+        if auraError ~= r.why then
+            auraError = r.why
+            push(s.auraChanges, ("%s read %s: %s"):format(stamp(), combatWord(), r.why), AURA_CAP)
+        end
+        return
+    end
+    auraError = nil
+    local before = lastAuras
+    lastAuras = r.set
+    if not before then
+        return
+    end
+    local combat = inCombat() and " (combat)" or ""
+    for key, points in pairs(r.set) do
+        local old = before[key]
+        if old == nil then
+            push(s.auraChanges, ("%s + %s points=%s%s"):format(stamp(), key, points, combat), AURA_CAP)
+        elseif old ~= points then
+            push(s.auraChanges, ("%s ~ %s points %s -> %s%s"):format(stamp(), key, old, points, combat), AURA_CAP)
+        end
+    end
+    for key in pairs(before) do
+        if r.set[key] == nil then
+            push(s.auraChanges, ("%s - %s%s"):format(stamp(), key, combat), AURA_CAP)
+        end
+    end
+end
+
+local function queueAuraDiff()
+    if auraQueued then
+        return
+    end
+    auraQueued = true
+    after(0.2, function()
+        auraQueued = false
+        auraDiff()
+    end)
+end
+
+-- In combat: what UNIT_AURA's payload carries (counts, added spell IDs).
+local function auraPayload(info: unknown)
+    if not inCombat() or payloads >= PAYLOADS_PER_FIGHT then
+        return
+    end
+    payloads = payloads + 1
+    if isSecret(info) or type(info) ~= "table" then
+        log("UNIT_AURA payload " .. show(info))
+        return
+    end
+    local ok, text = pcall(function(): string
+        local added = field(info, "addedAuras")
+        local ids: string[] = {}
+        if type(added) == "table" and not isSecret(added) then
+            for _, a in ipairs(added :: unknown[]) do
+                ids[#ids + 1] = show(field(a, "spellId")) .. "/" .. read.pointsText(field(a, "points"))
+            end
+        end
+        local function n(k: string): string
+            local v = field(info, k)
+            return type(v) == "table" and not isSecret(v) and tostring(#(v :: unknown[])) or show(v)
+        end
+        return ("UNIT_AURA in combat: full=%s added=[%s] updated=%s removed=%s"):format(
+            show(field(info, "isFullUpdate")),
+            table.concat(ids, " "),
+            n("updatedAuraInstanceIDs"),
+            n("removedAuraInstanceIDs")
+        )
+    end)
+    log(ok and text or ("UNIT_AURA payload error: " .. errText(text)))
+end
+
+local function countDiff()
+    local changed: string[] = {}
+    for _, id in ipairs(read.trackedItems()) do
+        local c = show(read.itemCount(id))
+        local old = lastCounts[id]
+        if old ~= nil and old ~= c then
+            changed[#changed + 1] = ("%d %s->%s"):format(id, old, c)
+        end
+        lastCounts[id] = c
+    end
+    if #changed > 0 then
+        log("counts " .. table.concat(changed, ", ") .. " " .. combatWord() .. bar.sinceClick())
+    end
+end
+
+local function cooldownDiff()
+    local c = read.cooldownsText()
+    if c ~= lastCooldowns then
+        lastCooldowns = c
+        log("cooldowns " .. combatWord() .. ": " .. c .. bar.sinceClick())
+    end
+end
+
+local function enchantDiff(event: string)
+    local text, sig = read.enchants()
+    if sig ~= lastEnchant then
+        lastEnchant = sig
+        log(("enchant (%s, %s): %s%s"):format(event, combatWord(), text, bar.sinceClick()))
+    end
+end
+
+local function absorbDiff()
+    local a = read.absorb()
+    if a ~= lastAbsorb then
+        lastAbsorb = a
+        log("absorb " .. combatWord() .. ": " .. a)
+    end
+end
+
+local function cursorDiff(event: string)
+    local c = read.cursorText()
+    if c ~= lastCursor then
+        lastCursor = c
+        log(("cursor (%s, %s): %s"):format(event, combatWord(), c))
+    end
+end
+
+--------------------------------------------------------------------------------
+-- Events
+--------------------------------------------------------------------------------
+
+local EVENTS = {
+    "BAG_UPDATE_DELAYED",
+    "BAG_UPDATE_COOLDOWN",
+    "PLAYER_REGEN_DISABLED",
+    "PLAYER_REGEN_ENABLED",
+    "WEAPON_ENCHANT_CHANGED",
+    "UI_ERROR_MESSAGE",
+    "ADDON_ACTION_BLOCKED",
+    "ADDON_ACTION_FORBIDDEN",
+    "PLAYER_ENTERING_WORLD",
+    "ZONE_CHANGED_NEW_AREA",
+    "CURSOR_CHANGED",
+    "CURSOR_UPDATE",
+    "PLAYER_LOGOUT",
+}
+local UNIT_EVENTS = {
+    "UNIT_AURA",
+    "UNIT_INVENTORY_CHANGED",
+    "UNIT_SPELLCAST_SUCCEEDED",
+    "UNIT_SPELLCAST_FAILED",
+    "UNIT_SPELLCAST_FAILED_QUIET",
+    "UNIT_SPELLCAST_INTERRUPTED",
+    "UNIT_ABSORB_AMOUNT_CHANGED",
+}
+
+local listener: Frame? = nil
+local armed = false
+local lastInstance = ""
+local cooldownQueued = false
+
+local function spellText(id: unknown): string
+    local name = results(field(C_Spell, "GetSpellName"), id)[2]
+    return show(id) .. " " .. show(name)
+end
+
+local function fightStart()
+    local s = store()
+    s.fights = s.fights + 1
+    payloads = 0
+    local n = s.fights
+    log(("fight %d starts (%s)"):format(n, read.instanceKind()))
+    if n <= SAMPLED_FIGHTS then
+        after(1, function()
+            read.snapshot(("fight %d, 1 s in"):format(n))
+            if n <= LOCK_FIGHTS and InCombatLockdown() then
+                bar.lockdownTest(n)
+            end
+        end)
+        after(5, function()
+            read.snapshot(("fight %d, 5 s in"):format(n))
+        end)
+    end
+end
+
+local function fightEnd()
+    local s = store()
+    local n = s.fights
+    log(("fight %d ends"):format(n))
+    auraError = nil
+    bar.lockdownRestore()
+    if n <= SAMPLED_FIGHTS then
+        after(0.5, function()
+            read.snapshot(("fight %d, after it"):format(n))
+        end)
+    end
+    -- the buffs read again from here (what changed in the fight shows up)
+    queueAuraDiff()
+end
+
+-- One event (the listener's handler; tests call it too).
+local function onEvent(event: string, a: unknown, b: unknown, c: unknown)
+    if not armed then
+        return
+    end
+    local s = store()
+    s.counts[event] = (s.counts[event] or 0) + 1
+    if event == "UNIT_AURA" then
+        auraPayload(b)
+        queueAuraDiff()
+    elseif event == "BAG_UPDATE_DELAYED" then
+        -- (its timing matters after a click; otherwise it comes too often)
+        local clicked = bar.sinceClick()
+        if clicked ~= "" then
+            log("BAG_UPDATE_DELAYED " .. combatWord() .. clicked)
+        end
+        countDiff()
+        bar.updateCounts()
+    elseif event == "BAG_UPDATE_COOLDOWN" then
+        if not cooldownQueued then
+            cooldownQueued = true
+            after(0.2, function()
+                cooldownQueued = false
+                cooldownDiff()
+            end)
+        end
+    elseif event == "PLAYER_REGEN_DISABLED" then
+        fightStart()
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        fightEnd()
+    elseif event == "WEAPON_ENCHANT_CHANGED" or event == "UNIT_INVENTORY_CHANGED" then
+        enchantDiff(event)
+        after(0.5, function()
+            enchantDiff(event .. " +0.5 s")
+        end)
+    elseif event == "UI_ERROR_MESSAGE" then
+        local text = ("%s %s"):format(show(a), show(b))
+        bar.noteError(text)
+        log(("UI error %s: %s%s"):format(combatWord(), text, bar.sinceClick()))
+    elseif event == "ADDON_ACTION_BLOCKED" or event == "ADDON_ACTION_FORBIDDEN" then
+        local text = ("%s %s %s"):format(event, show(a), show(b))
+        bar.noteBlocked(text)
+        log(text .. " " .. combatWord())
+    elseif event == "UNIT_SPELLCAST_SUCCEEDED" or event == "UNIT_SPELLCAST_FAILED" or
+        event == "UNIT_SPELLCAST_FAILED_QUIET" or event == "UNIT_SPELLCAST_INTERRUPTED" then
+        local kind = event:gsub("^UNIT_SPELLCAST_", "")
+        local text = kind .. " " .. spellText(c)
+        bar.noteCast(text)
+        log(("cast %s %s%s"):format(text, combatWord(), bar.sinceClick()))
+    elseif event == "UNIT_ABSORB_AMOUNT_CHANGED" then
+        absorbDiff()
+    elseif event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
+        local kind = read.instanceKind()
+        if kind ~= lastInstance then
+            lastInstance = kind
+            log("instance " .. read.instanceText())
+            after(1, function()
+                read.snapshot("entered " .. kind)
+            end)
+        end
+    elseif event == "CURSOR_CHANGED" or event == "CURSOR_UPDATE" then
+        cursorDiff(event)
+    elseif event == "PLAYER_LOGOUT" then
+        read.snapshot("logout or reload")
+    end
+end
+
+local function listen()
+    armed = true
+    store().armed = true
+    if listener then
+        return
+    end
+    local f = CreateFrame("Frame")
+    listener = f
+    for _, e in ipairs(EVENTS) do
+        pcall(f.RegisterEvent, f, e)
+    end
+    for _, e in ipairs(UNIT_EVENTS) do
+        pcall(f.RegisterUnitEvent, f, e, "player")
+    end
+    f:SetScript("OnEvent", function(_, event: string, a: unknown, b: unknown, c: unknown)
+        onEvent(event, a, b, c)
+    end)
+end
+
+local function stop()
+    armed = false
+    store().armed = false
+    local f = listener
+    if f then
+        f:UnregisterAllEvents()
+        f:SetScript("OnEvent", nil)
+        listener = nil
+    end
+    bar.hide()
+end
+
+
+--------------------------------------------------------------------------------
+-- The command
+--------------------------------------------------------------------------------
+
+local function howTo(barShown: boolean)
+    print("Consumes probe: recording. Saved on /reload (SuuUIProbe.consumes).")
+    if barShown then
+        print("  1. Out of combat: click each bar button once (under the screen's centre; hover one for what it does).")
+    else
+        print("  1. (in combat: the bar comes with \"/suu probe consumes\" again after the fight)")
+    end
+    print("  2. Drink the pairs you have: weaker then stronger, stronger then weaker (same stat), a second flask.")
+    print("  3. Drag a bag item onto a bar button, out of combat and in combat.")
+    print("  4. Fight (a dungeon pull if you can): click the buttons again, a potion, the stone (MH), drink an elixir.")
+    print("  5. /reload. \"/suu probe consumes snap\" records a moment; \"off\" stops.")
+end
+
+local function start()
+    local s = store()
+    listen()
+    push(s.sessions, ("%s SuuUI %s, build %s"):format(date("%Y-%m-%d %H:%M:%S"), version, show((GetBuildInfo()))), SESSION_CAP)
+    read.apiCheck(s)
+    read.secrecyCheck(s)
+    read.track()
+    read.bagList(s)
+    for _, id in ipairs(read.trackedItems()) do
+        lastCounts[id] = show(read.itemCount(id))
+    end
+    lastCooldowns = read.cooldownsText()
+    lastEnchant = read.mainHandSig()
+    lastAbsorb = read.absorb()
+    lastInstance = read.instanceKind()
+    lastAuras = read.readAuras().set
+    read.snapshot("start")
+    local barShown = false
+    if InCombatLockdown() then
+        log("started in combat: no bar")
+    else
+        bar.build(chosen)
+        barShown = true
+    end
+    howTo(barShown)
+end
+
+local function parseIds(rest: string): number[]
+    local ids: number[] = {}
+    for word in rest:gmatch("%d+") do
+        local id = tonumber(word)
+        if id and #ids < USE_MAX then
+            ids[#ids + 1] = id
+        end
+    end
+    return ids
+end
+
+export function command(rest: string?)
+    local arg = (rest or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+    local verb, tail = arg:match("^(%S*)%s*(.-)$")
+    if verb == "off" then
+        stop()
+        print("Consumes probe: stopped. /reload to save.")
+        return
+    end
+    if verb == "reset" then
+        stop()
+        resetStore()
+        chosen = nil
+        bar.forget()
+        lastAuras = nil
+        print("Consumes probe: forgotten.")
+        return
+    end
+    if verb == "snap" then
+        if not armed then
+            listen()
+        end
+        local s = read.snapshot("snap")
+        print(("Consumes probe: snapshot (%s, %d buffs, read %s)."):format(combatWord(), #s.auras, s.auraRead))
+        return
+    end
+    if verb == "bar" then
+        local ids = parseIds(tail or "")
+        if #ids == 0 then
+            print("Consumes probe: give item IDs, \"/suu probe consumes bar 13452 13446\".")
+            return
+        end
+        if InCombatLockdown() then
+            print("Consumes probe: the bar changes after the fight.")
+            return
+        end
+        chosen = ids
+        if not armed then
+            start()
+            return
+        end
+        bar.build(chosen)
+        print(("Consumes probe: bar with %d use buttons."):format(#ids))
+        return
+    end
+    start()
+end

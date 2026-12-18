@@ -1,0 +1,89 @@
+-- Units/ConsumesBar/Editor/Rows: a row on its own, in an editor of the
+-- test's: what it shows, what its buttons and drags ask of the editor.
+
+import test, expect, beforeEach, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import internal M from "/Units/ConsumesBar"
+import type ConsumesModule from "/Units/ConsumesBar"
+import EntryRow, GroupHead, RowGhost, WIDTH from "/Units/ConsumesBar/Editor/Rows"
+import type RowEditor from "/Units/ConsumesBar/Editor/Rows"
+import * as h from "../ConsumesHelpers"
+import newParent from "../../../../helpers"
+
+class StandInEditor extends Frame implements RowEditor
+    readonly m: ConsumesModule = M
+    told: string[] = {}
+
+    constructor()
+        super(nil, newParent(600, 300))
+        self:SetAllPoints()
+    end
+    function Tell(why: string?)
+        self.told[#self.told + 1] = why or "ok"
+    end
+    function StartDrag(_row: EntryRow)
+        self.told[#self.told + 1] = "start"
+    end
+    function StopDrag()
+        self.told[#self.told + 1] = "stop"
+    end
+    function Receive()
+        self.told[#self.told + 1] = "receive"
+    end
+end
+
+@beforeEach
+local function setup()
+    h.defineItems()
+end
+
+@afterEach
+local function cleanup()
+    h.reset()
+end
+
+@test("a row tells its editor what is done with it")
+local function asks()
+    h.bags(h.TITANS, 1)
+    h.listOf(h.WIZARD_OIL)
+    local e = StandInEditor.new()
+    local r = EntryRow.new(e)
+    r:SetPoint("TOPLEFT")
+    r:Fill(1, M:List()[1], false)
+    expect(r:GetWidth()).toBe(WIDTH)
+    expect(mock.textOf(r.name)).toBe("Test Oil")
+    mock.click(r.hand)
+    mock.script(r, "OnDragStart", "LeftButton")
+    mock.script(r, "OnDragStop")
+    mock.script(r, "OnMouseUp", "LeftButton")
+    C_Container.PickupContainerItem(0, 1)
+    mock.script(r, "OnMouseUp", "LeftButton")
+    mock.hover(r)
+    mock.hover(nil)
+    mock.click(r.remove)
+    expect(e.told).toEqual({ "ok", "start", "stop", "receive", "ok" })
+    expect(#M:List()).toBe(0)
+end
+
+@test("locked: the hand's button off, the remove button faint")
+local function locked()
+    h.listOf(h.WIZARD_OIL)
+    local r = EntryRow.new(StandInEditor.new())
+    r:Fill(1, M:List()[1], true)
+    expect(r.hand:IsEnabled()).toBe(false)
+    expect(r.remove:GetAlpha() < 1).toBe(true)
+end
+
+@test("a group's head and the ghost")
+local function parts()
+    local g = GroupHead.new(newParent())
+    g:Set("Buffs", "flasks")
+    expect(mock.textOf(g.title)).toBe("Buffs")
+    expect(mock.textOf(g.meta)).toBe("flasks")
+    local ghost = RowGhost.new()
+    mock.setCursorPosition(300, 300)
+    ghost:Follow()
+    ghost:Show()
+    expect(ghost:GetLeft()).never.toBeNil()
+    ghost:Hide()
+end

@@ -1,0 +1,361 @@
+-- Units/ConsumesBar/Editor.wowlua
+-- The list in the settings (Settings › Consumes bar › Your consumables): its
+-- groups and rows (Editor/Rows), dragged within their group, "Add a
+-- consumable" (Catalog: the bags first), items dropped from the bags, and
+-- Import and Export (Dialogs). In a fight the list is locked, with a line
+-- that says so; warn-at times still change.
+
+import SuuUI from "/Core/API"
+import type Select, SuuButton, Text, Border from "/Core/API"
+import type ConsumesModule from "../ConsumesBar"
+import * as list from "./List"
+import type Group from "./List"
+import * as names from "./Names"
+import * as catalog from "./Catalog"
+import * as dialogs from "./Dialogs"
+import EntryRow, GroupHead, RowGhost, takesDrops, WIDTH, ROW_H, X_NAME, X_STATS, X_WARN, X_BAGS from "./Editor/Rows"
+import type RowEditor from "./Editor/Rows"
+
+local UI, T = SuuUI.UI, SuuUI.Tokens
+local S = T.space
+
+const GAP = 2
+
+const GROUP_WORDS: { [string]: { title: string, meta: string } } = {
+    buff = { title = "Buffs", meta = "flasks, elixirs, Well Fed, Zanza, scrolls, other buffs" },
+    weapon = { title = "Weapon", meta = "one button per hand" },
+    use = { title = "Use", meta = "no buff to keep up: their cooldown shows" },
+    protection = { title = "Protection potions", meta = "never missing, on a row of their own" },
+}
+
+-- Where a dragged row lands: before the entry at `index`, the line over or
+-- under `frame`.
+type Target = { index: number, frame: Frame, below: boolean }
+
+export class ListEditor extends Frame implements RowEditor
+    readonly m: ConsumesModule
+    readonly rows: EntryRow[] = {}
+    readonly heads: { [string]: GroupHead } = {}
+    readonly lock: Frame
+    readonly lockEdge: Border
+    readonly lockText: Text
+    readonly add: Select<number>
+    readonly hint: Text
+    readonly cols: Frame
+    readonly none: Text
+    readonly importButton: SuuButton
+    readonly exportButton: SuuButton
+    readonly note: Text
+    readonly ghost: RowGhost
+    readonly line: Texture
+    dragged: EntryRow? = nil
+    target: Target? = nil
+    queued: boolean = false
+    -- the last refusal, until something changes
+    why: string? = nil
+
+    @unchecked
+    constructor(parent: Frame, m: ConsumesModule)
+        super(nil, parent)
+        self.m = m
+        self:SetSize(WIDTH, 100)
+        self.lock = CreateFrame("Frame", nil, self)
+        self.lock:SetSize(WIDTH, 34)
+        UI.Fill(self.lock, "ember-soft"):SetAllPoints()
+        self.lockEdge = UI.Border(self.lock, "ember")
+        self.lockText = UI.Text(self.lock, "caption", "ember-text")
+        self.lockText:SetPoint("LEFT", S["space-4"], 0)
+        self.lockText:SetFixedWidth(WIDTH - 2 * S["space-4"])
+        self.lockText:SetJustifyH("LEFT")
+        self.add = UI.Select(self, {
+            width = 300,
+            placeholder = catalog.SEARCH_HINT,
+            search = "always",
+            lookup = function(query: string)
+                return catalog.find(query, self.m:List())
+            end,
+            onChange = function(id: number)
+                local _, why = self.m:AddItem(id)
+                self:Tell(why)
+            end,
+        })
+        self.hint = UI.Text(self, "caption", "ink-muted")
+        self.hint:SetFixedWidth(WIDTH - 300 - S["space-4"])
+        self.hint:SetWordWrap(true)
+        self.hint:SetJustifyH("LEFT")
+        self.hint:SetValue("Items in your bags come first. Or drag an item from your bags onto the bar, or onto this list.")
+        self.cols = CreateFrame("Frame", nil, self)
+        self.cols:SetSize(WIDTH, 16)
+        local function col(x: number, text: string, right: boolean?)
+            local t = UI.Text(self.cols, "caption", "ink-faint")
+            t:SetPoint(right and "RIGHT" or "LEFT", self.cols, "LEFT", x, 0)
+            t:SetValue(text)
+        end
+        col(X_NAME, "Consumable")
+        col(X_STATS, "Gives")
+        col(X_WARN, "Warn at")
+        col(X_BAGS, "Bags", true)
+        self.none = UI.Text(self, "caption", "ink-muted")
+        self.none:SetValue("Nothing on your bar yet.")
+        self.importButton = UI.Button(self, {
+            text = "Import a list\226\128\166",
+            onClick = function()
+                dialogs.openImport(self.m)
+            end,
+        })
+        self.exportButton = UI.Button(self, {
+            text = "Export this list\226\128\166",
+            onClick = function()
+                dialogs.openExport(self.m)
+            end,
+        })
+        self.note = UI.Text(self, "caption", "ink-muted")
+        self.note:SetValue("Share it as text: the items, their warn-at times and hands.")
+        self.ghost = RowGhost.new()
+        self.ghost:SetScript("OnUpdate", function()
+            self:Dragging()
+        end)
+        self.line = self:CreateTexture(nil, "OVERLAY", nil, 7)
+        UI.PaintFill(self.line, "arcane")
+        self.line:SetHeight(2)
+        self.line:Hide()
+        takesDrops(self, self)
+        self:HookScript("OnShow", function()
+            self:Shown()
+        end)
+        self:HookScript("OnHide", function()
+            self:StopDrag(true)
+        end)
+        m:On("SUUUI_CONSUMES_CHANGED", function(_, what)
+            if not self:IsVisible() then
+                return
+            end
+            if what == "bags" then
+                self:Recount()
+            elseif what ~= "warn" then
+                self.why = nil
+                self:Refresh()
+            end
+        end)
+        for _, e in ipairs({ "ITEM_DATA_LOAD_RESULT", "GET_ITEM_INFO_RECEIVED" } :: EventName[]) do
+            m:OnGameEvent(e, function()
+                self:NamesCame()
+            end)
+        end
+        self:Refresh()
+        if self:IsVisible() then
+            self:Shown()
+        end
+    end
+
+    private function Shown()
+        self:Refresh()
+        catalog.loadNames(self.m, function() end)
+    end
+
+    -- Names the client just learned, written once for many.
+    private function NamesCame()
+        if self.queued or not self:IsVisible() or self.dragged then
+            return
+        end
+        self.queued = true
+        self.m:After(0.3, function()
+            self.queued = false
+            if self:IsVisible() then
+                self:Refresh()
+            end
+        end)
+    end
+
+    -- Why the last change was refused (nil: it wasn't).
+    function Tell(why: string?)
+        self.why = why
+        self:Refresh()
+    end
+
+    function Refresh()
+        local m = self.m
+        local entries = m:List()
+        local locked = m:Fighting()
+        local y = 0
+        local function place(f: Region, x: number?, height: number)
+            f:ClearAllPoints()
+            f:SetPoint("TOPLEFT", self, "TOPLEFT", x or 0, -y)
+            f:Show()
+            y += height
+        end
+        local why = locked and (names.LOCKED .. " Warn-at times still change.") or self.why
+        self.lock:SetShown(why ~= nil)
+        if why then
+            self.lockText:SetValue(why)
+            place(self.lock, 0, 34 + S["space-3"])
+        end
+        self.add:SetOptions(catalog.bagOptions(entries))
+        self.add:SetValue(nil)
+        self.add:SetDisabled(locked)
+        self.hint:ClearAllPoints()
+        self.hint:SetPoint("LEFT", self.add, "RIGHT", S["space-4"], 0)
+        place(self.add, 0, 30 + S["space-4"])
+        self.cols:SetShown(#entries > 0)
+        self.none:SetShown(#entries == 0)
+        if #entries == 0 then
+            place(self.none, 0, 24)
+        else
+            place(self.cols, 0, 16)
+        end
+        for _, h in pairs(self.heads) do
+            h:Hide()
+        end
+        local n = 0
+        for _, group in ipairs(list.GROUPS) do
+            local first, after = list.range(entries, group)
+            if after > first then
+                local h = self.heads[group]
+                if not h then
+                    h = GroupHead.new(self)
+                    local words = GROUP_WORDS[group]
+                    if words then
+                        h:Set(words.title, words.meta)
+                    end
+                    self.heads[group] = h
+                end
+                place(h, 0, 24)
+                for i = first, after - 1 do
+                    n += 1
+                    local row = self.rows[n]
+                    if not row then
+                        row = EntryRow.new(self)
+                        self.rows[n] = row
+                    end
+                    row:Fill(i, entries[i], locked)
+                    place(row, 0, ROW_H + GAP)
+                end
+                y += S["space-2"]
+            end
+        end
+        for i = n + 1, #self.rows do
+            self.rows[i]:Hide()
+        end
+        y += S["space-3"]
+        place(self.importButton, 0, 0)
+        self.importButton:SetEnabledState(not locked)
+        self.exportButton:SetEnabledState(#entries > 0)
+        self.exportButton:ClearAllPoints()
+        self.exportButton:SetPoint("LEFT", self.importButton, "RIGHT", S["space-3"], 0)
+        y += 30 + S["space-2"]
+        place(self.note, 0, 18)
+        self:SetHeight(y)
+    end
+
+    -- The bags changed: the counts, and what Add offers.
+    private function Recount()
+        local locked = self.m:Fighting()
+        for _, r in ipairs(self.rows) do
+            if r:IsShown() then
+                r:Count(locked)
+            end
+        end
+        self.add:SetOptions(catalog.bagOptions(self.m:List()))
+    end
+
+    -- An item from the bags let go over the list.
+    function Receive()
+        local kind, id = GetCursorInfo()
+        if kind == nil then
+            return
+        end
+        ClearCursor()
+        if kind ~= "item" or type(id) ~= "number" then
+            self:Tell("Only consumables go on this bar")
+            return
+        end
+        local _, why = self.m:AddItem(id)
+        self:Tell(why)
+    end
+
+    ----------------------------------------------------------------------------
+    -- A row dragged
+    ----------------------------------------------------------------------------
+
+    function StartDrag(row: EntryRow)
+        local e = row.entry
+        if not e then
+            return
+        end
+        if self.m:Fighting() then
+            self:Tell(names.LOCKED)
+            return
+        end
+        self.dragged = row
+        row:SetAlpha(0.4)
+        self.ghost.icon:SetArt(names.itemIcon(e.id))
+        self.ghost.name:SetValue(names.itemName(e.id))
+        self.ghost:Follow()
+        self.ghost:Show()
+        self:Dragging()
+    end
+
+    -- Where the dragged row would land, by the cursor's height within its
+    -- group.
+    private function Target(row: EntryRow): Target?
+        local e = row.entry
+        if not e then
+            return nil
+        end
+        local _, cy = GetCursorPosition()
+        cy = cy / self:GetEffectiveScale()
+        local group: Group = list.groupOf(e.id) or "buff"
+        local last: EntryRow? = nil
+        for _, r in ipairs(self.rows) do
+            local other = r.entry
+            if r:IsShown() and other and list.groupOf(other.id) == group then
+                local top, bottom = r:GetTop(), r:GetBottom()
+                if top and bottom and cy > (top + bottom) / 2 then
+                    return { index = r.index, frame = r, below = false }
+                end
+                last = r
+            end
+        end
+        if last then
+            return { index = last.index + 1, frame = last, below = true }
+        end
+        return nil
+    end
+
+    -- Each frame while a row is dragged.
+    private function Dragging()
+        local row = self.dragged
+        if not row then
+            return
+        end
+        self.ghost:Follow()
+        local t = self:Target(row)
+        self.target = t
+        self.line:ClearAllPoints()
+        if t then
+            local edge = t.below and "BOTTOM" or "TOP"
+            self.line:SetPoint("LEFT", t.frame, (edge .. "LEFT") :: FramePoint, 0, t.below and -1 or 1)
+            self.line:SetPoint("RIGHT", t.frame, (edge .. "RIGHT") :: FramePoint, 0, t.below and -1 or 1)
+        end
+        self.line:SetShown(t ~= nil)
+    end
+
+    function StopDrag(cancelled: boolean?)
+        local row = self.dragged
+        if not row then
+            return
+        end
+        self:Dragging()
+        local t = self.target
+        self.dragged, self.target = nil, nil
+        self.ghost:Hide()
+        self.line:Hide()
+        row:SetAlpha(1)
+        if t and not cancelled then
+            local _, why = self.m:MoveEntry(row.index, t.index)
+            if why then
+                self:Tell(why)
+            end
+        end
+    end
+end

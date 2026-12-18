@@ -1,0 +1,214 @@
+-- Units/ConsumesBar/State: what a button shows, from a world of the test's
+-- own (buffs, bags, cooldowns, weapon enchants), with real item and spell
+-- IDs: every state, partly covered counting as up, lower ranks standing in.
+
+import test, expect, afterEach from "wowlua:test"
+import * as state from "/Units/ConsumesBar/State"
+import type World, Enchant, Cooldown from "/Units/ConsumesBar/State"
+import type Held from "/Units/ConsumesBar/Buffs"
+import type Hand from "/Units/ConsumesBar/List"
+import expectNoErrors from "../../../helpers"
+
+const MONGOOSE = 13452 -- agi 25, crit 2
+const MONGOOSE_BUFF = 17538
+const GREATER_AGILITY = 9187 -- agi 25
+const GREATER_AGILITY_BUFF = 11334
+const AGILITY = 8949 -- agi 15
+const AGILITY_BUFF = 11328
+const GRACE_OF_AIR = 25360 -- agi 89
+const TITANS = 13510
+const SUPREME_POWER_BUFF = 17628
+const WIZARD_OIL = 20748
+const MAJOR_HEALING = 13446
+const SUPERIOR_HEALING = 3928
+const SWIFTNESS = 2459
+const SWIFTNESS_BUFF = 2379
+const FIRE_PROTECTION = 13457
+const FIRE_PROTECTION_BUFF = 17543
+
+@afterEach
+local function noErrors()
+    expectNoErrors()
+end
+
+const NOW = 1000
+
+local function world(bags: { [number]: number }, active: Held[]?, cds: { [number]: Cooldown }?, enchants: { [string]: Enchant }?): World
+    return {
+        now = NOW,
+        active = active or {},
+        count = function(id: number): number
+            return bags[id] or 0
+        end,
+        cooldown = function(id: number): Cooldown?
+            return cds and cds[id]
+        end,
+        enchant = function(hand: Hand): Enchant?
+            return enchants and enchants[hand]
+        end,
+    }
+end
+
+@test("its own buff: up with its time; under warn-at it runs out")
+local function itsOwnBuffUpWithCase()
+    local w = world({ [MONGOOSE] = 3 }, { { spellID = MONGOOSE_BUFF, expires = NOW + 1800 } })
+    local l = state.look({ id = MONGOOSE }, w)
+    expect(l.state).toBe("up")
+    expect(l.expires).toBe(NOW + 1800)
+    expect(state.ends(l)).toBe(NOW + 1800)
+    expect(l.count).toBe(3)
+    expect(l.wants).toBe(false)
+    w.active[1].expires = NOW + 299
+    l = state.look({ id = MONGOOSE }, w)
+    expect(l.state).toBe("soon")
+    expect(l.wants).toBe(true)
+    -- a warn-at time of its own
+    expect(state.look({ id = MONGOOSE, warn = 120 }, w).state).toBe("up")
+end
+
+@test("a buff without a known time is up")
+local function aBuffWithoutAKnownCase()
+    local l = state.look({ id = MONGOOSE }, world({}, { { spellID = MONGOOSE_BUFF } }))
+    expect(l.state).toBe("up")
+    expect(state.ends(l)).toBeNil()
+end
+
+@test("missing, and missing with none in the bags")
+local function missingAndMissingWithNoneCase()
+    local l = state.look({ id = MONGOOSE }, world({ [MONGOOSE] = 1 }))
+    expect(l.state).toBe("missing")
+    expect(l.wants).toBe(true)
+    l = state.look({ id = MONGOOSE }, world({}))
+    expect(l.state).toBe("none")
+    expect(l.count).toBe(0)
+    expect(state.ends(l)).toBeNil()
+end
+
+@test("a stronger buff covers it and shows its icon; class buffs count")
+local function aStrongerBuffCoversItCase()
+    local w = world({ [GREATER_AGILITY] = 1 }, { { spellID = GRACE_OF_AIR, icon = 77 } })
+    local l = state.look({ id = GREATER_AGILITY }, w)
+    expect(l.state).toBe("covered")
+    expect(l.cover).toBe(GRACE_OF_AIR)
+    expect(l.coverIcon).toBe(77)
+    expect(l.wants).toBe(false)
+end
+
+@test("another flask covers a flask, and asks again when it runs out")
+local function anotherFlaskCoversAFlaskCase()
+    local held: Held = { spellID = SUPREME_POWER_BUFF, expires = NOW + 3000 }
+    expect(state.look({ id = TITANS }, world({}, { held })).state).toBe("covered")
+    held.expires = NOW + 500
+    expect(state.look({ id = TITANS }, world({}, { held })).state).toBe("soon")
+end
+
+@test("partly covered counts as up")
+local function partlyCoveredCountsAsUpCase()
+    local w = world({ [MONGOOSE] = 1 }, { { spellID = GREATER_AGILITY_BUFF, expires = NOW + 60 } })
+    local l = state.look({ id = MONGOOSE }, w)
+    expect(l.state).toBe("partly")
+    expect(l.wants).toBe(false)
+    expect(l.cover).toBe(GREATER_AGILITY_BUFF)
+    expect(#l.parts).toBe(2)
+end
+
+@test("out of an item its best lower rank stands in")
+local function outOfAnItemItsCase()
+    local id, n, lower = state.pick(MAJOR_HEALING, function(i: number): number
+        return i == SUPERIOR_HEALING and 7 or (i == 118 and 20 or 0)
+    end)
+    expect(id).toBe(SUPERIOR_HEALING)
+    expect(n).toBe(7)
+    expect(lower).toBe(true)
+    -- a copy of the same rank is no lower one
+    expect(select(3, state.pick(MAJOR_HEALING, function(i: number): number
+        return i == 23579 and 1 or 0
+    end))).toBe(false)
+    expect(state.pick(MAJOR_HEALING, function(_: number): number
+        return 0
+    end)).toBe(MAJOR_HEALING)
+end
+
+@test("a lower rank's buff counts while it is what you use")
+local function aLowerRankSBuffCase()
+    local w = world({ [AGILITY] = 2 }, { { spellID = AGILITY_BUFF, expires = NOW + 900 } })
+    local l = state.look({ id = GREATER_AGILITY }, w)
+    expect(l.state).toBe("up")
+    expect(l.item).toBe(AGILITY)
+    expect(l.lower).toBe(true)
+    -- the last one drunk: still up
+    w = world({}, { { spellID = AGILITY_BUFF, expires = NOW + 900 } })
+    expect(state.look({ id = GREATER_AGILITY }, w).state).toBe("up")
+    -- some of the chosen one again: the weaker buff no longer does
+    w = world({ [GREATER_AGILITY] = 1 }, { { spellID = AGILITY_BUFF, expires = NOW + 900 } })
+    expect(state.look({ id = GREATER_AGILITY }, w).state).toBe("missing")
+end
+
+@test("the chosen item's buff still counts with only lower ranks left")
+local function theChosenItemSBuffCase()
+    local w = world({ [AGILITY] = 2 }, { { spellID = GREATER_AGILITY_BUFF, expires = NOW + 900 } })
+    local l = state.look({ id = GREATER_AGILITY }, w)
+    expect(l.state).toBe("up")
+end
+
+@test("a potion is ready, on cooldown, or gone, never missing")
+local function aPotionIsReadyOnCase()
+    local cds = { [MAJOR_HEALING] = { start = NOW - 20, duration = 120 } }
+    expect(state.look({ id = MAJOR_HEALING }, world({ [MAJOR_HEALING] = 5 })).state).toBe("ready")
+    local l = state.look({ id = MAJOR_HEALING }, world({ [MAJOR_HEALING] = 5 }, nil, cds))
+    expect(l.state).toBe("cooldown")
+    expect(state.ends(l)).toBe(NOW + 100)
+    expect(l.wants).toBe(false)
+    l = state.look({ id = MAJOR_HEALING }, world({}, nil, cds))
+    expect(l.state).toBe("none")
+    expect(l.wants).toBe(false)
+    -- the pause between two uses is no cooldown
+    cds[MAJOR_HEALING] = { start = NOW, duration = 1.5 }
+    expect(state.look({ id = MAJOR_HEALING }, world({ [MAJOR_HEALING] = 5 }, nil, cds)).state).toBe("ready")
+end
+
+@test("a protection potion's buff shows its time beside the cooldown")
+local function aProtectionPotionSBuffCase()
+    local w = world({ [FIRE_PROTECTION] = 1 }, { { spellID = FIRE_PROTECTION_BUFF, expires = NOW + 3500 } }, {
+        [FIRE_PROTECTION] = { start = NOW - 10, duration = 120 },
+    })
+    local l = state.look({ id = FIRE_PROTECTION }, w)
+    expect(l.state).toBe("active")
+    expect(state.ends(l)).toBe(NOW + 3500)
+    expect(l.cooldown).toEqual({ start = NOW - 10, duration = 120 })
+    expect(state.look({ id = FIRE_PROTECTION }, world({ [FIRE_PROTECTION] = 1 })).state).toBe("ready")
+    -- a potion with a buff does the same
+    expect(state.look({ id = SWIFTNESS }, world({}, { { spellID = SWIFTNESS_BUFF } })).state).toBe("active")
+end
+
+@test("each weapon button reads its own hand")
+local function eachWeaponButtonReadsItsCase()
+    local w = world({ [WIZARD_OIL] = 1 }, nil, nil, {
+        main = { enchantID = 2629, expires = NOW + 1500 },
+    })
+    expect(state.look({ id = WIZARD_OIL, hand = "main" }, w).state).toBe("up")
+    local off = state.look({ id = WIZARD_OIL, hand = "off" }, w)
+    expect(off.state).toBe("missing")
+    expect(off.wants).toBe(true)
+    w = world({}, nil, nil, {
+        main = { enchantID = 2629, expires = NOW + 100 },
+        off = { enchantID = 1643, expires = NOW + 1500, icon = 55, name = "Sharpened" },
+    })
+    expect(state.look({ id = WIZARD_OIL, hand = "main" }, w).state).toBe("soon")
+    local other = state.look({ id = WIZARD_OIL, hand = "off" }, w)
+    expect(other.state).toBe("covered")
+    expect(other.coverIcon).toBe(55)
+    expect(other.coverName).toBe("Sharpened")
+end
+
+@test("in a fight a button counts only what it was prepared with")
+local function preparedCase()
+    local w = world({ [AGILITY] = 4 })
+    local l = state.look({ id = GREATER_AGILITY }, w, { GREATER_AGILITY })
+    expect(l.item).toBe(GREATER_AGILITY)
+    expect(l.count).toBe(0)
+    expect(l.state).toBe("none")
+    l = state.look({ id = MAJOR_HEALING }, world({ [SUPERIOR_HEALING] = 2 }), { MAJOR_HEALING, SUPERIOR_HEALING })
+    expect(l.item).toBe(SUPERIOR_HEALING)
+    expect(l.lower).toBe(true)
+end

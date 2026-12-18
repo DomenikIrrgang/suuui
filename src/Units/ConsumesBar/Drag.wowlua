@@ -1,0 +1,369 @@
+-- Units/ConsumesBar/Drag.wowlua
+-- Dragging onto, within and off the Consumes bar. While anything is on the
+-- cursor a catcher, a plain frame, lies over the bar (or its strip): it takes
+-- the drop, so a secure button never gets the click that would use an item.
+-- A dropped consumable goes on the list where the marker stands, or moves
+-- there when it is on it; anything else is refused with the reason. A button
+-- drags to another place in its group; let go away from the bar it comes
+-- off. In a fight the list can't change: every drop says so.
+
+import SuuUI from "/Core/API"
+import * as list from "./List"
+import type Entry, Group from "./List"
+import * as layout from "./Layout"
+import type Laid from "./Layout"
+import * as names from "./Names"
+import Note, Marker, Ghost from "./Overlay"
+import type Tone from "./Overlay"
+import Dashes from "./Marks"
+import type ConsumeButton from "./Button"
+
+-- the catcher reaches this far past the bar; a button let go within it
+-- stays on the bar
+const REACH = 8
+-- the drop zone's dashes outside the bar
+const ZONE = 5
+-- how long a refusal stays (s)
+const SAY = 2.5
+
+local function groupFor(id: number?): Group?
+    if not id then
+        return nil
+    end
+    return list.groupOf(id)
+end
+
+-- The bar as the drags see it.
+export interface DragHost
+    readonly frame: Frame
+    function Entries(): Entry[]
+    function Laid(): Laid
+    function ButtonOf(index: number): ConsumeButton?
+    function Fighting(): boolean
+    -- the bar or its strip is on screen
+    function OnScreen(): boolean
+    function AddItem(id: number, at: number?): (boolean, string?)
+    function MoveEntry(from: number, before: number)
+    function RemoveEntry(index: number)
+    function Later(seconds: number, fn: () -> ())
+end
+
+export class DragLayer
+    readonly host: DragHost
+    readonly catcher: Frame
+    readonly zone: Dashes
+    readonly marker: Marker
+    readonly note: Note
+    readonly ghost: Ghost
+    -- on the cursor: something; an item; a consumable
+    carrying: boolean = false
+    itemID: number? = nil
+    -- the button being dragged: its place
+    moving: number? = nil
+    -- where a drop would land
+    target: number? = nil
+    -- the note shown is Hover's
+    told: boolean = false
+    -- counts refusals shown, so an old one's end doesn't hide a newer one
+    said: number = 0
+
+    constructor(host: DragHost)
+        self.host = host
+        local c = CreateFrame("Frame", nil, SuuUI.Root)
+        c:SetPoint("TOPLEFT", host.frame, "TOPLEFT", -REACH, REACH)
+        c:SetPoint("BOTTOMRIGHT", host.frame, "BOTTOMRIGHT", REACH, -REACH)
+        c:SetFrameStrata("HIGH")
+        c:EnableMouse(true)
+        c:Hide()
+        self.catcher = c
+        self.zone = Dashes.new(c, "arcane", ZONE - REACH)
+        self.marker = Marker.new(SuuUI.Root)
+        self.note = Note.new(SuuUI.Root)
+        self.note:SetPoint("BOTTOM", host.frame, "TOP", 0, REACH + 6)
+        self.ghost = Ghost.new(30)
+        c:SetScript("OnReceiveDrag", function()
+            self:Drop()
+        end)
+        c:SetScript("OnMouseUp", function(_, button: string)
+            if button == "RightButton" then
+                ClearCursor()
+            else
+                self:Drop()
+            end
+        end)
+        c:SetScript("OnUpdate", function()
+            self:Hover()
+        end)
+        self.ghost:SetScript("OnUpdate", function()
+            self:Moving()
+        end)
+    end
+
+    ----------------------------------------------------------------------------
+    -- Words
+    ----------------------------------------------------------------------------
+
+    -- A refusal, for a moment.
+    function Refuse(why: string)
+        self.said += 1
+        local n = self.said
+        self.note:Say(why, why == names.LOCKED and "locked" or "no")
+        self.host:Later(SAY, function()
+            if n == self.said then
+                self.note:Hide()
+            end
+        end)
+    end
+
+    private function tell(text: string, tone: Tone)
+        self.said += 1
+        self.note:Say(text, tone)
+    end
+
+    private function hush()
+        self.said += 1
+        self.note:Hide()
+    end
+
+    ----------------------------------------------------------------------------
+    -- Places
+    ----------------------------------------------------------------------------
+
+    -- The cursor from the bar's top left (y grows down), in its px.
+    private function at(): (number, number)
+        local f = self.host.frame
+        local x, y = GetCursorPosition()
+        local s = f:GetEffectiveScale()
+        return x / s - (f:GetLeft() or 0), (f:GetTop() or 0) - y / s
+    end
+
+    private function over(): boolean
+        local x, y = self:at()
+        local f = self.host.frame
+        return x >= -REACH and y >= -REACH and x <= f:GetWidth() + REACH and y <= f:GetHeight() + REACH
+    end
+
+    private function placeIn(group: Group): (number, number, number)
+        local first, after = list.range(self.host:Entries(), group)
+        local x, y = self:at()
+        return layout.dropIndex(self.host:Laid(), x, y, first, after), first, after
+    end
+
+    private function mark(index: number, first: number, after: number)
+        local laid = self.host:Laid()
+        local p = layout.markerAt(laid, index, first, after)
+        self.marker:SetHeight((laid.size > 0 and laid.size or 30) + 8)
+        self.marker:ClearAllPoints()
+        self.marker:SetPoint("TOP", self.host.frame, "TOPLEFT", p.x - 1, -(p.y - 4))
+        self.marker:Show()
+    end
+
+    ----------------------------------------------------------------------------
+    -- A drop from the bags
+    ----------------------------------------------------------------------------
+
+    -- What is on the cursor now; whether a consumable is.
+    function ReadCursor(): boolean
+        local kind, id = GetCursorInfo()
+        self.carrying = kind ~= nil
+        self.itemID = (kind == "item" and type(id) == "number") and id or nil
+        return self:Consumable()
+    end
+
+    function Consumable(): boolean
+        local id = self.itemID
+        return id ~= nil and list.groupOf(id) ~= nil
+    end
+
+    -- The catcher over the bar, or away (after ReadCursor, once the bar
+    -- shows as it should).
+    function Place()
+        local on = self.carrying and self.host:OnScreen()
+        if on == self.catcher:IsShown() then
+            return
+        end
+        self.catcher:SetShown(on)
+        if on then
+            local f = self.host.frame
+            self.zone:Layout(f:GetWidth() + 2 * ZONE, f:GetHeight() + 2 * ZONE)
+            self:Hover()
+        else
+            self.zone:SetShown(false)
+            self.marker:Hide()
+            self.target = nil
+            self:hush()
+        end
+    end
+
+    -- What dropping the item would do here: the words, its tone, the place
+    -- it lands on, and the place it moves from when it is on the bar.
+    private function judge(): (string, Tone, number?, number?)
+        local id = self.itemID
+        local group: Group? = groupFor(id)
+        if not id or not group then
+            return "Only consumables go on this bar", "no", nil, nil
+        end
+        if self.host:Fighting() then
+            return names.LOCKED, "locked", nil, nil
+        end
+        local entries = self.host:Entries()
+        local index = self:placeIn(group)
+        local ok, why = list.canAdd(entries, id)
+        if ok then
+            return ("Drop to add: %s \194\183 %s"):format(names.itemName(id), names.statGroup(id)), "add", index, nil
+        end
+        local there = list.find(entries, id)
+        if there and group ~= "weapon" then
+            return "Already on your bar. Drop to move: " .. names.itemName(id), "add", index, there
+        end
+        return why or "This can't go on the bar", "no", nil, nil
+    end
+
+    -- Each frame while something is on the cursor and the bar shows.
+    function Hover()
+        if not self:over() then
+            -- a consumable: where it can go, before it is there
+            self.zone:SetColor("arcane")
+            self.zone:SetShown(self:Consumable() and not self.host:Fighting())
+            if self.target or self.marker:IsShown() then
+                self.target = nil
+                self.marker:Hide()
+            end
+            if self.note:IsShown() and self.told then
+                self:hush()
+            end
+            self.told = false
+            return
+        end
+        local text, tone, index = self:judge()
+        self.zone:SetColor(tone == "add" and "arcane" or "ember")
+        self.zone:SetShown(true)
+        self:tell(text, tone)
+        self.told = true
+        self.target = index
+        local id = self.itemID
+        local group: Group? = groupFor(id)
+        if index and group then
+            local first, after = list.range(self.host:Entries(), group)
+            self:mark(index, first, after)
+        else
+            self.marker:Hide()
+        end
+    end
+
+    -- The item let go over the bar.
+    function Drop()
+        self:ReadCursor()
+        if not self.carrying then
+            return
+        end
+        local id = self.itemID
+        local text, _, index, from = self:judge()
+        ClearCursor()
+        self.carrying, self.itemID = false, nil
+        self:Place()
+        if not id or not index then
+            self:Refuse(text)
+        elseif from then
+            self.host:MoveEntry(from, index)
+        else
+            local ok, why = self.host:AddItem(id, index)
+            if not ok and why then
+                self:Refuse(why)
+            end
+        end
+    end
+
+    ----------------------------------------------------------------------------
+    -- A button dragged
+    ----------------------------------------------------------------------------
+
+    function StartMove(b: ConsumeButton)
+        local e = self.host:Entries()[b.index]
+        if not e or self.host:Fighting() or self.carrying then
+            return
+        end
+        SuuUI.UI.HideTooltip()
+        self.moving = b.index
+        local look = b.face.look
+        self.ghost.icon:SetArt(names.itemIcon(look and look.item or e.id))
+        self.ghost:Follow()
+        self.ghost:Show()
+        b.face.icon:SetAlpha(0.3)
+        self:Moving()
+    end
+
+    -- Each frame while a button is dragged.
+    function Moving()
+        local from = self.moving
+        local e = from and self.host:Entries()[from]
+        local group: Group? = groupFor(e and e.id)
+        if not e or not group then
+            return
+        end
+        self.ghost:Follow()
+        if self:over() then
+            local index, first, after = self:placeIn(group)
+            self.target = index
+            self.ghost.icon:SetBorder("arcane")
+            self:mark(index, first, after)
+            self:hush()
+        else
+            self.target = nil
+            self.ghost.icon:SetBorder("ember")
+            self.marker:Hide()
+            self:tell("Release to remove " .. names.itemName(e.id), "remove")
+        end
+    end
+
+    function StopMove(b: ConsumeButton)
+        local from = self.moving
+        if not from then
+            if self.host:Fighting() and not b.frame:IsMouseOver() then
+                self:Refuse(names.LOCKED)
+            end
+            return
+        end
+        -- (where it was let go, not where it was at the last frame)
+        self:Moving()
+        local target = self.target
+        self:EndMove()
+        if target then
+            self.host:MoveEntry(from, target)
+        else
+            self.host:RemoveEntry(from)
+        end
+    end
+
+    private function EndMove()
+        local from = self.moving
+        self.moving, self.target = nil, nil
+        self.ghost:Hide()
+        self.marker:Hide()
+        self:hush()
+        local b = from and self.host:ButtonOf(from)
+        if b then
+            b.face.icon:SetAlpha(1)
+        end
+    end
+
+    -- A fight begins, or the module turns off: what was dragged stays where
+    -- it was.
+    function Cancel(why: string?)
+        if self.moving then
+            self:EndMove()
+            if why then
+                self:Refuse(why)
+            end
+        end
+    end
+
+    function Disable()
+        self:Cancel(nil)
+        self.carrying, self.itemID = false, nil
+        self.catcher:Hide()
+        self.zone:SetShown(false)
+        self.marker:Hide()
+        self:hush()
+    end
+end

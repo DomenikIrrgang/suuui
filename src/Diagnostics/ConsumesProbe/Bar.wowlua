@@ -1,0 +1,651 @@
+-- Diagnostics/ConsumesProbe/Bar.wowlua
+-- The consumes probe's test bar under the screen's centre (drag its top
+-- strip to move it, out of combat): SuuUI's own secure buttons, made out of
+-- combat, as the Consumes bar will have them.
+--   U1…  type=item, item:ID (consumables from the bags, or the IDs given)
+--   MH   a stone or oil: type=item + target-slot=16
+--   MHm  the same as a macro: /use item:ID, /use 16
+--   OH   target-slot=17 (with an off-hand weapon)
+--   R    a macro listing a rank family best first (/use each)
+--   0    type=item with an item of that family you have none of
+--   L    the lockdown test: attribute, Show/Hide, SetPoint, SetAlpha and
+--        text changes tried in combat (lockdownTest), the blocked actions
+--        in the second after
+--   C    shown by a state driver only in combat ([combat])
+-- Each click: when, in combat or not, the item's count before and
+-- CLICK_WAIT after, the casts, UI errors and blocked actions between, the
+-- main-hand enchant before and after, new buffs. A bag item dragged onto a
+-- button (or the drop box): what GetCursorInfo says, then the cursor is
+-- cleared (nothing is added). Above the bar an engine aura container shows
+-- the player's consumable buffs by spell ID; how often its buttons showed
+-- is counted per combat state (signal).
+
+import after from "wowlua:timer"
+import * as tbl from "wowlua:table"
+import store, push, show, errText, results, num, since, log, inCombat, combatWord from "/Diagnostics/ConsumesProbe/Store"
+import type Click, Lockdown from "/Diagnostics/ConsumesProbe/Store"
+import KNOWN, FAMILIES, AURA_SPELLS, itemName, itemCount, ownedCount, itemClass, isWeaponItem, bagConsumables, readAuras, mainHandSig, cursorText from "/Diagnostics/ConsumesProbe/Read"
+import type Family from "/Diagnostics/ConsumesProbe/Read"
+import * as fault from "/Core/Fault"
+import auraContainer from "/UI/Auras"
+import type UnitAuras, AuraButton from "/UI/Auras"
+
+local field = tbl.field
+
+const CLICK_CAP = 60
+const LOCK_CAP = 6
+const USE_MAX = 8
+const AUTO_USE = 6
+-- how long after a click its results are read (s)
+const CLICK_WAIT = 1.5
+const MACRO_MAX = 255
+const BUTTON = 32
+const STEP = 38
+
+
+type ProbeButton = {
+    frame: Button,
+    key: string,
+    label: string,
+    attrs: string,
+    item?: number,
+    icon: Texture,
+    count: FontString,
+    caption: FontString,
+}
+
+local holder: Frame? = nil
+local dropBox: Frame? = nil
+local buttons: { [string]: ProbeButton } = {}
+local order: string[] = {}
+local engine: UnitAuras? = nil
+local learned: number[] = {}
+local settled = false
+
+-- the recent casts, errors and blocked actions, for a click's results
+type Recent = { at: number, text: string }
+local recentCasts: Recent[] = {}
+local recentErrors: Recent[] = {}
+local recentBlocked: Recent[] = {}
+
+local function remember(list: Recent[], text: string)
+    push(list, { at = since(), text = text }, 20)
+end
+
+-- A cast, a UI error or a blocked action as it happens (the entry's
+-- events), for the next click's results.
+export function noteCast(text: string)
+    remember(recentCasts, text)
+end
+export function noteError(text: string)
+    remember(recentErrors, text)
+end
+export function noteBlocked(text: string)
+    remember(recentBlocked, text)
+end
+
+local lastClickAt = -100
+local lastClickKey = ""
+-- " (0.31 s after click U1)" within 10 s of a click, else "".
+export function sinceClick(): string
+    local d = since() - lastClickAt
+    if d > 10 then
+        return ""
+    end
+    return (" (%.2f s after click %s)"):format(d, lastClickKey)
+end
+
+local function recentSince(list: Recent[], from: number): string
+    local parts: string[] = {}
+    for _, r in ipairs(list) do
+        if r.at >= from then
+            parts[#parts + 1] = r.text
+        end
+    end
+    return #parts > 0 and table.concat(parts, "; ") or "none"
+end
+
+local function bump(key: string)
+    if not settled then
+        return
+    end
+    local s = store()
+    s.signal[key] = (s.signal[key] or 0) + 1
+end
+
+local function cursorDrop(where: string)
+    local c = cursorText()
+    log(("drop on %s %s: cursor %s"):format(where, combatWord(), c))
+    local r = results(field(_G, "ClearCursor"))
+    log(("drop on %s: ClearCursor %s"):format(where, r[1] == true and "ran" or ("error: " .. errText(r[2]))))
+end
+
+-- A click's results, CLICK_WAIT after it.
+local function finishClick(c: Click, b: ProbeButton, from: number, aurasBefore: { [string]: string }?)
+    local parts: string[] = {}
+    local item = b.item
+    if item then
+        parts[#parts + 1] = ("count %s->%s"):format(c.countBefore, show(itemCount(item)))
+    end
+    parts[#parts + 1] = "casts: " .. recentSince(recentCasts, from)
+    parts[#parts + 1] = "errors: " .. recentSince(recentErrors, from)
+    parts[#parts + 1] = "blocked: " .. recentSince(recentBlocked, from)
+    local sig = mainHandSig()
+    if sig ~= c.enchantBefore then
+        parts[#parts + 1] = ("enchant %s -> %s"):format(c.enchantBefore, sig)
+    end
+    if aurasBefore then
+        local r = readAuras()
+        if r.ok then
+            local new: string[] = {}
+            for key in pairs(r.set) do
+                if aurasBefore[key] == nil then
+                    new[#new + 1] = key
+                    local id = tonumber(key:match("^(%d+)"))
+                    if id then
+                        learned[#learned + 1] = id
+                    end
+                end
+            end
+            parts[#parts + 1] = "new buffs: " .. (#new > 0 and table.concat(new, ", ") or "none")
+            local e = engine
+            if #new > 0 and e and not inCombat() then
+                local ids: number[] = {}
+                for _, id in ipairs(AURA_SPELLS) do
+                    ids[#ids + 1] = id
+                end
+                for _, id in ipairs(learned) do
+                    ids[#ids + 1] = id
+                end
+                e:SetGroupSpells("consumes", ids)
+            end
+        else
+            parts[#parts + 1] = "buffs: " .. r.why
+        end
+    end
+    c.result = table.concat(parts, "; ")
+end
+
+local function onPostClick(b: ProbeButton, mouse: unknown, down: unknown)
+    local s = store()
+    local press = (down and "down" or "up") .. ":" .. show(mouse)
+    local last = s.clicks[#s.clicks]
+    if last and last.key == b.key and since() - last.t < 0.6 then
+        last.presses = last.presses .. " " .. press
+        return
+    end
+    local from = since() - 0.2
+    lastClickAt = since()
+    lastClickKey = b.key
+    local item = b.item
+    local c: Click = {
+        at = date("%H:%M:%S"),
+        t = since(),
+        key = b.key,
+        attrs = b.attrs,
+        combat = inCombat(),
+        presses = press,
+        countBefore = item and show(itemCount(item)) or "-",
+        enchantBefore = mainHandSig(),
+    }
+    push(s.clicks, c, CLICK_CAP)
+    -- (an item picked up by a click, then a click here: no drag)
+    local cursor = cursorText()
+    if cursor ~= "nil" then
+        log(("click on %s %s with the cursor: %s"):format(b.key, combatWord(), cursor))
+    end
+    local aurasBefore: { [string]: string }? = nil
+    if not inCombat() then
+        local r = readAuras()
+        aurasBefore = r.ok and r.set or nil
+    end
+    after(CLICK_WAIT, function()
+        finishClick(c, b, from, aurasBefore)
+    end)
+end
+
+local function makeButton(parent: Frame, key: string): ProbeButton
+    local f = CreateFrame("Button", nil, parent, "SecureActionButtonTemplate") :: Button
+    f:SetSize(BUTTON, BUTTON)
+    f:RegisterForClicks("AnyUp", "AnyDown")
+    f:RegisterForDrag("LeftButton")
+    local bg = f:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints()
+    bg:SetColorTexture(0, 0, 0, 0.6)
+    local icon = f:CreateTexture(nil, "ARTWORK")
+    icon:SetPoint("TOPLEFT", f, "TOPLEFT", 1, -1)
+    icon:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -1, 1)
+    icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    local count = f:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
+    count:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -1, 1)
+    local caption = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    caption:SetPoint("BOTTOM", f, "TOP", 0, 2)
+    local b: ProbeButton = { frame = f, key = key, label = key, attrs = "", icon = icon, count = count, caption = caption }
+    f:HookScript("PostClick", function(_, mouse: unknown, down: unknown)
+        onPostClick(b, mouse, down)
+    end)
+    f:SetScript("OnReceiveDrag", function()
+        cursorDrop("button " .. b.key)
+    end)
+    f:SetScript("OnDragStart", function()
+        log(("drag start from button %s %s"):format(b.key, combatWord()))
+    end)
+    f:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Consumes probe: " .. b.label)
+        GameTooltip:AddLine(b.attrs, 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    f:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+    buttons[key] = b
+    return b
+end
+
+local ATTRS = { "type", "item", "target-slot", "macrotext" }
+
+-- A button's action set out of combat (the attributes in a line for the
+-- record); `item` for its count and icon.
+local function setAction(b: ProbeButton, label: string, attrs: { [string]: string }, item: number?)
+    local f = b.frame
+    local parts: string[] = {}
+    for _, k in ipairs(ATTRS) do
+        f:SetAttribute(k, attrs[k])
+        local v = attrs[k]
+        if v then
+            parts[#parts + 1] = k .. "=" .. v:gsub("\n", " \\n ")
+        end
+    end
+    b.label = label
+    b.attrs = table.concat(parts, " ")
+    b.item = item
+    b.caption:SetText(b.key)
+    local tex: unknown = item and C_Item.GetItemIconByID(item) or nil
+    if tex then
+        b.icon:SetTexture(tex :: number)
+        b.icon:SetDesaturated(ownedCount(item or 0) == 0)
+    else
+        b.icon:SetColorTexture(0.25, 0.25, 0.3, 1)
+    end
+    b.count:SetText(item and show(itemCount(item)) or "")
+end
+
+-- A /use line per item, best first, as long as the macro allows.
+local function rankMacro(ids: number[]): string
+    local text = ""
+    for _, id in ipairs(ids) do
+        local line = "/use item:" .. id .. "\n"
+        if #text + #line > MACRO_MAX then
+            break
+        end
+        text = text .. line
+    end
+    return (text:gsub("\n$", ""))
+end
+
+-- The family the rank buttons take: the first with an item in the bags
+-- (else the first).
+local function rankFamily(): Family
+    for _, f in ipairs(FAMILIES) do
+        for _, id in ipairs(f.ids) do
+            if ownedCount(id) > 0 then
+                return f
+            end
+        end
+    end
+    return FAMILIES[1]
+end
+
+-- An item of the family you have none of (else of any family: every rank
+-- of this one is in the bags).
+local function firstMissing(f: Family): number
+    for _, id in ipairs(f.ids) do
+        if ownedCount(id) == 0 then
+            return id
+        end
+    end
+    for _, other in ipairs(FAMILIES) do
+        for _, id in ipairs(other.ids) do
+            if ownedCount(id) == 0 then
+                return id
+            end
+        end
+    end
+    return f.ids[#f.ids]
+end
+
+-- The use buttons' items: the IDs given, else the bags' consumables (known
+-- first, not the weapon ones), AUTO_USE at most.
+local function useItems(given: number[]?): number[]
+    if given then
+        return given
+    end
+    local known: number[], other: number[] = {}, {}
+    for _, id in ipairs(bagConsumables()) do
+        if not isWeaponItem(id) then
+            if KNOWN[id] then
+                known[#known + 1] = id
+            else
+                other[#other + 1] = id
+            end
+        end
+    end
+    local list: number[] = {}
+    for _, src in ipairs({ known, other }) do
+        for _, id in ipairs(src) do
+            if #list < AUTO_USE then
+                list[#list + 1] = id
+            end
+        end
+    end
+    return list
+end
+
+local function weaponItem(): number?
+    for _, id in ipairs(bagConsumables()) do
+        if isWeaponItem(id) then
+            return id
+        end
+    end
+    return nil
+end
+
+local function offHandWeapon(): boolean
+    local id = GetInventoryItemID("player", 17)
+    if not id then
+        return false
+    end
+    local class = itemClass(id)
+    return class == 2
+end
+
+local function buildHolder(): Frame
+    local h = CreateFrame("Frame", nil, UIParent)
+    h:SetFrameStrata("MEDIUM")
+    h:SetPoint("CENTER", UIParent, "CENTER", 0, -200)
+    h:SetMovable(true)
+    h:SetClampedToScreen(true)
+    local bg = h:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints()
+    bg:SetColorTexture(0.05, 0.05, 0.08, 0.75)
+    local grip = CreateFrame("Frame", nil, h)
+    grip:SetPoint("TOPLEFT", h, "TOPLEFT")
+    grip:SetPoint("TOPRIGHT", h, "TOPRIGHT")
+    grip:SetHeight(16)
+    grip:EnableMouse(true)
+    grip:SetScript("OnMouseDown", function()
+        if not InCombatLockdown() then
+            h:StartMoving()
+        end
+    end)
+    grip:SetScript("OnMouseUp", function()
+        h:StopMovingOrSizing()
+    end)
+    local title = grip:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    title:SetPoint("LEFT", grip, "LEFT", 6, 0)
+    title:SetText("Consumes probe: click each button, in and out of combat; drag a bag item onto one")
+    -- a plain drop box: what an unprotected frame gets
+    local drop = CreateFrame("Frame", nil, h)
+    drop:SetSize(BUTTON, BUTTON)
+    drop:EnableMouse(true)
+    local dbg = drop:CreateTexture(nil, "ARTWORK")
+    dbg:SetAllPoints()
+    dbg:SetColorTexture(0.2, 0.5, 0.3, 0.6)
+    local dl = drop:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    dl:SetPoint("BOTTOM", drop, "TOP", 0, 2)
+    dl:SetText("drop")
+    drop:SetScript("OnReceiveDrag", function()
+        cursorDrop("drop box")
+    end)
+    drop:SetScript("OnMouseUp", function()
+        if select(1, GetCursorInfo()) then
+            cursorDrop("drop box (mouse up)")
+        end
+    end)
+    dropBox = drop
+    -- the engine's own buttons for your consumable buffs
+    local deco = function(auraButton: AuraButton)
+        local mark = CreateFrame("Frame", nil, auraButton)
+        mark:SetAllPoints()
+        mark:SetScript("OnShow", function()
+            bump("OnShow " .. combatWord())
+        end)
+        mark:SetScript("OnHide", function()
+            bump("OnHide " .. combatWord())
+        end)
+    end
+    local s = store()
+    local c = auraContainer(h, "player", {
+        size = 24,
+        spacing = 4,
+        anchor = "BOTTOMLEFT",
+        growth = { "RIGHT", "UP" },
+        groups = {
+            { key = "consumes", filter = { "HELPFUL" }, include = AURA_SPELLS, max = 12, decorate = deco },
+        },
+    })
+    if c then
+        c.container:SetPoint("BOTTOMLEFT", h, "TOPLEFT", 0, 4)
+        engine = c
+        s.engine.container = "made"
+    else
+        s.engine.container = "no container"
+    end
+    after(1, function()
+        settled = true
+    end)
+    return h
+end
+
+-- The bar (re)built out of combat: the use buttons (`chosen`, else from
+-- the bags), the weapon buttons, the rank macro, "none left", the lockdown
+-- test and the combat-only one.
+export function build(chosen: number[]?)
+    local h = holder or buildHolder()
+    holder = h
+    for _, b in pairs(buttons) do
+        b.frame:Hide()
+    end
+    order = {}
+    local s = store()
+    s.bar = {}
+    local function add(key: string, label: string, attrs: { [string]: string }, item: number?): ProbeButton
+        local b = buttons[key] or makeButton(h, key)
+        setAction(b, label, attrs, item)
+        b.frame:Show()
+        order[#order + 1] = key
+        s.bar[#s.bar + 1] = { key = key, label = label, attrs = b.attrs }
+        return b
+    end
+    for i, id in ipairs(useItems(chosen)) do
+        if i > USE_MAX then
+            break
+        end
+        add("U" .. i, ("U%d %s"):format(i, itemName(id)), { type = "item", item = "item:" .. id }, id)
+    end
+    local w = weaponItem()
+    if w then
+        local name = itemName(w)
+        add("MH", "MH " .. name, { type = "item", item = "item:" .. w, ["target-slot"] = "16" }, w)
+        add("MHm", "MHm " .. name, { type = "macro", macrotext = ("/use item:%d\n/use 16"):format(w) }, w)
+        if offHandWeapon() then
+            add("OH", "OH " .. name, { type = "item", item = "item:" .. w, ["target-slot"] = "17" }, w)
+        end
+    end
+    local fam = rankFamily()
+    local best: number? = nil
+    for _, id in ipairs(fam.ids) do
+        if not best and ownedCount(id) > 0 then
+            best = id
+        end
+    end
+    add("R", "R " .. fam.name .. " ranks", { type = "macro", macrotext = rankMacro(fam.ids) }, best or fam.ids[1])
+    local missing = firstMissing(fam)
+    add("0", "0 none left: " .. itemName(missing), { type = "item", item = "item:" .. missing }, missing)
+    -- the lockdown test's button: no action
+    add("L", "L lockdown test", {}, nil).frame:SetAttribute("probe-value", "a")
+    -- shown only in combat, by the state driver
+    local cb = add("C", "C combat only", {}, nil).frame
+    local okDriver, err = pcall(RegisterStateDriver, cb, "visibility", "[combat] show; hide")
+    s.engine.stateDriver = okDriver and "registered" or ("error: " .. errText(err))
+    -- laid out in a row, the drop box last
+    local x = 6
+    for _, key in ipairs(order) do
+        local b = buttons[key]
+        if b then
+            b.frame:ClearAllPoints()
+            b.frame:SetPoint("BOTTOMLEFT", h, "BOTTOMLEFT", x, 6)
+            x = x + STEP
+        end
+    end
+    local d = dropBox
+    if d then
+        d:ClearAllPoints()
+        d:SetPoint("BOTTOMLEFT", h, "BOTTOMLEFT", x, 6)
+        x = x + STEP
+    end
+    h:SetSize(math.max(x + 4, 420), BUTTON + 40)
+    h:Show()
+end
+
+export function updateCounts()
+    for _, b in pairs(buttons) do
+        local item = b.item
+        if item then
+            local ok, err = pcall(b.count.SetText, b.count, show(itemCount(item)))
+            if not ok then
+                log("count text " .. combatWord() .. ": error " .. errText(err))
+            end
+        end
+    end
+end
+
+--------------------------------------------------------------------------------
+-- The lockdown test: what our secure buttons allow in combat
+--------------------------------------------------------------------------------
+
+export function lockdownTest(fight: number)
+    local b = buttons.L
+    if not b then
+        return
+    end
+    local f = b.frame
+    local r: { [string]: string } = {}
+    -- (a refusal is noted as "blocked", not reported as SuuUI's error)
+    local function try(name: string, fn: () -> string)
+        local ok, refused, v = pcall(fault.expectRefusal, fn)
+        if ok then
+            r[name] = tostring(v) .. (refused and ", blocked" or "")
+        else
+            r[name] = "error: " .. errText(refused)
+        end
+    end
+    local from = since() - 0.05
+    try("combat", function(): string
+        return tostring(InCombatLockdown())
+    end)
+    try("protected", function(): string
+        return show(f:IsProtected())
+    end)
+    try("SetAttribute probe-value", function(): string
+        f:SetAttribute("probe-value", "b")
+        return "ran, now " .. show(f:GetAttribute("probe-value"))
+    end)
+    try("SetAttribute item", function(): string
+        f:SetAttribute("item", "item:6948")
+        return "ran, now " .. show(f:GetAttribute("item"))
+    end)
+    try("Hide", function(): string
+        f:Hide()
+        return "ran, shown " .. show(f:IsShown())
+    end)
+    try("Show", function(): string
+        f:Show()
+        return "ran, shown " .. show(f:IsShown())
+    end)
+    try("SetPoint", function(): string
+        local h = holder
+        if not h then
+            return "no bar"
+        end
+        local _, _, _, x0 = f:GetPoint(1)
+        f:SetPoint("BOTTOMLEFT", h, "BOTTOMLEFT", (num(x0) or 0) + 4, 6)
+        local _, _, _, x1 = f:GetPoint(1)
+        return ("ran, x %s -> %s"):format(show(x0), show(x1))
+    end)
+    try("SetAlpha", function(): string
+        f:SetAlpha(0.5)
+        return "ran, alpha " .. show(f:GetAlpha())
+    end)
+    try("count SetText", function(): string
+        b.count:SetText("9")
+        return "ran, text " .. show(b.count:GetText())
+    end)
+    try("icon SetTexture", function(): string
+        b.icon:SetColorTexture(0.6, 0.2, 0.2, 1)
+        return "ran"
+    end)
+    try("combat-only button shown", function(): string
+        local c = buttons.C
+        return c and show(c.frame:IsShown()) or "none"
+    end)
+    try("drop box Hide/Show", function(): string
+        local d = dropBox
+        if not d then
+            return "none"
+        end
+        d:Hide()
+        local hidden = not d:IsShown()
+        d:Show()
+        return "ran, hidden " .. tostring(hidden)
+    end)
+    local entry: Lockdown = { at = date("%H:%M:%S"), fight = fight, results = r }
+    push(store().lockdown, entry, LOCK_CAP)
+    after(1, function()
+        local n = 0
+        for _, x in ipairs(recentBlocked) do
+            if x.at >= from then
+                n = n + 1
+            end
+        end
+        entry.blocked = n
+        r.blockedText = recentSince(recentBlocked, from)
+    end)
+end
+
+-- Out of combat again: the test button put back.
+export function lockdownRestore()
+    local b = buttons.L
+    if not b or InCombatLockdown() then
+        return
+    end
+    b.frame:SetAttribute("probe-value", "a")
+    b.frame:SetAttribute("item", nil)
+    b.frame:SetAlpha(1)
+    b.count:SetText("")
+    b.icon:SetColorTexture(0.25, 0.25, 0.3, 1)
+end
+
+-- The bar hidden (out of combat).
+export function hide()
+    local h = holder
+    if h and not InCombatLockdown() then
+        h:Hide()
+    end
+end
+
+-- The buffs learned from clicks forgotten.
+export function forget()
+    learned = {}
+end
+
+-- A bar button's frame by key ("U1", "MH", "L", …), and whether the bar shows.
+export function button(key: string): Button?
+    local b = buttons[key]
+    return b and b.frame or nil
+end
+export function shown(): boolean
+    local h = holder
+    return h ~= nil and h:IsShown()
+end

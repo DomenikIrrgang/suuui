@@ -1,0 +1,276 @@
+-- Units/ConsumesBar/List.wowlua
+-- The list of the Consumes bar: its entries (an item, a warn-at time of its
+-- own, a weapon item's hand) and every change to them. Kept in the bar's
+-- order: buffs, weapon, use, protection potions, each group in the order the
+-- player gave it. Pure: a change returns a new list, or nil and why not.
+
+import SuuUI from "/Core/API"
+import type ConsumableItem from "/Core/API"
+
+local Consumables = SuuUI.Consumables
+
+export type Hand = "main" | "off"
+-- warn: seconds left at which the button asks for it again (nil: its kind's
+-- default); hand: a weapon item's (nil for the others).
+export type Entry = { id: number, warn?: number, hand?: Hand }
+export type Group = "buff" | "weapon" | "use" | "protection"
+
+export const GROUPS: Group[] = { "buff", "weapon", "use", "protection" }
+-- the most buttons a list holds
+export const MAX = 48
+-- a warn-at time's range (minutes)
+export const WARN_MIN = 1
+export const WARN_MAX = 60
+
+const GROUP_OF: { [string]: Group } = {
+    flask = "buff",
+    elixir = "buff",
+    scroll = "buff",
+    zanza = "buff",
+    food = "buff",
+    buff = "buff",
+    weapon = "weapon",
+    protection = "protection",
+    potion = "use",
+    healthstone = "use",
+    managem = "use",
+    rune = "use",
+    bandage = "use",
+}
+
+const ORDER: { [Group]: number } = { buff = 1, weapon = 2, use = 3, protection = 4 }
+
+-- The group an item's button sits in; nil for an item that is none of
+-- Forever's consumables.
+export function groupOf(id: number): Group?
+    local item: ConsumableItem? = Consumables.Info(id)
+    if not item then
+        return nil
+    end
+    return GROUP_OF[item.kind] or "buff"
+end
+
+-- When an entry warns: seconds left, 0 for a kind that never does.
+export function warnOf(e: Entry): number
+    local item: ConsumableItem? = Consumables.Info(e.id)
+    local default = item and Consumables.WarnAt(item.kind) or 0
+    if default <= 0 then
+        return 0
+    end
+    return e.warn or default
+end
+
+-- Whether an item keeps to the main hand.
+export function mainOnly(id: number): boolean
+    local item: ConsumableItem? = Consumables.Info(id)
+    local w = item and item.weapon
+    return w ~= nil and w.hands == "main"
+end
+
+-- A hand as its button names it.
+export function handWord(hand: Hand?): string
+    return hand == "off" and "Off hand" or "Main hand"
+end
+
+local function copy(list: Entry[]): Entry[]
+    local out: Entry[] = {}
+    for i, e in ipairs(list) do
+        out[i] = { id = e.id, warn = e.warn, hand = e.hand }
+    end
+    return out
+end
+
+-- Where the entry with this item (a weapon item: on this hand) is.
+export function find(list: Entry[], id: number, hand: Hand?): number?
+    for i, e in ipairs(list) do
+        if e.id == id and (hand == nil or e.hand == hand) then
+            return i
+        end
+    end
+    return nil
+end
+
+-- The entry on a hand.
+export function onHand(list: Entry[], hand: Hand): number?
+    for i, e in ipairs(list) do
+        if e.hand == hand then
+            return i
+        end
+    end
+    return nil
+end
+
+-- A group's first place and the place after its last.
+export function range(list: Entry[], group: Group): (number, number)
+    local first, last = 1, 0
+    local want = ORDER[group] or 0
+    for _, e in ipairs(list) do
+        local g = groupOf(e.id)
+        local n = g and ORDER[g] or 0
+        if n < want then
+            first += 1
+        end
+        if n <= want then
+            last += 1
+        end
+    end
+    return first, last + 1
+end
+
+-- Whether `id` can be added, and why not. `hand`: the hand it would take.
+export function canAdd(list: Entry[], id: number, hand: Hand?): (boolean, string?, Hand?)
+    local group = groupOf(id)
+    if not group then
+        return false, "Only consumables go on this bar", nil
+    end
+    if #list >= MAX then
+        return false, ("The bar holds %d consumables"):format(MAX), nil
+    end
+    if group ~= "weapon" then
+        if find(list, id) then
+            return false, "Already on your bar", nil
+        end
+        return true, nil, nil
+    end
+    local main, off = onHand(list, "main"), onHand(list, "off")
+    local to: Hand = hand or (main and "off" or "main")
+    if to == "off" and mainOnly(id) then
+        return false, "It only goes on the main hand, which has a button already", nil
+    end
+    if (to == "main" and main) or (to == "off" and off) then
+        return false, (main and off) and "Both hands have a button already" or (handWord(to) .. " has a button already"), nil
+    end
+    return true, nil, to
+end
+
+-- `id` added before the place `at` (its group's end without one; kept within
+-- its group): the new list and its place, or nil, nil and why not.
+export function add(list: Entry[], id: number, at: number?, warn: number?, hand: Hand?): (Entry[]?, number?, string?)
+    local ok, why, to = canAdd(list, id, hand)
+    local group = groupOf(id)
+    if not ok or not group then
+        return nil, nil, why
+    end
+    local out = copy(list)
+    local first, after = range(list, group)
+    local place = math.min(after, math.max(first, at or after))
+    local made: Entry = { id = id, warn = cleanWarn(warn), hand = to }
+    table.insert(out, place, made)
+    return out, place, nil
+end
+
+export function remove(list: Entry[], i: number): Entry[]
+    local out = copy(list)
+    if out[i] then
+        table.remove(out, i)
+    end
+    return out
+end
+
+-- The entry at `from` moved before the place `before` (counted in the list
+-- as it is now), within its group.
+export function move(list: Entry[], from: number, before: number): (Entry[], number)
+    local out = copy(list)
+    local e = out[from]
+    local group: Group? = nil
+    if e then
+        group = groupOf(e.id)
+    end
+    if not e or not group then
+        return out, from
+    end
+    local first, after = range(list, group)
+    local to = math.min(after, math.max(first, before))
+    table.remove(out, from)
+    if to > from then
+        to -= 1
+    end
+    table.insert(out, to, e)
+    return out, to
+end
+
+-- A warn-at time as it is kept: whole seconds within the range, nil for
+-- anything else (its kind's default).
+export function cleanWarn(v: unknown): number?
+    if type(v) ~= "number" or v ~= v then
+        return nil
+    end
+    local n = math.floor((v :: number) + 0.5)
+    if n < WARN_MIN * 60 or n > WARN_MAX * 60 then
+        return nil
+    end
+    return n
+end
+
+export function setWarn(list: Entry[], i: number, seconds: number?): Entry[]
+    local out = copy(list)
+    local e = out[i]
+    if e then
+        local item: ConsumableItem? = Consumables.Info(e.id)
+        local n = cleanWarn(seconds)
+        if item and n == Consumables.WarnAt(item.kind) then
+            n = nil
+        end
+        e.warn = n
+    end
+    return out
+end
+
+-- A weapon item given the other hand: the entry there takes this one's.
+export function swapHand(list: Entry[], i: number): (Entry[]?, string?)
+    local out = copy(list)
+    local e = out[i]
+    if not e or not e.hand then
+        return nil, "Only weapon items have a hand"
+    end
+    local hand: Hand = e.hand == "off" and "off" or "main"
+    local to: Hand = hand == "main" and "off" or "main"
+    if to == "off" and mainOnly(e.id) then
+        return nil, "It only goes on the main hand"
+    end
+    local other = onHand(list, to)
+    if other then
+        local o = out[other]
+        if hand == "off" and mainOnly(o.id) then
+            return nil, "The main hand's item doesn't go on the off hand"
+        end
+        o.hand = hand
+    end
+    e.hand = to
+    return out
+end
+
+-- A list as saved or imported, made whole: only entries that are Forever's
+-- consumables, each once, one per hand, in the groups' order. The second
+-- answer counts what was left out.
+export function clean(raw: unknown): (Entry[], number)
+    local out: Entry[] = {}
+    local skipped = 0
+    if type(raw) ~= "table" then
+        return out, 0
+    end
+    for _, v in ipairs(raw :: unknown[]) do
+        local made = false
+        if type(v) == "table" then
+            local t = v :: { [string]: unknown }
+            local id, hand = t.id, t.hand
+            if type(id) == "number" then
+                local h: Hand? = nil
+                if hand == "main" then
+                    h = "main"
+                elseif hand == "off" then
+                    h = "off"
+                end
+                local longer = add(out, id :: number, nil, cleanWarn(t.warn), h)
+                if longer then
+                    out = longer
+                    made = true
+                end
+            end
+        end
+        if not made then
+            skipped += 1
+        end
+    end
+    return out, skipped
+end

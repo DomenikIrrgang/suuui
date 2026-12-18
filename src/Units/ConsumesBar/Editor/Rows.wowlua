@@ -1,0 +1,260 @@
+-- Units/ConsumesBar/Editor/Rows.wowlua
+-- The rows of the Consumes bar's list editor: an entry's row (grip, icon,
+-- name, its stats or its hand, when it warns, how many are in the bags,
+-- remove), a group's head, and the ghost a dragged row leaves on the cursor.
+
+import SuuUI from "/Core/API"
+import type Text, Icon, Border, SuuButton, Stepper from "/Core/API"
+import type ConsumesModule from "../../ConsumesBar"
+import * as list from "../List"
+import type Entry from "../List"
+import * as names from "../Names"
+
+local UI = SuuUI.UI
+
+export const WIDTH = 560
+export const ROW_H = 34
+-- where each column begins
+export const X_NAME = 46
+export const X_STATS = 226
+export const X_WARN = 356
+export const X_BAGS = 526
+
+-- The editor a row sits in.
+export interface RowEditor extends Frame
+    readonly m: ConsumesModule
+    function Tell(why: string?)
+    function StartDrag(row: EntryRow)
+    function StopDrag()
+    -- something let go over the list: an item from the bags
+    function Receive()
+end
+
+-- Two columns of three dots: the row drags.
+class Grip extends Frame
+    readonly dots: Texture[] = {}
+
+    constructor(parent: Frame)
+        super(nil, parent)
+        self:SetSize(10, 16)
+        for col = 0, 1 do
+            for row = 0, 2 do
+                local d = self:CreateTexture(nil, "OVERLAY")
+                UI.PaintFill(d, "ink-faint")
+                d:SetSize(2, 2)
+                d:SetPoint("TOPLEFT", 2 + col * 4, -(2 + row * 5))
+                self.dots[#self.dots + 1] = d
+            end
+        end
+    end
+
+    function Paint(token: string)
+        for _, d in ipairs(self.dots) do
+            UI.PaintFill(d, token)
+        end
+    end
+end
+
+class RemoveButton extends Button
+    readonly border: Border
+
+    constructor(parent: Frame, onClick: () -> ())
+        super(nil, parent)
+        self:SetSize(22, 22)
+        self.border = UI.Border(self, "gilt-line")
+        self.border:SetShown(false)
+        UI.Cross(self, 9, "ink-muted"):SetPoint("CENTER")
+        self:SetScript("OnEnter", function()
+            self.border:SetShown(true)
+        end)
+        self:SetScript("OnLeave", function()
+            self.border:SetShown(false)
+        end)
+        self:SetScript("OnClick", function()
+            onClick()
+        end)
+    end
+end
+
+-- A frame of the list takes an item dropped on it.
+export function takesDrops(f: Frame, editor: RowEditor)
+    f:EnableMouse(true)
+    f:SetScript("OnReceiveDrag", function()
+        editor:Receive()
+    end)
+    f:SetScript("OnMouseUp", function()
+        if GetCursorInfo() ~= nil then
+            editor:Receive()
+        end
+    end)
+end
+
+export class EntryRow extends Frame
+    readonly editor: RowEditor
+    readonly ground: Texture
+    readonly edge: Border
+    readonly grip: Grip
+    readonly icon: Icon
+    readonly name: Text
+    readonly stats: Text
+    readonly hand: SuuButton
+    readonly warn: Stepper
+    readonly never: Text
+    readonly bags: Text
+    readonly remove: RemoveButton
+    -- its place in the list
+    index: number = 0
+    entry: Entry? = nil
+
+    constructor(editor: RowEditor)
+        super(nil, editor)
+        self.editor = editor
+        self:SetSize(WIDTH, ROW_H)
+        self.ground = UI.Fill(self, "surface-sunk")
+        self.ground:SetAllPoints()
+        self.edge = UI.Border(self, "gilt-faint")
+        self.edge:SetShown(false)
+        self.grip = Grip.new(self)
+        self.grip:SetPoint("LEFT", 5, 0)
+        self.icon = UI.Icon(self, 22)
+        self.icon:SetPoint("LEFT", 19, 0)
+        self.name = UI.Text(self, "label", "ink")
+        self.name:SetPoint("LEFT", X_NAME, 0)
+        self.name:SetFixedWidth(X_STATS - X_NAME - 8)
+        self.name:SetJustifyH("LEFT")
+        self.stats = UI.Text(self, "caption", "gilt-text")
+        self.stats:SetPoint("LEFT", X_STATS, 0)
+        self.stats:SetFixedWidth(X_WARN - X_STATS - 8)
+        self.stats:SetJustifyH("LEFT")
+        self.hand = UI.Button(self, {
+            text = "Main hand",
+            width = 96,
+            onClick = function()
+                local _, why = editor.m:SwapHand(self.index)
+                editor:Tell(why)
+            end,
+        })
+        self.hand:SetPoint("LEFT", X_STATS, 0)
+        self.warn = UI.Stepper(self, {
+            min = list.WARN_MIN,
+            max = list.WARN_MAX,
+            step = 1,
+            unit = "min",
+            onChange = function(v: number)
+                editor.m:SetWarn(self.index, v * 60)
+            end,
+        })
+        self.warn:SetPoint("LEFT", X_WARN, 0)
+        self.never = UI.Text(self, "caption", "ink-faint")
+        self.never:SetPoint("LEFT", X_WARN + 8, 0)
+        self.never:SetValue("Cooldown only")
+        self.bags = UI.Text(self, "numeric", "ink-muted")
+        self.bags:SetPoint("RIGHT", self, "LEFT", X_BAGS, 0)
+        self.remove = RemoveButton.new(self, function()
+            local _, why = editor.m:RemoveEntry(self.index)
+            editor:Tell(why)
+        end)
+        self.remove:SetPoint("RIGHT", -4, 0)
+        takesDrops(self, editor)
+        self:RegisterForDrag("LeftButton")
+        self:SetScript("OnEnter", function()
+            self.edge:SetShown(true)
+            self.grip:Paint("ink-muted")
+        end)
+        self:SetScript("OnLeave", function()
+            self.edge:SetShown(false)
+            self.grip:Paint("ink-faint")
+        end)
+        self:SetScript("OnDragStart", function()
+            editor:StartDrag(self)
+        end)
+        self:SetScript("OnDragStop", function()
+            editor:StopDrag()
+        end)
+    end
+
+    function Fill(index: number, e: Entry, locked: boolean)
+        self.index, self.entry = index, e
+        self.icon:SetArt(names.itemIcon(e.id))
+        self.name:SetValue(names.itemName(e.id))
+        local hand = e.hand
+        self.hand:SetShown(hand ~= nil)
+        self.stats:SetShown(hand == nil)
+        if hand then
+            self.hand:SetLabel(list.handWord(hand))
+            self.hand:SetEnabledState(not locked)
+        else
+            self.stats:SetValue(names.statGroup(e.id))
+        end
+        local warn = list.warnOf(e)
+        self.warn:SetShown(warn > 0)
+        self.never:SetShown(warn == 0)
+        self.never:SetValue(list.groupOf(e.id) == "protection" and "Never missing" or "Cooldown only")
+        if warn > 0 then
+            self.warn:SetValue(math.floor(warn / 60 + 0.5))
+        end
+        self:Count(locked)
+    end
+
+    -- How many are in the bags now; the remove button away in a fight.
+    function Count(locked: boolean)
+        local e = self.entry
+        local n = e and C_Item.GetItemCount(e.id) or 0
+        self.bags:SetValue(n)
+        self.bags:SetColor(n > 0 and "ink-muted" or "ember-text")
+        self.remove:SetAlpha(locked and 0.35 or 1)
+        self.grip:SetAlpha(locked and 0.35 or 1)
+    end
+end
+
+-- A group's head: its name, what belongs in it, a rule.
+export class GroupHead extends Frame
+    readonly title: Text
+    readonly meta: Text
+
+    constructor(parent: Frame)
+        super(nil, parent)
+        self:SetSize(WIDTH, 22)
+        self.title = UI.Text(self, "label", "ink")
+        self.title:SetPoint("BOTTOMLEFT", 0, 4)
+        self.meta = UI.Text(self, "caption", "ink-faint")
+        self.meta:SetPoint("BOTTOMLEFT", self.title, "BOTTOMRIGHT", 8, 0)
+        local rule = UI.Fill(self, "gilt-faint")
+        rule:SetHeight(1)
+        rule:SetPoint("LEFT", self.meta, "RIGHT", 8, 0)
+        rule:SetPoint("RIGHT")
+    end
+
+    function Set(title: string, meta: string)
+        self.title:SetValue(title)
+        self.meta:SetValue(meta)
+    end
+end
+
+-- A dragged row on the cursor: its icon and name.
+export class RowGhost extends Frame
+    readonly icon: Icon
+    readonly name: Text
+
+    constructor()
+        super(nil, UIParent)
+        self:SetSize(240, 28)
+        self:SetFrameStrata("TOOLTIP")
+        self:SetAlpha(0.85)
+        self:EnableMouse(false)
+        UI.Fill(self, "surface"):SetAllPoints()
+        UI.Border(self, "arcane")
+        self.icon = UI.Icon(self, 22)
+        self.icon:SetPoint("LEFT", 3, 0)
+        self.name = UI.Text(self, "label", "ink")
+        self.name:SetPoint("LEFT", self.icon, "RIGHT", 8, 0)
+        self:Hide()
+    end
+
+    function Follow()
+        local x, y = GetCursorPosition()
+        local s = UIParent:GetEffectiveScale()
+        self:ClearAllPoints()
+        self:SetPoint("LEFT", UIParent, "BOTTOMLEFT", x / s + 12, y / s)
+    end
+end

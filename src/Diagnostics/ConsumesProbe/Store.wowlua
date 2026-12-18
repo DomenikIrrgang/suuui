@@ -1,0 +1,180 @@
+-- Diagnostics/ConsumesProbe/Store.wowlua
+-- The consumes probe's record (SuuUIProbe.consumes, saved on /reload) and
+-- the helpers its parts share: rings that keep the newest entries, values
+-- shown as text or "secret" (never kept when the game hides them), calls
+-- under pcall, the session's clock and its log.
+
+import isSecret from "wowlua:secret"
+import * as tbl from "wowlua:table"
+import * as DB from "/Core/DB"
+
+local field = tbl.field
+
+const LAYOUT = 1
+export const LOG_CAP = 300
+
+export type Snapshot = {
+    at: string,
+    t: string,
+    what: string,
+    combat: boolean,
+    instance: string,
+    auraRead: string,
+    auras: string[],
+    bySpell: { [string]: string },
+    enchant: string,
+    absorb: string,
+    counts: string,
+    cooldowns: string,
+    cdApis: { [string]: string },
+}
+export type Click = {
+    at: string,
+    t: number,
+    key: string,
+    attrs: string,
+    combat: boolean,
+    presses: string,
+    countBefore: string,
+    enchantBefore: string,
+    result?: string,
+}
+export type Lockdown = { at: string, fight: number, results: { [string]: string }, blocked?: number }
+export type ButtonInfo = { key: string, label: string, attrs: string }
+-- What the probe saves in SuuUIProbe.consumes.
+export type Store = {
+    layout: number,
+    sessions: string[],
+    armed: boolean,
+    api: { [string]: string },
+    apiScan: string[],
+    secrecy: { [string]: string },
+    bags: string[],
+    bar: ButtonInfo[],
+    engine: { [string]: string },
+    signal: { [string]: number },
+    snapshots: Snapshot[],
+    auraChanges: string[],
+    log: string[],
+    clicks: Click[],
+    lockdown: Lockdown[],
+    counts: { [string]: number },
+    fights: number,
+}
+
+export function fresh(): Store
+    return {
+        layout = LAYOUT,
+        sessions = {},
+        armed = false,
+        api = {},
+        apiScan = {},
+        secrecy = {},
+        bags = {},
+        bar = {},
+        engine = {},
+        signal = {},
+        snapshots = {},
+        auraChanges = {},
+        log = {},
+        clicks = {},
+        lockdown = {},
+        counts = {},
+        fights = 0,
+    }
+end
+
+export function store(): Store
+    local s = DB.probeData("consumes", fresh)
+    if s.layout ~= LAYOUT then
+        s = fresh()
+        DB.probe.consumes = s
+    end
+    return s
+end
+
+-- A ring: the newest `cap` kept.
+export function push<T>(list: T[], v: T, cap: number)
+    list[#list + 1] = v
+    while #list > cap do
+        table.remove(list, 1)
+    end
+end
+
+export function show(v: unknown): string
+    if isSecret(v) then
+        return "secret"
+    end
+    return tostring(v)
+end
+
+export function errText(msg: unknown): string
+    return (tostring(msg):gsub("^Interface\\[^:]*:%d+: ", ""):gsub("%s*\n%s*", " ")):sub(1, 140)
+end
+
+-- `fn(...)` protected: { ok, results… }, or { false, "missing" }.
+export function results(fn: unknown, ...: unknown): unknown[]
+    if type(fn) ~= "function" then
+        return { false, "missing" }
+    end
+    return { pcall(fn, ...) }
+end
+
+-- A value by its dotted path from the globals.
+export function resolve(path: string): unknown
+    local v: unknown = _G
+    for part in path:gmatch("[^%.]+") do
+        if type(v) ~= "table" then
+            return nil
+        end
+        v = field(v, part)
+    end
+    return v
+end
+
+-- A known number (not secret), or nil.
+export function num(v: unknown): number?
+    if type(v) == "number" and not isSecret(v) then
+        return v
+    end
+    return nil
+end
+
+local t0 = GetTime()
+export function since(): number
+    return GetTime() - t0
+end
+export function stamp(): string
+    return ("%.1f"):format(since())
+end
+
+export function log(line: string)
+    push(store().log, stamp() .. " " .. line, LOG_CAP)
+end
+
+export function inCombat(): boolean
+    return InCombatLockdown() and true or false
+end
+
+export function combatWord(): string
+    return inCombat() and "in combat" or "out of combat"
+end
+
+-- Each returned value's state, "readable 12" / "secret" / "nil": a call's
+-- returns in one line (`fn` under pcall).
+export function returns(fn: unknown, ...: unknown): string
+    local r = results(fn, ...)
+    if r[1] ~= true then
+        return r[2] == "missing" and "missing" or ("error: " .. errText(r[2]))
+    end
+    local parts: string[] = {}
+    for i = 2, math.max(#r, 2) do
+        parts[#parts + 1] = show(r[i])
+    end
+    return table.concat(parts, ", ")
+end
+
+-- Forget everything recorded.
+export function reset()
+    DB.probe.consumes = fresh()
+end

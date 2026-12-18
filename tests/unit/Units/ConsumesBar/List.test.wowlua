@@ -1,0 +1,169 @@
+-- Units/ConsumesBar/List: the list and every change to it, with real item
+-- IDs: the groups' order, adding (non-consumables, duplicates, hands),
+-- moving within a group, warn-at times, hands, and saved or imported data
+-- made whole.
+
+import test, expect, afterEach from "wowlua:test"
+import * as list from "/Units/ConsumesBar/List"
+import type Entry from "/Units/ConsumesBar/List"
+import expectNoErrors from "../../../helpers"
+
+const MONGOOSE = 13452
+const TITANS = 13510
+const WIZARD_OIL = 20748
+const DENSE_STONE = 12404
+const STAFF_SCROLL = 274947 -- main hand only
+const MAJOR_HEALING = 13446
+const HEALTHSTONE = 5512
+const FIRE_PROTECTION = 13457
+const HEARTHSTONE = 6948
+
+@afterEach
+local function noErrors()
+    expectNoErrors()
+end
+
+local function ids(l: Entry[]): number[]
+    local out: number[] = {}
+    for i, e in ipairs(l) do
+        out[i] = e.id
+    end
+    return out
+end
+
+local function built(...: number): Entry[]
+    local l: Entry[] = {}
+    for _, id in ipairs({ ... }) do
+        l = assert((list.add(l, id)))
+    end
+    return l
+end
+
+@test("each consumable has its group; other items have none")
+local function eachConsumableHasItsGroupCase()
+    expect(list.groupOf(TITANS)).toBe("buff")
+    expect(list.groupOf(WIZARD_OIL)).toBe("weapon")
+    expect(list.groupOf(HEALTHSTONE)).toBe("use")
+    expect(list.groupOf(FIRE_PROTECTION)).toBe("protection")
+    expect(list.groupOf(HEARTHSTONE)).toBeNil()
+end
+
+@test("items added in any order stand in the groups' order")
+local function itemsAddedInAnyOrderCase()
+    expect(ids(built(FIRE_PROTECTION, MAJOR_HEALING, WIZARD_OIL, TITANS, MONGOOSE))).toEqual({
+        TITANS,
+        MONGOOSE,
+        WIZARD_OIL,
+        MAJOR_HEALING,
+        FIRE_PROTECTION,
+    })
+end
+
+@test("an item is added at the place asked for, kept within its group")
+local function anItemIsAddedAtCase()
+    local l = built(TITANS, MAJOR_HEALING)
+    local first, at = list.add(l, MONGOOSE, 1)
+    expect(ids(assert(first))).toEqual({ MONGOOSE, TITANS, MAJOR_HEALING })
+    expect(at).toBe(1)
+    local far, place = list.add(l, MONGOOSE, 9)
+    expect(ids(assert(far))).toEqual({ TITANS, MONGOOSE, MAJOR_HEALING })
+    expect(place).toBe(2)
+    -- the list given stays as it was
+    expect(ids(l)).toEqual({ TITANS, MAJOR_HEALING })
+end
+
+@test("a non-consumable and a duplicate are refused with a reason")
+local function aNonConsumableAndACase()
+    local l = built(TITANS)
+    local none, _, why = list.add(l, HEARTHSTONE)
+    expect(none).toBeNil()
+    expect(why).toBe("Only consumables go on this bar")
+    expect(select(2, list.canAdd(l, TITANS))).toBe("Already on your bar")
+end
+
+@test("weapon items take the main hand, then the off hand, then none")
+local function weaponItemsTakeTheMainCase()
+    local l = built(WIZARD_OIL)
+    expect(l[1].hand).toBe("main")
+    l = assert((list.add(l, WIZARD_OIL)))
+    expect(l[2].hand).toBe("off")
+    expect(select(2, list.canAdd(l, DENSE_STONE))).toBe("Both hands have a button already")
+end
+
+@test("a main-hand-only item never goes on the off hand")
+local function aMainHandOnlyItemCase()
+    local l = built(WIZARD_OIL)
+    expect(select(2, list.canAdd(l, STAFF_SCROLL))).toBe("It only goes on the main hand, which has a button already")
+    local alone = built(STAFF_SCROLL)
+    local swapped, why = list.swapHand(alone, 1)
+    expect(swapped).toBeNil()
+    expect(why).toBe("It only goes on the main hand")
+    local both = assert((list.add(alone, WIZARD_OIL)))
+    expect((list.swapHand(both, 2))).toBeNil()
+end
+
+@test("changing a hand swaps with the item on the other one")
+local function changingAHandSwapsWithCase()
+    local l = assert((list.add(built(WIZARD_OIL), DENSE_STONE)))
+    local swapped = assert((list.swapHand(l, 1)))
+    expect(swapped[1].hand).toBe("off")
+    expect(swapped[2].hand).toBe("main")
+    expect((list.swapHand(built(TITANS), 1))).toBeNil()
+end
+
+@test("an entry moves within its group only")
+local function anEntryMovesWithinItsCase()
+    local l = built(TITANS, MONGOOSE, 9206, MAJOR_HEALING)
+    local a, at = list.move(l, 1, 3)
+    expect(ids(a)).toEqual({ MONGOOSE, TITANS, 9206, MAJOR_HEALING })
+    expect(at).toBe(2)
+    expect(ids((list.move(l, 3, 1)))).toEqual({ 9206, TITANS, MONGOOSE, MAJOR_HEALING })
+    expect(ids((list.move(l, 1, 99)))).toEqual({ MONGOOSE, 9206, TITANS, MAJOR_HEALING })
+    expect(ids((list.move(l, 4, 1)))).toEqual(ids(l))
+    expect(ids((list.move(l, 9, 1)))).toEqual(ids(l))
+end
+
+@test("a warn-at time is its own or its kind's; the default isn't kept")
+local function aWarnAtTimeIsCase()
+    local l = built(TITANS, MAJOR_HEALING)
+    expect(list.warnOf(l[1])).toBe(600)
+    expect(list.warnOf(l[2])).toBe(0)
+    l = list.setWarn(l, 1, 300)
+    expect(l[1].warn).toBe(300)
+    expect(list.warnOf(l[1])).toBe(300)
+    expect(list.setWarn(l, 1, 600)[1].warn).toBeNil()
+    expect(list.setWarn(l, 1, 7200)[1].warn).toBeNil()
+end
+
+@test("removing takes the entry out")
+local function removingTakesTheEntryOutCase()
+    expect(ids(list.remove(built(TITANS, MONGOOSE), 1))).toEqual({ MONGOOSE })
+    expect(ids(list.remove(built(TITANS), 5))).toEqual({ TITANS })
+end
+
+@test("broken saved data gives what is whole of it")
+local function brokenSavedDataGivesWhatCase()
+    expect((list.clean(nil))).toEqual({})
+    expect((list.clean("list"))).toEqual({})
+    local l, skipped = list.clean({
+        { id = MAJOR_HEALING, warn = "soon" },
+        "junk",
+        { id = "13452" },
+        { id = HEARTHSTONE },
+        { id = TITANS, warn = 300, hand = 7 },
+        { id = TITANS },
+        { id = WIZARD_OIL, hand = "off" },
+        { warn = 5 },
+    })
+    expect(l).toEqual({ { id = TITANS, warn = 300 }, { id = WIZARD_OIL, hand = "off" }, { id = MAJOR_HEALING } })
+    expect(skipped).toBe(5)
+end
+
+@test("the list holds no more than its limit")
+local function theListHoldsNoMoreCase()
+    local many: Entry[] = {}
+    for i = 1, list.MAX do
+        many[i] = { id = MONGOOSE }
+    end
+    expect(select(2, list.canAdd(many, TITANS))).toBe("The bar holds 48 consumables")
+end

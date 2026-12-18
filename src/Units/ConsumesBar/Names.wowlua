@@ -1,0 +1,233 @@
+-- Units/ConsumesBar/Names.wowlua
+-- The Consumes bar in words: an item's name and icon, its stats, the group
+-- of stats its chip shows, times, and the messages the bar and the editor
+-- share.
+
+import SuuUI from "/Core/API"
+import type ConsumableItem from "/Core/API"
+
+local Consumables = SuuUI.Consumables
+
+export const LOCKED = "In combat the bar can't change. Try again after the fight."
+-- a button whose item the client doesn't know yet
+const QUESTION = 134400
+
+const STATS: { [string]: string } = {
+    str = "Strength",
+    agi = "Agility",
+    sta = "Stamina",
+    int = "Intellect",
+    spi = "Spirit",
+    ["pct.sta"] = "Stamina",
+    health = "Health",
+    mana = "Mana",
+    armor = "Armor",
+    ["res.arcane"] = "Arcane resistance",
+    ["res.fire"] = "Fire resistance",
+    ["res.frost"] = "Frost resistance",
+    ["res.holy"] = "Holy resistance",
+    ["res.nature"] = "Nature resistance",
+    ["res.shadow"] = "Shadow resistance",
+    sp = "Spell power",
+    ["sp.physical"] = "Weapon damage",
+    ["sp.arcane"] = "Arcane damage",
+    ["sp.fire"] = "Fire damage",
+    ["sp.frost"] = "Frost damage",
+    ["sp.holy"] = "Holy damage",
+    ["sp.nature"] = "Nature damage",
+    ["sp.shadow"] = "Shadow damage",
+    ["sp.vs8"] = "Spell power against elementals",
+    heal = "Healing",
+    mp5 = "Mana regeneration",
+    manaregen = "Mana regeneration",
+    hp5 = "Health regeneration",
+    ap = "Attack power",
+    rap = "Ranged attack power",
+    ["ap.vs1"] = "Attack power against beasts",
+    ["rap.vs1"] = "Ranged attack power against beasts",
+    ["ap.vs4"] = "Attack power against elementals",
+    ["rap.vs4"] = "Ranged attack power against elementals",
+    crit = "Critical strike",
+    spellcrit = "Spell critical strike",
+    hit = "Hit",
+    spellhit = "Spell hit",
+    defense = "Defense",
+    dodge = "Dodge",
+    haste = "Haste",
+    dmgpct = "Damage",
+    speed = "Run speed",
+    swimspeed = "Swim speed",
+    xp = "Experience",
+    ["absorb.arcane"] = "Arcane damage absorbed",
+    ["absorb.fire"] = "Fire damage absorbed",
+    ["absorb.frost"] = "Frost damage absorbed",
+    ["absorb.holy"] = "Holy damage absorbed",
+    ["absorb.nature"] = "Nature damage absorbed",
+    ["absorb.shadow"] = "Shadow damage absorbed",
+    ["skill.356"] = "Fishing",
+    ["skill.2944"] = "Skill",
+}
+
+-- shorter in a chip and a subtitle
+const SHORT: { [string]: string } = {
+    crit = "Crit",
+    spellcrit = "Spell crit",
+    mp5 = "Mana regen",
+    manaregen = "Mana regen",
+    hp5 = "Health regen",
+    ["absorb.arcane"] = "Arcane protection",
+    ["absorb.fire"] = "Fire protection",
+    ["absorb.frost"] = "Frost protection",
+    ["absorb.holy"] = "Holy protection",
+    ["absorb.nature"] = "Nature protection",
+    ["absorb.shadow"] = "Shadow protection",
+}
+
+-- in percent
+const PERCENT: { [string]: boolean } = {
+    crit = true,
+    spellcrit = true,
+    hit = true,
+    spellhit = true,
+    dodge = true,
+    haste = true,
+    dmgpct = true,
+    speed = true,
+    swimspeed = true,
+    xp = true,
+    ["pct.sta"] = true,
+}
+
+const KINDS: { [string]: string } = {
+    flask = "Flask",
+    elixir = "Elixir",
+    scroll = "Scroll",
+    zanza = "Zanza potion",
+    food = "Food",
+    buff = "Buff",
+    weapon = "Weapon",
+    protection = "Protection",
+    potion = "Potion",
+    healthstone = "Healthstone",
+    managem = "Mana gem",
+    rune = "Rune",
+    bandage = "Bandage",
+}
+
+-- the order stats are told in
+const STAT_ORDER = {
+    "str", "agi", "sta", "pct.sta", "int", "spi", "ap", "rap", "sp", "heal", "crit", "spellcrit", "hit", "spellhit",
+    "haste", "dmgpct", "health", "mana", "mp5", "manaregen", "hp5", "armor", "defense", "dodge",
+}
+const STAT_PLACE: { [string]: number } = {}
+for i, k in ipairs(STAT_ORDER) do
+    STAT_PLACE[k] = i
+end
+
+export function kindName(kind: string): string
+    return KINDS[kind] or "Consumable"
+end
+
+-- A stat's name; nil for an effect without one (a proc, a dummy).
+export function statName(key: string): string?
+    return STATS[key]
+end
+
+-- "+25", "+2%".
+export function amount(key: string, n: number): string
+    local text = n == math.floor(n) and ("%d"):format(n) or ("%.1f"):format(n)
+    return "+" .. text .. (PERCENT[key] and "%" or "")
+end
+
+-- A list of stats in the order they are told.
+export function sortStats(keys: string[]): string[]
+    table.sort(keys, function(a: string, b: string): boolean
+        local x, y = STAT_PLACE[a] or 99, STAT_PLACE[b] or 99
+        if x ~= y then
+            return x < y
+        end
+        return a < b
+    end)
+    return keys
+end
+
+-- What an item is for, short: "Agility + Crit", "Fire protection",
+-- "Healthstone".
+export function statGroup(id: number): string
+    local item: ConsumableItem? = Consumables.Info(id)
+    if not item then
+        return "Consumable"
+    end
+    local keys: string[] = {}
+    local resists = 0
+    local stats = item.stats
+    for k in pairs(stats or {}) do
+        if k:find("^res%.") then
+            resists += 1
+        end
+        -- (an attack power for both, once)
+        local melee = k:match("^rap(.*)$")
+        if STATS[k] and not (melee and stats and stats["ap" .. melee]) then
+            keys[#keys + 1] = k
+        end
+    end
+    if resists > 3 then
+        return "All resistances"
+    end
+    if #keys == 0 then
+        return kindName(item.kind)
+    end
+    sortStats(keys)
+    local out: string[] = {}
+    for i = 1, math.min(2, #keys) do
+        local k = keys[i]
+        out[i] = SHORT[k] or STATS[k] or k
+    end
+    if #keys > 2 then
+        return ("%s + %d more"):format(out[1], #keys - 1)
+    end
+    return table.concat(out, " + ")
+end
+
+-- An item's name ("Item 13452" until the client has it).
+export function itemName(id: number): string
+    local name = C_Item.GetItemNameByID(id)
+    if type(name) == "string" and name ~= "" then
+        return name
+    end
+    return "Item " .. id
+end
+
+export function itemIcon(id: number): number
+    return C_Item.GetItemIconByID(id) or QUESTION
+end
+
+-- A buff's name and icon.
+export function spellName(id: number): string
+    return C_Spell.GetSpellName(id) or "another buff"
+end
+export function spellIcon(id: number): number
+    return (C_Spell.GetSpellTexture(id)) or QUESTION
+end
+
+-- A time left on a button: "1h", "48m", "3:40", "12".
+export function clock(seconds: number): string
+    local s = math.max(0, math.ceil(seconds))
+    if s >= 3600 then
+        return math.floor(s / 3600 + 0.5) .. "h"
+    elseif s >= 600 then
+        return math.floor(s / 60) .. "m"
+    elseif s >= 60 then
+        return ("%d:%02d"):format(math.floor(s / 60), s % 60)
+    end
+    return tostring(s)
+end
+
+-- A time in a sentence: "41 min", "12 s".
+export function span(seconds: number): string
+    local s = math.max(0, math.floor(seconds + 0.5))
+    if s >= 60 then
+        return math.floor(s / 60) .. " min"
+    end
+    return s .. " s"
+end

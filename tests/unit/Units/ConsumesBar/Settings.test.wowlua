@@ -1,0 +1,75 @@
+-- Units/ConsumesBar/Settings: Settings › Frames › Consumes bar: its groups
+-- and rows, the places' ticks only with "Only in certain places", the
+-- preview following the settings.
+
+import test, expect, beforeEach, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import * as settings from "/Core/Settings"
+import internal M from "/Units/ConsumesBar"
+import * as settingsPart from "/Units/ConsumesBar/Settings"
+import Preview from "/Units/ConsumesBar/Preview"
+import * as h from "./ConsumesHelpers"
+import newParent, testRow from "../../../helpers"
+
+@beforeEach
+local function setup()
+    h.defineItems()
+end
+
+@afterEach
+local function cleanup()
+    h.reset()
+end
+
+@test("the groups and rows")
+local function rows()
+    local s = settingsPart.section(M)
+    expect(s.label).toBe("Consumes bar")
+    expect(s.category).toBe("Frames")
+    local labels: string[] = {}
+    for _, g in ipairs(assert(s.groups)) do
+        for _, r in ipairs(g.rows) do
+            labels[#labels + 1] = (g.title or "") .. ": " .. (r.label or "")
+        end
+    end
+    expect(labels).toEqual({
+        "Where it shows: Show the bar",
+        "Where it shows: In dungeons",
+        "Where it shows: In raids",
+        "Where it shows: In battlegrounds",
+        "Where it shows: In a raid group",
+        "Your consumables: The list",
+        "Look: Button size",
+        "Look: Spacing",
+        "Look: Buttons per row",
+        "Look: Lines between kinds",
+        "Look: Time left on buffed buttons",
+    })
+end
+
+@test("the places are ticked only with \"Only in certain places\"")
+local function places()
+    local row = testRow(assert(settingsPart.section(M).groups)[1].rows[2])
+    expect((row.disabled())).toBe(true)
+    settings.set("consumes", "show", "places")
+    expect((row.disabled())).toBe(false)
+end
+
+@test("the list row builds the editor; the preview follows the look")
+local function live()
+    local s = settingsPart.section(M)
+    local row = testRow(assert(s.groups)[2].rows[1])
+    local parent = newParent(600, 600)
+    local editor = row.build(parent, function(_: unknown) end, assert(s.groups)[2].rows[1])
+    expect(editor:GetHeight() > 50).toBe(true)
+    h.listOf(h.TITANS, h.MONGOOSE)
+    local p = assert(s.preview)(newParent(320, 400)) :: Preview
+    expect(p.shownFaces).toBe(2)
+    settings.set("consumes", "size", 36)
+    expect(p.hosts[1]:GetWidth()).toBe(36)
+    h.listOf(h.TITANS)
+    mock.advanceTime(0.2)
+    expect(p.shownFaces).toBe(1)
+    -- the settings open again: the same one
+    expect(assert(s.preview)(newParent(320, 400))).toBe(p)
+end

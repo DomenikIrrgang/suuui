@@ -1,0 +1,177 @@
+-- Units/ConsumesBar/Editor: the list in the settings: its groups and rows,
+-- adding (the select, items dropped on it), reordering, hands, removing,
+-- warn-at times, the lock in a fight, the dialogs' buttons.
+
+import test, expect, beforeEach, afterEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+import internal M from "/Units/ConsumesBar"
+import ListEditor from "/Units/ConsumesBar/Editor"
+import * as dialogs from "/Units/ConsumesBar/Dialogs"
+import * as h from "./ConsumesHelpers"
+import newParent from "../../../helpers"
+
+const LOCKED = "In combat the bar can't change. Try again after the fight."
+
+@beforeEach
+local function setup()
+    h.defineItems()
+end
+
+@afterEach
+local function cleanup()
+    dialogs.close()
+    h.reset()
+end
+
+-- (no other editor hears what this one's test does: hidden after it)
+local function editor(): ListEditor
+    local e = ListEditor.new(newParent(600, 700), M)
+    e:SetPoint("TOPLEFT")
+    h.settle()
+    return e
+end
+
+local function rowNames(e: ListEditor): string[]
+    local out: string[] = {}
+    for _, r in ipairs(e.rows) do
+        if r:IsShown() then
+            out[#out + 1] = mock.textOf(r.name) or ""
+        end
+    end
+    return out
+end
+
+@test("the rows by group, with counts, warn-at times and hands")
+local function rows()
+    h.bags(h.MONGOOSE, 4)
+    h.listOf(h.MONGOOSE, h.WIZARD_OIL, h.MAJOR_HEALING, h.FIRE_PROTECTION)
+    local e = editor()
+    expect(rowNames(e)).toEqual({ "Test Mongoose Elixir", "Test Oil", "Test Major Healing", "Test Fire Protection" })
+    expect(assert(e.heads.buff):IsShown()).toBe(true)
+    expect(assert(e.heads.protection):IsShown()).toBe(true)
+    expect(mock.textOf(e.rows[1].stats)).toBe("Agility + Crit")
+    expect(mock.textOf(e.rows[1].bags)).toBe("4")
+    expect(e.rows[1].warn.value).toBe(5)
+    expect(e.rows[2].hand:IsShown()).toBe(true)
+    expect(e.rows[2].stats:IsShown()).toBe(false)
+    expect(e.rows[3].warn:IsShown()).toBe(false)
+    expect(mock.textOf(e.rows[3].never)).toBe("Cooldown only")
+    expect(mock.textOf(e.rows[4].never)).toBe("Never missing")
+    expect(e.lock:IsShown()).toBe(false)
+end
+
+@test("an empty list says so")
+local function empty()
+    local e = editor()
+    expect(e.none:IsShown()).toBe(true)
+    expect(e.exportButton:IsEnabled()).toBe(false)
+    expect(#rowNames(e)).toBe(0)
+end
+
+@test("Add: from the bags or by a search")
+local function add()
+    h.bags(h.MONGOOSE, 4)
+    local e = editor()
+    expect(e.add.options[1].value).toBe(h.MONGOOSE)
+    assert(e.add.onChange)(h.MONGOOSE)
+    h.settle()
+    expect(h.ids()).toEqual({ h.MONGOOSE })
+    expect(rowNames(e)).toEqual({ "Test Mongoose Elixir" })
+    expect(assert(assert(e.add.lookup)("titans"))[1].value).toBe(h.TITANS)
+    assert(e.add.onChange)(h.MONGOOSE)
+    expect(mock.textOf(e.lockText)).toBe("Already on your bar")
+    assert(e.add.onChange)(h.TITANS)
+    expect(e.lock:IsShown()).toBe(false)
+end
+
+@test("an item from the bags dropped on the list goes on it")
+local function drop()
+    h.bags(h.TITANS, 1, h.HEARTHSTONE, 1)
+    h.listOf(h.MONGOOSE)
+    local e = editor()
+    C_Container.PickupContainerItem(0, 1)
+    mock.script(e.rows[1], "OnReceiveDrag")
+    expect(h.ids()).toEqual({ h.MONGOOSE, h.TITANS })
+    expect(GetCursorInfo()).toBeNil()
+    C_Container.PickupContainerItem(0, 2)
+    mock.script(e, "OnMouseUp", "LeftButton")
+    expect(mock.textOf(e.lockText)).toBe("Only consumables go on this bar")
+    expect(#h.ids()).toBe(2)
+end
+
+@test("a row dragged takes its new place in its group")
+local function drag()
+    h.listOf(h.TITANS, h.MONGOOSE, h.GREATER_AGILITY, h.MAJOR_HEALING)
+    local e = editor()
+    local s = e:GetEffectiveScale()
+    local function over(i: number, part: number)
+        local r = e.rows[i]
+        local top, bottom = assert(r:GetTop()), assert(r:GetBottom())
+        mock.setCursorPosition(200, (bottom + (top - bottom) * part) * s)
+        mock.advanceFrames(1)
+    end
+    over(1, 0.5)
+    mock.script(e.rows[1], "OnDragStart", "LeftButton")
+    expect(e.ghost:IsShown()).toBe(true)
+    over(3, 0.2)
+    expect(e.line:IsShown()).toBe(true)
+    mock.script(e.rows[1], "OnDragStop")
+    expect(h.ids()).toEqual({ h.MONGOOSE, h.GREATER_AGILITY, h.TITANS, h.MAJOR_HEALING })
+    expect(e.ghost:IsShown()).toBe(false)
+    -- past another group: its own group's end
+    mock.script(e.rows[1], "OnDragStart", "LeftButton")
+    over(4, 0.1)
+    mock.script(e.rows[1], "OnDragStop")
+    expect(h.ids()).toEqual({ h.GREATER_AGILITY, h.TITANS, h.MONGOOSE, h.MAJOR_HEALING })
+end
+
+@test("the hand, the warn-at time and removing")
+local function change()
+    h.listOf(h.MONGOOSE, h.WIZARD_OIL)
+    local e = editor()
+    mock.click(e.rows[2].hand)
+    h.settle()
+    expect(M:List()[2].hand).toBe("off")
+    expect(mock.textOf(e.rows[2].hand.label)).toBe("Off hand")
+    mock.click(e.rows[1].warn.plus)
+    expect(M:List()[1].warn).toBe(360)
+    mock.click(e.rows[1].remove)
+    h.settle()
+    expect(h.ids()).toEqual({ h.WIZARD_OIL })
+    expect(rowNames(e)).toEqual({ "Test Oil" })
+end
+
+@test("in a fight the list is locked and says so; warn-at times still change")
+local function fight()
+    h.listOf(h.MONGOOSE, h.TITANS)
+    local e = editor()
+    mock.player:enterCombat()
+    h.settle()
+    expect(e.lock:IsShown()).toBe(true)
+    expect(mock.textOf(e.lockText)).toBe(LOCKED .. " Warn-at times still change.")
+    mock.click(e.rows[1].remove)
+    mock.script(e.rows[1], "OnDragStart", "LeftButton")
+    expect(e.ghost:IsShown()).toBe(false)
+    mock.script(e.rows[1], "OnDragStop")
+    expect(h.ids()).toEqual({ h.MONGOOSE, h.TITANS })
+    expect(e.importButton:IsEnabled()).toBe(false)
+    mock.click(e.rows[1].warn.minus)
+    expect(M:List()[1].warn).toBe(240)
+    mock.player:leaveCombat()
+    h.settle()
+    expect(e.lock:IsShown()).toBe(false)
+end
+
+@test("the bags change: the counts follow; the dialogs open from here")
+local function follow()
+    h.listOf(h.MONGOOSE)
+    local e = editor()
+    expect(mock.textOf(e.rows[1].bags)).toBe("0")
+    h.bags(h.MONGOOSE, 9)
+    expect(mock.textOf(e.rows[1].bags)).toBe("9")
+    mock.click(e.exportButton)
+    expect(assert((dialogs.shown())):IsShown()).toBe(true)
+    dialogs.close()
+    mock.click(e.importButton)
+    expect(assert((select(2, dialogs.shown()))):IsShown()).toBe(true)
+end
