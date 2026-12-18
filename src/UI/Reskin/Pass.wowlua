@@ -14,6 +14,7 @@ import hook, hookScript from "wowlua:hooks"
 import tokens as T from "/Core/Tokens"
 import * as fonts from "/Core/Fonts"
 import * as draw from "/UI/Draw"
+import * as dress from "/UI/Dress"
 import * as secret from "wowlua:secret"
 import * as errors from "wowlua:errors"
 import * as tbl from "wowlua:table"
@@ -515,7 +516,9 @@ local function dialogBox(c: Frame)
     draw.paintFill(bg, "surface-sunk")
     bg:SetAllPoints()
     markArt(bg)
-    draw.border(c, "gilt-line")
+    local edge = draw.border(c, "gilt-line")
+    -- (0.52) a theme's dress: the box a "field", as a popup's edit box
+    dress.register(c, "field", nil, nil, nil, { ground = bg, border = edge })
     -- the text inside: the box is its field already (no second edge)
     local function walk(fr: Frame, depth: number)
         if depth > 4 then
@@ -565,9 +568,13 @@ export function reskinDialog(given: unknown)
         local ground = draw.fill(panel, "surface-glass")
         ground:SetAllPoints()
         draw.pattern(ground, "surface-pattern")
-        draw.border(panel, "gilt-line", { texture = "border" })
+        local edge = draw.border(panel, "gilt-line", { texture = "border" })
         draw.shadow(panel, "shadow-panel")
-        draw.ornament(panel, 7, "corner", "gilt"):SetPoint("CENTER", panel, "TOPLEFT", 0, 0)
+        local corner = draw.ornament(panel, 7, "corner", "gilt")
+        corner:SetPoint("CENTER", panel, "TOPLEFT", 0, 0)
+        -- (0.52) a theme's dress for the frames that aren't windows: a frame of
+        -- its own in place of the ground and edge
+        dress.register(panel, "panel", nil, nil, nil, { ground = ground, border = edge, corner = corner })
         local closeButton = tbl.field(f, "CloseButton")
         for _, c in ipairs(frames.children(f)) do
             local kind = c:GetObjectType()
@@ -602,7 +609,10 @@ export function reskinDialog(given: unknown)
                     border:SetShown(false)
                     cross:SetColor("ink-muted")
                 end)
-            elseif kind == "Frame" or kind == "ScrollFrame" then
+            elseif (kind == "Frame" or kind == "ScrollFrame") and not isOwn(c) then
+                -- (not SuuUI's own panel above: as the text's box it came
+                -- out sunk and square over a theme's round frame, found in
+                -- game 2026-12-16 on the guild's information editor)
                 if (c:GetWidth() or 0) > 100 and (c:GetHeight() or 0) > 40 then
                     dialogBox(c)
                 end

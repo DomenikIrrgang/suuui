@@ -148,7 +148,7 @@ local function darker()
     expect(assert(colorsOf("oled")["surface-glass"])[4]).toBe(1)
 end
 
-@test("no theme of SuuUI's changes a signal or game colour")
+@test("no theme of SuuUI's changes a signal or game colour (but Pink Cat's class and reaction colours, a fifth toward pastels)")
 local function signals()
     local signal: { [string]: boolean } = {}
     for _, name in ipairs({ "arcane", "ember", "amber", "fel", "ward", "on-signal", "unit-fill-low" }) do
@@ -161,7 +161,11 @@ local function signals()
                     name:find("^reaction%-") or
                     name:find("^quality%-") or
                     name:find("^mark%-")
-                if signal[name] or game then
+                -- (asked 2026-12-15: Pink Cat's bars brighter, the class and
+                -- reaction colours leaning a fifth toward pastels, each still
+                -- its own hue: pinkcatBarColours below)
+                local leaned = id == "pinkcat" and (name:find("^class%-") or name:find("^reaction%-"))
+                if signal[name] or (game and not leaned) then
                     error(
                         `{id} changes {name}`
                     )
@@ -285,6 +289,13 @@ local function over(top: number[], ground: number[]): number[]
     return { top[1] * a + ground[1] * (1 - a), top[2] * a + ground[2] * (1 - a), top[3] * a + ground[3] * (1 - a) }
 end
 
+@test("Pink Cat is called Cozy Kitties - Pink (asked 2026-12-17), its id kept so a saved choice still finds it")
+local function pinkcatName()
+    expect(theme("pinkcat").name).toBe("Cozy Kitties - Pink")
+    expect(themes.get("pinkcat")).toBe(theme("pinkcat"))
+    expectNoErrors()
+end
+
 @test("Pink Cat: every glyph and texture it names is a file SuuUI ships")
 local function pinkcatFiles()
     local t = theme("pinkcat")
@@ -315,9 +326,15 @@ local function pinkcatFiles()
         expect(tex:GetTextureFilePath()).toBe(file)
     end
     table.sort(tokens)
-    -- every texture token but geometry and the game's own signs
+    -- every texture token but geometry and the game's own signs, and
+    -- (2026-12-13) the edge and the divider, SuuUI's solid line and plain
+    -- divider (a window's own frame is its dress's shell), and the grounds'
+    -- pattern (every frame a night ground of its own: no paws)
     local kept: { [string]: boolean } = {}
     for _, token in ipairs({
+        "border",
+        "divider",
+        "surface-pattern",
         "glow",
         "raid-markers",
         "circle-fill",
@@ -339,6 +356,21 @@ local function pinkcatFiles()
     end
     table.sort(all)
     expect(tokens).toEqual(all)
+    expectNoErrors()
+end
+
+@test("Pink Cat: the windows and the chat wear a frame of their own and the lights, the cat only on main windows")
+local function pinkcatWindows()
+    local t = theme("pinkcat")
+    for _, name in ipairs({ "window", "chat" }) do
+        local kind = assert(t.dress[name])
+        expect(kind.shell).toBeTruthy()
+        local g = assert(kind.garland)
+        expect(g.rider).toBeTruthy()
+        -- (no lights over a short popup)
+        expect((g.minHeight or 0) >= 120).toBe(true)
+        expect(kind.header).toBeNil()
+    end
     expectNoErrors()
 end
 
@@ -364,11 +396,13 @@ end
     -- fills against their ground
     { "unit-fill", "surface-sunk", 3.05 },
     { "fel-incoming", "surface-sunk", 3.25 }, -- (SuuUI's own: 3.29)
+    -- (the power colours a fifth into the plum since 2026-12-15, asked: the
+    -- bars glared against the world; each still past 3:1, a bar's need)
     { "focus", "track", 4.2 },
     { "progress-fill", "track", 3.9 },
-    { "mana", "track", 4.2 },
+    { "mana", "track", 4.1 },
     { "rage", "track", 3.36 },
-    { "energy", "track", 9.5 },
+    { "energy", "track", 7.6 },
     -- a panel's 1px edge keeps SuuUI's (2.18:1, 1.8:1)
     { "gilt-line", "surface", 2.15 },
     { "gilt-hairline", "surface", 1.78 },
@@ -440,6 +474,33 @@ local function pinkcatPower()
     expect(rage[1] > rage[2] and rage[1] > rage[3]).toBe(true)
 end
 
+@test("Pink Cat: XP pink, rested XP gold, reputation lilac: apart and bright on the track")
+local function pinkcatProgress()
+    -- (asked 2026-12-15)
+    close(rgb(colorsOf("pinkcat")["xp-normal"]), { 0xE4 / 255, 0x8D / 255, 0xBA / 255 }, 3)
+    close(rgb(colorsOf("pinkcat")["xp-rested"]), { 0xE8 / 255, 0xC2 / 255, 0x6E / 255 }, 3)
+    local names = { "xp-normal", "xp-rested", "progress-fill" }
+    local track = pinkcat("track")
+    for i = 1, #names do
+        local a = pinkcat(names[i])
+        local r = ratio(over(a, track), rgb(track))
+        if r < 3 then
+            error(`{names[i]} on track: {string.format("%.2f", r)}:1, under 3:1`)
+        end
+        for j = i + 1, #names do
+            local b = pinkcat(names[j])
+            local d = math.abs(hue(a[1], a[2], a[3]) - hue(b[1], b[2], b[3]))
+            if math.min(d, 2 * math.pi - d) < math.rad(25) then
+                error(`{names[i]} and {names[j]} are too close`)
+            end
+        end
+    end
+    -- the run of rest left: the rested gold, paler
+    local rested, run = pinkcat("xp-rested"), pinkcat("xp-rested-run")
+    close(rgb(run), rgb(rested), 6)
+    expect(run[4]).toBeCloseTo(0x73 / 255, 3)
+end
+
 @test("Pink Cat: a little more room, within the design's ranges")
 local function pinkcatRoom()
     local t = theme("pinkcat")
@@ -473,7 +534,8 @@ local function pinkcatRoundTrip()
     draw.skinBar(bar, "health-bar")
     local plate = CreateFrame("StatusBar", nil, parent)
     draw.skinBar(plate, "plate-health-bar")
-    -- (0.39) a window's ground, corner, jewel, mark and divider
+    -- (0.39) a window's ground, corner, jewel, mark and divider (2026-12-13:
+    -- Pink Cat's divider SuuUI's plain line, its heart jewel kept)
     local ground = draw.fill(parent, "surface-glass")
     draw.pattern(ground, "surface-pattern")
     local corner = draw.ornament(parent, 7, "corner")
@@ -484,12 +546,13 @@ local function pinkcatRoundTrip()
     themes.apply()
     expect(themes.appliedTheme()).toBe("pinkcat")
     expect(plate:GetStatusBarTexture():GetTextureFilePath()).toBe(fileOf(cat.textures["plate-health-bar"]))
-    expect(assert(draw.patternOf(ground)):GetTextureFilePath()).toBe(fileOf(cat.textures["surface-pattern"]))
+    -- (2026-12-13: no paws in the grounds)
+    expect(draw.patternOf(ground)).toBeNil()
     expect(corner:GetTextureFilePath()).toBe(fileOf(cat.textures.corner))
     expect(corner:GetRotation()).toBeCloseTo(0, 4)
     expect(jewel:GetTextureFilePath()).toBe(fileOf(cat.textures.jewel))
     expect(mark:GetTextureFilePath()).toBe(fileOf(cat.textures.mark))
-    expect(draw.dividerStrips(divider)).never.toBeNil()
+    expect(draw.dividerStrips(divider)).toBeNil()
     close(rgb(T.color.ink), { 1, 0xF4 / 255, 0xE8 / 255 }, 6)
     expect(T.glyph.bag).toBe(catBag)
     expect(T.glyph.flag).toBe(before.flag)
@@ -873,8 +936,10 @@ local function raidFonts()
 end
 
 --------------------------------------------------------------------------------
--- Pink Cat's dress (asked 2026-11-14): ribbon round the corners, bows,
--- pearls, sparkles; the minimap's cat ears, small ears on the unit frames
+-- Pink Cat's dress (asked 2026-12-13, in place of 2026-11-14's ribbons):
+-- the windows' and the chat's own round frame, stars, the lights' glow,
+-- the fairy lights and the sleeping cat, sparkles beside them; the
+-- minimap's cat ears, small ears on the unit frames
 --------------------------------------------------------------------------------
 
 local function playing(t: Texture): boolean
@@ -886,20 +951,21 @@ local function playing(t: Texture): boolean
     return false
 end
 
-@test("Pink Cat: every dress file it names ships, on all four kinds of frame")
+@test("Pink Cat: every dress file it names ships, on the windows, the chat and the minimap")
 local function pinkcatDressFiles()
     local t = theme("pinkcat")
     local tex = newParent():CreateTexture()
-    local function ships(file: string)
+    local function ships(file: string?)
+        if not file then
+            return
+        end
         tex:SetTexture(file)
         expect(tex:GetTextureFilePath()).toBe(file)
     end
-    for _, kind in ipairs({ "window", "chat", "minimap", "unit" }) do
+    for _, kind in ipairs({ "window", "chat", "minimap" }) do
         local k = assert(t.dress[kind], kind)
         expect(#(k.pieces or {}) > 0).toBe(true)
-        if k.header then
-            ships(k.header)
-        end
+        ships(k.header)
         for _, p in ipairs(k.pieces or {}) do
             ships(p.file)
         end
@@ -908,64 +974,222 @@ local function pinkcatDressFiles()
             -- (the sparkles in their own colours: white with a pink one)
             expect(k.motes.color).toBeNil()
         end
+        ships(k.shell and k.shell.file)
+        local g = k.garland
+        if g then
+            ships(g.wire)
+            ships(g.pin)
+            for _, b in ipairs(g.bulbs) do
+                ships(b)
+            end
+            ships(g.rider and g.rider.file)
+            ships(g.rider and g.rider.puff and g.rider.puff.file)
+        end
     end
-    expect(assert(t.dress.window).header).toBeTruthy()
     expect(assert(t.dress.window).motes).toBeTruthy()
     expect(assert(t.dress.minimap).motes).toBeTruthy()
+    -- (asked 2026-12-15) no paws on the minimap's corners: its rim's moon
+    -- and stars
+    expect(assert(t.dress.minimap).ornaments).toBe(false)
 end
 
-@test(
-    "Pink Cat: the ribbon wraps all four corners of the windows and chat, at most 4 px past the edges, a bow over each top one"
-)
-local function pinkcatCorners()
+@test("Pink Cat: the lights hang corner to corner over the top; the cat sits on it, clear of the title")
+local function pinkcatLights()
     local t = theme("pinkcat")
     for _, kind in ipairs({ "window", "chat" }) do
-        local corners: { [string]: boolean } = {}
-        local bows: { [string]: boolean } = {}
-        local wrapsAt: number? = nil
-        for i, p in ipairs(assert(t.dress[kind]).pieces or {}) do
-            if p.span then
-                -- (the pearls, along the top between the corners)
-                expect(p.point).toBe("TOP")
-                expect(reach(p) <= 5).toBe(true)
-                expect((p.x or 0) >= 36).toBe(true)
-            elseif p.sway then
-                -- a bow: after (in front of) the ribbon, small, its middle
-                -- within a px of a top corner, swaying a little
-                expect(i > assert(wrapsAt)).toBe(true)
-                expect(p.point == "TOPLEFT" or p.point == "TOPRIGHT").toBe(true)
-                expect(math.abs(p.x or 0) - (p.w or 0) / 2 <= 0).toBe(true)
-                expect((p.w or 0) <= 16 and (p.h or 0) <= 12).toBe(true)
-                expect(p.sway <= 8).toBe(true)
-                bows[p.point] = true
-            else
-                wrapsAt = i
-                expect(p.w).toBe(48)
-                expect(p.h).toBe(48)
-                expect(reach(p)).toBe(4)
-                corners[p.point] = true
+        local k = assert(t.dress[kind])
+        -- the ground pieces (the glow, the stars) in front of the frame's
+        -- own ground, nothing in front of the window's content
+        for _, p in ipairs(k.pieces or {}) do
+            expect(p.layer).toBe("ground")
+        end
+        local g = assert(k.garland)
+        -- (the lights a little lower in each swag's middle, over the top's
+        -- first 20 px: the title stays clear)
+        expect((g.sag or 0) + 12 <= 20).toBe(true)
+        expect(g.pin).toBeTruthy()
+        -- the cat: on the top, only its tail down into the window
+        local r = assert(g.rider)
+        expect(r.y > 0).toBe(true)
+        -- (the cat in its file's top 50 of 80 px, the rest clear)
+        expect(r.h * 50 / 80 - r.y <= 24).toBe(true)
+        local puff = assert(r.puff)
+        expect(puff.y > 0).toBe(true)
+        -- the shell: its corners hold its round corners and its glow
+        local sh = assert(k.shell)
+        expect(sh.edge < sh.corner).toBe(true)
+    end
+end
+
+@test("Pink Cat: every frame that isn't a window, the typing box and the action buttons in the windows' look")
+local function pinkcatRest()
+    local t = theme("pinkcat")
+    local tex = newParent():CreateTexture()
+    local function ships(file: string)
+        tex:SetTexture(file)
+        expect(tex:GetTextureFilePath()).toBe(file)
+    end
+    local window = assert(assert(t.dress.window).shell)
+    for _, kind in ipairs({ "panel", "field" }) do
+        local k = assert(t.dress[kind], kind)
+        local sh = assert(k.shell)
+        ships(sh.file)
+        -- small: its corners (round, the glow past the edge) in a third of
+        -- a one-line tooltip's height each, smaller than a window's
+        expect(sh.corner - sh.edge <= 10).toBe(true)
+        expect(sh.corner < window.corner).toBe(true)
+        -- nothing else on them: no lights, stars or sparkles near combat
+        expect(k.garland).toBeNil()
+        expect(k.motes).toBeNil()
+        expect(#(k.pieces or {})).toBe(0)
+    end
+    local round = assert(assert(t.dress.button).round)
+    ships(round.mask)
+    ships(assert(round.edge))
+end
+
+@test("(0.52) Pink Cat: the windows, the notifications and the meters see-through, the chat, menus and tooltips solid; the banners' ground as see-through")
+local function pinkcatSeeThrough()
+    local t = theme("pinkcat")
+    local tex = newParent():CreateTexture()
+    local function file(kind: string): string
+        local sh = assert(assert(t.dress[kind], kind).shell, kind)
+        tex:SetTexture(sh.file)
+        expect(tex:GetTextureFilePath()).toBe(sh.file)
+        return sh.file:match("[^\\]+$") or ""
+    end
+    expect(file("window")).toBe("ShellGlass.tga")
+    expect(file("note")).toBe("PanelShellGlass.tga")
+    -- (asked 2026-12-15: the threat and damage meters as see-through as the
+    -- windows)
+    expect(file("meter")).toBe("PanelShellGlass.tga")
+    expect(file("chat")).toBe("Shell.tga")
+    expect(file("panel")).toBe("PanelShell.tga")
+    -- the notifications' frame the small frames' shape
+    local note, panel = assert(assert(t.dress.note).shell), assert(assert(t.dress.panel).shell)
+    expect({ note.size, note.corner, note.edge }).toEqual({ panel.size, panel.corner, panel.edge })
+    local meter = assert(assert(t.dress.meter).shell)
+    expect({ meter.size, meter.corner, meter.edge }).toEqual({ panel.size, panel.corner, panel.edge })
+    -- (tools/pinkcat_art.py's GLASS: a tad, text still on a dark ground)
+    expect(assert(t.dress.banner).glass).toBe(0.85)
+end
+
+@test("(0.52) Pink Cat: the player's and the target's frames and the nameplates SuuUI's own: no pink glow round them to muddle a dispellable debuff's")
+local function pinkcatUnitDress()
+    local t = theme("pinkcat")
+    expect(t.dress.unit).toBeNil()
+    expect(t.dress.plate).toBeNil()
+end
+
+@test("(0.52) Pink Cat: a different cat on each main window (the twilight ginger the rest's), every file shipped")
+local function pinkcatCats()
+    local rider = assert(assert(assert(theme("pinkcat").dress.window).garland).rider)
+    local tex = newParent():CreateTexture()
+    local seen: { [string]: boolean } = { [rider.file] = true }
+    local count = 0
+    for _, file in pairs(rider.files or {}) do
+        tex:SetTexture(file)
+        expect(tex:GetTextureFilePath()).toBe(file)
+        expect(seen[file]).toBeNil()
+        seen[file] = true
+        count += 1
+    end
+    expect(count).toBe(9)
+    local files = rider.files or {}
+    for _, name in ipairs({ "bags", "bank", "character", "settings", "talents", "legacy", "ledger", "collections", "gamemenu" }) do
+        expect(files[name]).never.toBeNil()
+    end
+    -- (Professions: the twilight ginger, the first cat)
+    expect(files.professions).toBeNil()
+    -- (the game menu's bigger, off its corner; the files square, a power of two)
+    expect(assert(rider.at).gamemenu).toEqual({ swag = 2, scale = 1.25 })
+    expect({ rider.w, rider.h }).toEqual({ 80, 80 })
+    expect((rider.file:find("PinkCat\\Cat.tga", 1, true))).never.toBeNil()
+end
+
+@test("(0.52) Pink Cat: the health and power bars a starlit night (sparkles under a soft glaze), the other thin bars a quieter star line, the cast bars satin, the aura drains keep their beans")
+local function pinkcatStarBars()
+    local CATDIR = "Interface\\AddOns\\SuuUI\\Media\\Textures\\Themes\\PinkCat\\"
+    local textures = theme("pinkcat").textures or {}
+    local tex = newParent():CreateTexture()
+    local function tile(token: string): ThemeTile
+        local t = textures[token]
+        assert(type(t) == "table", token)
+        return t :: ThemeTile
+    end
+    local want: { { token: string, file: string, height: number } } = {
+        { token = "health-bar", file = "StarBar.tga", height = 32 },
+        { token = "plate-health-bar", file = "StarPlate.tga", height = 20 },
+        { token = "power-bar", file = "StarPower.tga", height = 16 },
+        { token = "cast-bar", file = "CastBar.tga", height = 16 },
+        { token = "plate-cast-bar", file = "PlateBar.tga", height = 20 },
+        { token = "bar", file = "StarLine.tga", height = 16 },
+        { token = "aura-drain", file = "BeanBar.tga", height = 16 },
+    }
+    for _, w in ipairs(want) do
+        local t = tile(w.token)
+        expect(t.file).toBe(CATDIR .. w.file)
+        expect(t.height).toBe(w.height)
+        tex:SetTexture(t.file)
+        expect(tex:GetTextureFilePath()).toBe(t.file)
+    end
+    -- (the paw trail is gone from every bar)
+    for _, v in pairs(textures) do
+        expect((fileOf(v) or ""):find("PawBar", 1, true)).toBeNil()
+    end
+    expectNoErrors()
+end
+
+@test("(0.52) Pink Cat: the class, reaction and power colours a fifth of the way to pastels, on the bars a fifth into the plum; the classes as far apart as the game's")
+local function pinkcatBarColours()
+    local cat = theme("pinkcat")
+    expect(cat.tone).toEqual({ mix = 0.8, deep = 0.83 })
+    local colors = cat.colors :: ThemeColors
+    -- (tools/pinkcat_art.py --palette)
+    local want: { [string]: string } = {
+        ["class-warrior"] = "#CDA57B",
+        ["class-paladin"] = "#F292BC",
+        ["class-hunter"] = "#B0D77D",
+        ["class-rogue"] = "#F9F175",
+        ["class-priest"] = "#F6F2F6",
+        ["class-shaman"] = "#2F81E5",
+        ["class-mage"] = "#73CBEC",
+        ["class-warlock"] = "#9C8DCE",
+        ["class-druid"] = "#FF8A39",
+        ["reaction-hostile"] = "#FE4737",
+        ["reaction-neutral"] = "#F8F940",
+        ["reaction-friendly"] = "#4DFA46",
+        ["mana"] = "#7A7ACF",
+        ["rage"] = "#BB5163",
+        ["energy"] = "#C6B477",
+        ["focus"] = "#BD795B",
+    }
+    for token, h in pairs(want) do
+        close(assert(colors[token]), hex(h), 3)
+    end
+    -- every two classes still apart: no pair closer than the game's own
+    -- closest (warrior and druid) by more than a little
+    local function nearest(of: (string) -> number[]): number
+        local best = math.huge
+        for i = 1, #CLASSES do
+            for j = i + 1, #CLASSES do
+                local a, b = of(CLASSES[i]), of(CLASSES[j])
+                best = math.min(best, math.sqrt((a[1] - b[1]) ^ 2 + (a[2] - b[2]) ^ 2 + (a[3] - b[3]) ^ 2))
             end
         end
-        for _, point in ipairs({ "TOPLEFT", "TOPRIGHT", "BOTTOMLEFT", "BOTTOMRIGHT" }) do
-            expect(corners[point]).toBe(true)
-        end
-        expect(bows.TOPLEFT and bows.TOPRIGHT).toBe(true)
+        return best
     end
+    local theirs = nearest(function(c: string): number[]
+        return assert(colors["class-" .. c:lower()])
+    end)
+    local game = nearest(function(c: string): number[]
+        return assert((T.color :: { [string]: number[] })["class-" .. c:lower()])
+    end)
+    expect(theirs >= game * 0.8).toBe(true)
+    expectNoErrors()
 end
 
-@test("Pink Cat: the unit frames' art stays small: a cat's ears over the frame's top, nothing over its bar")
-local function pinkcatUnitDress()
-    local pieces = assert(theme("pinkcat").dress.unit).pieces or {}
-    expect(#pieces).toBe(1)
-    for _, p in ipairs(pieces) do
-        expect((p.w or 0) <= 28 and (p.h or 0) <= 12).toBe(true)
-        -- (its foot at most 1 px down into the frame)
-        expect((p.y or 0) - (p.h or 0) >= -1).toBe(true)
-        expect((p.y or 0) <= 12).toBe(true)
-    end
-end
-
-@test("Pink Cat: bows and ears sway and sparkles drift; with Reduce motion all of it keeps still and no sparkles come")
+@test("Pink Cat: lights twinkle and sparkles drift; with Reduce motion all of it keeps still and no sparkles come")
 local function pinkcatMotion()
     local parent = newParent()
     local win = CreateFrame("Frame", nil, parent)
@@ -976,33 +1200,29 @@ local function pinkcatMotion()
     head:SetPoint("TOPRIGHT")
     head:SetHeight(30)
     dress.register(win, "window", head, "BOTTOM")
-    local unit = CreateFrame("Frame", nil, parent)
-    unit:SetSize(300, 30)
-    unit:SetPoint("TOP")
-    dress.register(unit, "unit")
     settings.setAccount("theme", "pinkcat")
     themes.apply()
     local kinds = theme("pinkcat").dress
     local pieces, motes, header = dress.wornBy(win)
     local want = assert(kinds.window).pieces or {}
     expect(#pieces).toBe(#want)
-    expect(#motes).toBe(6)
-    expect(header).toBeTruthy()
-    for i, p in ipairs(want) do
+    -- (beside the window's sides: four on a window this tall)
+    expect(#motes).toBe(4)
+    expect(header).toBeNil()
+    for i in ipairs(want) do
         expect(pieces[i]:IsShown()).toBe(true)
-        -- (the bows sway; the ribbon and the pearls keep still)
-        expect(playing(pieces[i])).toBe(p.sway ~= nil)
+        -- (the stars and the glow keep still)
+        expect(playing(pieces[i])).toBe(false)
     end
     for _, m in ipairs(motes) do
         expect(playing(m)).toBe(true)
     end
-    local ears = dress.wornBy(unit)
-    expect(#ears).toBe(1)
-    expect(playing(ears[1])).toBe(true)
-    -- (the bow in front of the ribbon it's tied on)
-    local _, ribbonLevel = pieces[2]:GetDrawLayer()
-    local _, bowLevel = pieces[#pieces]:GetDrawLayer()
-    expect(bowLevel > ribbonLevel).toBe(true)
+    local _, garland = dress.partsOf(win)
+    local _, lights = assert(garland):Shown()
+    expect(#lights).toBe(8)
+    for _, b in ipairs(lights) do
+        expect(playing(b)).toBe(true)
+    end
     reduceMotion(true)
     themes.apply()
     pieces, motes = dress.wornBy(win)
@@ -1011,9 +1231,11 @@ local function pinkcatMotion()
     for _, t in ipairs(pieces) do
         expect(t:IsShown()).toBe(true)
         expect(playing(t)).toBe(false)
-        expect(t:GetRotation()).toBeCloseTo(0, 4)
     end
-    ears = dress.wornBy(unit)
-    expect(playing(ears[1])).toBe(false)
+    _, lights = assert(garland):Shown()
+    expect(#lights).toBe(8)
+    for _, b in ipairs(lights) do
+        expect(playing(b)).toBe(false)
+    end
     expectNoErrors()
 end

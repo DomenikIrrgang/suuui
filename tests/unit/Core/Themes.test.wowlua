@@ -128,6 +128,31 @@ local function reactionHealth()
     expect(themes.reactionHealth()).toBe(true)
 end
 
+@test("(0.52) tone: SuuUI's (55%, 75%) unless the theme gives its own; a half tone keeps SuuUI's other share; wrong ones are errors")
+local function toneSetting()
+    expect({ themes.tone() }).toEqual({ 0.55, 0.75 })
+    themes.register({ id = "test-tone", tone = { mix = 1, deep = 0.83 } })
+    themes.register({ id = "test-tone-half", tone = { deep = 0.9 } })
+    use("test-tone")
+    expect({ themes.tone() }).toEqual({ 1, 0.83 })
+    use("test-tone-half")
+    expect({ themes.tone() }).toEqual({ 0.55, 0.9 })
+    use(nil)
+    expect({ themes.tone() }).toEqual({ 0.55, 0.75 })
+    for _, case in ipairs({
+        { "orange", "test-tone-bad's tone is { mix (0.1 to 1), deep (0 to 1) }" },
+        { { mix = 0 }, "test-tone-bad's tone.mix is a share from 0.1 to 1, not 0" },
+        { { deep = 2 }, "test-tone-bad's tone.deep is a share from 0 to 1, not 2" },
+        { { hue = 1 }, "test-tone-bad's tone has no hue (mix, deep)" },
+    }) do
+        expect(function()
+            local given: unknown = { id = "test-tone-bad", tone = case[1] }
+            themes.register(given :: themes.ThemeDef)
+        end).toThrow("SuuUI.RegisterTheme: " .. tostring(case[2]))
+    end
+    expect(themes.get("test-tone-bad")).toBeNil()
+end
+
 @test("a registered theme is listed and found; its name defaults to its id")
 local function register()
     local n = #themes.all()

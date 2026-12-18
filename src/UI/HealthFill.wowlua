@@ -6,7 +6,9 @@
 -- unit-fill-tapped-stripe, following the fill as it drains, gone with the
 -- look: untagged, a plate reused); or, with class colours on, a
 -- player's class colour toned as the damage meter's class bars (55% over
--- surface-sunk, the deep end at 75% of it), so ink names stay readable. NPCs
+-- surface-sunk, the deep end at 75% of it), so ink names stay readable; a
+-- theme's `tone` (0.52) sets both shares (Pink Cat: the colour as it is,
+-- its star art keeping it from glaring). NPCs
 -- keep the theme's fill, or, with "NPC reaction colours" on (asked
 -- 2026-11-12, off by default), their reaction's colour toned the same way:
 -- hostile red, neutral yellow, friendly green (reaction-*), wherever a unit
@@ -33,10 +35,10 @@
 -- /suu probe identity, 2026-12-06) can't name a token: the game gives its
 -- colour (C_ClassColor.GetClassColor takes the secret token) and paints it
 -- (SetVertexColor takes the secret numbers; SetGradient doesn't), so the
--- toning is done in layers: the fill in the colour at 55% over a
--- surface-sunk layer under it, and a black shade over it from 25% at its
--- left end to none at its right for the deep end, the same arithmetic the
--- readable look does. The game's class colours are the ones the theme's
+-- toning is done in layers: the fill in the colour at the tone's mix over a
+-- surface-sunk layer under it, and a black shade over it from 1 - deep at
+-- its left end to none at its right for the deep end, the same arithmetic
+-- the readable look does. The game's class colours are the ones the theme's
 -- class tokens hold.
 
 import * as secret from "wowlua:secret"
@@ -57,14 +59,13 @@ local secretColors: { [Texture]: ColorMixin } = setmetatable({}, { __mode = "k" 
 type Layers = { under: Texture, shade: Texture }
 local layers: { [Texture]: Layers } = setmetatable({}, { __mode = "k" })
 
--- (the share of the colour over surface-sunk; the damage meter's)
-local SHARE = 0.55
-local DEEP = 0.75
-
+-- (the share of the colour over surface-sunk and the deep end's: the
+-- theme's tone, SuuUI's the damage meter's 55% and 75%)
 local function toned(token: string): (number, number, number)
     local r, g, b = draw.rgba(token)
     local sr, sg, sb = draw.rgba("surface-sunk")
-    return r * SHARE + sr * (1 - SHARE), g * SHARE + sg * (1 - SHARE), b * SHARE + sb * (1 - SHARE)
+    local mix = themes.tone()
+    return r * mix + sr * (1 - mix), g * mix + sg * (1 - mix), b * mix + sb * (1 - mix)
 end
 
 -- Class colours on (the setting, else the theme)?
@@ -114,8 +115,9 @@ local function fillColors(look: string | false | nil): (number, number, number, 
         r1, g1, b1 = draw.rgba("unit-fill-tapped-deep")
         r2, g2, b2 = draw.rgba("unit-fill-tapped")
     elseif look and ownColor(look) then
+        local _, deep = themes.tone()
         r2, g2, b2 = toned(look)
-        r1, g1, b1 = r2 * DEEP, g2 * DEEP, b2 * DEEP
+        r1, g1, b1 = r2 * deep, g2 * deep, b2 * deep
     else
         r1, g1, b1 = draw.rgba("unit-fill-deep")
         r2, g2, b2 = draw.rgba("unit-fill")
@@ -129,12 +131,14 @@ local function drawFill(tex: Texture)
     if look == SECRET_CLASS then
         local c = secretColors[tex]
         if c and extra and byClass() then
+            local mix, deep = themes.tone()
             extra.under:SetVertexColor(draw.rgba("surface-sunk"))
             extra.under:Show()
+            extra.shade:SetGradient("HORIZONTAL", CreateColor(0, 0, 0, 1 - deep), CreateColor(0, 0, 0, 0))
             extra.shade:Show()
             -- (the gradient white, the colour the vertices' own)
             tex:SetGradient("HORIZONTAL", CreateColor(1, 1, 1, 1), CreateColor(1, 1, 1, 1))
-            tex:SetVertexColor(c.r, c.g, c.b, SHARE)
+            tex:SetVertexColor(c.r, c.g, c.b, mix)
             return
         end
         -- (class colours off: the fill)
@@ -161,7 +165,6 @@ local function makeLayers(bar: StatusBar): Layers
         t:SetColorTexture(1, 1, 1, 1)
         t:Hide()
     end
-    shade:SetGradient("HORIZONTAL", CreateColor(0, 0, 0, 1 - DEEP), CreateColor(0, 0, 0, 0))
     return { under = under, shade = shade }
 end
 
@@ -247,8 +250,9 @@ end
 
 -- The colours a class look draws now (tests): the deep end, then the fill.
 export function classColors(token: string): (number, number, number, number, number, number)
+    local _, deep = themes.tone()
     local r, g, b = toned(token)
-    return r * DEEP, g * DEEP, b * DEEP, r, g, b
+    return r * deep, g * deep, b * deep, r, g, b
 end
 
 -- The colours a health bar's fill draws now (tests): the deep end, then the
@@ -286,8 +290,8 @@ local function drawCast(tex: Texture)
 end
 
 -- Paints your cast bar's or swing timer's fill (asked 2026-11-14): your
--- class colour toned as class-coloured health (55% over surface-sunk, the
--- deep end at 75%), or the theme's cast-fill-deep to cast-fill (the pale
+-- class colour toned as class-coloured health (the theme's tone: 55% over
+-- surface-sunk, the deep end at 75%, SuuUI's), or the theme's cast-fill-deep to cast-fill (the pale
 -- gradient it had before); a theme or the setting changing repaints it.
 export function paintCast(tex: Texture)
     draw.bind(tex, drawCast)

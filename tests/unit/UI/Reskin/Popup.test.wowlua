@@ -4,12 +4,15 @@
 import test, expect, afterEach from "wowlua:test"
 import * as mock from "wowlua:mock"
 import reskinPopup from "/UI/Reskin/Popup"
+import internal popups from "/UI/Reskin/Popup"
 import internal sameColor from "/UI/Reskin/Pass"
-import expectNoErrors from "../../../helpers"
+import * as dress from "/UI/Dress"
+import expectNoErrors, useTheme from "../../../helpers"
 import resetHost, PopupParts from "./ReskinHelpers"
 
 @afterEach
 local function cleanup()
+    useTheme(nil)
     resetHost()
     expectNoErrors()
 end
@@ -53,4 +56,40 @@ local function popup()
     local r, g, b = text:GetTextColor()
     expect({ r, g, b }).toEqual({ r0, g0, b0 })
     reskinPopup(nil)
+end
+
+@test("(0.52) under Pink Cat the popup wears the menus' round frame, its edit box the typing box's, at the popup's own size")
+local function popupDress()
+    StaticPopupDialogs[POPUP] = {
+        text = "Set the note for %s",
+        button1 = ACCEPT,
+        button2 = CANCEL,
+        hasEditBox = true,
+        timeout = 0,
+        whileDead = true,
+        hideOnEscape = true,
+    }
+    local dialog = assert(StaticPopup_Show(POPUP, "Tamsin Ashford") :: PopupParts?)
+    reskinPopup(dialog)
+    local st = assert(popups[dialog])
+    local panel = assert(st.skins[dialog])
+    local edit = assert(st.skins[assert(dialog.EditBox)])
+    -- (asked 2026-12-15: not more compact than the game's popup) the frame
+    -- round the popup's own size
+    expect(panel:GetWidth()).toBe(dialog:GetWidth())
+    expect(panel:GetHeight()).toBe(dialog:GetHeight())
+    useTheme("pinkcat")
+    local shell = dress.partsOf(panel)
+    expect(assert(shell):IsWorn()).toBe(true)
+    expect((assert(assert(shell).parts[1]:GetTextureFilePath()):match("[^\\]+$"))).toBe("PanelShell.tga")
+    -- the square ground and edge under it hidden
+    expect(panel.fill:GetAlpha()).toBe(0)
+    local field = dress.partsOf(edit)
+    expect(assert(field):IsWorn()).toBe(true)
+    expect((assert(assert(field).parts[1]:GetTextureFilePath()):match("[^\\]+$"))).toBe("FieldShell.tga")
+    useTheme(nil)
+    expect(assert(shell):IsWorn()).toBe(false)
+    expect(panel.fill:GetAlpha()).toBe(1)
+    StaticPopup_Hide(POPUP)
+    expect(dialog).never.toBeShown()
 end

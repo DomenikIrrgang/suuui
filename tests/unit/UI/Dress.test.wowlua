@@ -1,17 +1,53 @@
 -- UI/Dress: a theme's art on SuuUI's frames (0.40): pieces at a point, along
 -- an edge and over the whole frame, in front and behind, header art down to
 -- the head, swaying pieces and drifting motes (still with reduced motion),
--- off again with SuuUI's own look; RegisterTheme's checks of a dress.
+-- off again with SuuUI's own look; RegisterTheme's checks of a dress;
+-- (0.52) a shell in place of a frame's own ground and edge, a garland of
+-- lights (its rider on a featured frame), ground pieces, motes along the
+-- edges.
 
 import test, expect, afterEach, cases from "wowlua:test"
+import * as mock from "wowlua:mock"
 import * as themes from "/Core/Themes"
 import * as dress from "/UI/Dress"
 import panel from "/UI/Panel"
+import * as draw from "/UI/Draw"
 import expectNoErrors, newParent, useTheme from "../../helpers"
 import reduceMotion from "./PrimitivesHelpers"
 
 const ART = "Interface\\AddOns\\SuuUI\\Media\\Textures\\Themes\\Stranglethorn\\"
 const THEME = "test-dress"
+const CAT = "Interface\\AddOns\\SuuUI\\Media\\Textures\\Themes\\PinkCat\\"
+const NIGHT = "test-dress-night"
+
+-- (0.52) A frame of its own, a ground piece, lights with a rider, motes
+-- along the edges.
+local function night()
+    if themes.get(NIGHT) then
+        return
+    end
+    local kind = {
+        shell = { file = CAT .. "Shell.tga", size = 64, corner = 30, edge = 16 },
+        pieces = { { file = CAT .. "Glow.tga", point = "CENTER", fill = true, layer = "ground" } },
+        garland = {
+            wire = CAT .. "Wire.tga",
+            bulbs = { CAT .. "BulbPink.tga" },
+            pin = CAT .. "CornerPaw.tga",
+            minHeight = 140,
+            rider = { file = CAT .. "Cat.tga", w = 76, h = 50, x = -62, y = 27 },
+        },
+        motes = { file = CAT .. "Sparkle.tga", count = 4, size = 10, edges = true },
+    }
+    themes.register({
+        id = NIGHT,
+        dress = {
+            window = kind,
+            chat = kind,
+            panel = { shell = { file = CAT .. "PanelShell.tga", size = 40, corner = 18, edge = 8 } },
+            button = { round = { mask = CAT .. "ButtonMask.tga", edge = CAT .. "ButtonEdge.tga" } },
+        },
+    })
+end
 
 local function jungle()
     if themes.get(THEME) then
@@ -277,4 +313,403 @@ local function fillSize()
         dress = { minimap = { pieces = { { file = ART .. "RuinsRing.tga", point = "CENTER", fill = true } } } },
     })
     expect(#(assert(t.dress.minimap).pieces or {})).toBe(1)
+end
+
+@test("(0.52) a shell takes the place of a panel's own ground, edge and corner, and gives them back")
+local function shelled()
+    night()
+    local p = panel(newParent(), { title = "Night", width = 320, height = 220, ornament = true })
+    useTheme(NIGHT)
+    local shell = assert((dress.partsOf(p)))
+    expect(shell:IsWorn()).toBe(true)
+    expect(p.bg:GetAlpha()).toBe(0)
+    expect(p.border.top:IsShown()).toBe(false)
+    expect(assert(p.ornTL):GetAlpha()).toBe(0)
+    useTheme(THEME)
+    expect(shell:IsWorn()).toBe(false)
+    expect(p.bg:GetAlpha()).toBe(1)
+    expect(p.border.top:IsShown()).toBe(true)
+    useTheme(nil)
+    expect(p.bg:GetAlpha()).toBe(1)
+    expectNoErrors()
+end
+
+@test("(0.52) a ground piece sits on the frame over its ground, under the rest of it")
+local function ground()
+    night()
+    useTheme(NIGHT)
+    local f = window()
+    local glow = dress.wornBy(f)[1]
+    expect(glow:GetParent()).toBe(f)
+    local layer, sub = glow:GetDrawLayer()
+    expect(layer).toBe("BACKGROUND")
+    expect(sub).toBe(2)
+    expectNoErrors()
+end
+
+@test("(0.52) the garland's rider sits only on a featured panel; the lights follow its width")
+local function featured()
+    night()
+    useTheme(NIGHT)
+    local plain = panel(newParent(), { title = "Plain", width = 320, height = 220 })
+    local main = panel(newParent(900, 400), { title = "Main", width = 320, height = 220, featured = true })
+    -- (sized after it's made, placed after that: hung again with its rect,
+    -- which comes a frame later)
+    main:SetPoint("CENTER")
+    mock.advanceFrames(1)
+    local _, g1 = dress.partsOf(plain)
+    local _, g2 = dress.partsOf(main)
+    local _, _, _, cat1 = assert(g1):Shown()
+    local wires, _, _, cat2 = assert(g2):Shown()
+    expect(cat1).toBeNil()
+    expect(cat2).toBeTruthy()
+    expect(#wires).toBe(2)
+    main:SetWidth(720)
+    mock.advanceFrames(1)
+    wires = assert(g2):Shown()
+    expect(#wires).toBe(5)
+    expectNoErrors()
+end
+
+@test("(0.52) motes along the edges: beside the frame's left and right, two on a short one")
+local function edges()
+    night()
+    useTheme(NIGHT)
+    local f = window()
+    local _, motes = dress.wornBy(f)
+    expect(#motes).toBe(4)
+    local m = motes[1]
+    expect((m:GetLeft() + m:GetRight()) / 2).toBeCloseTo(f:GetRight() + 8, 3)
+    local left = motes[2]
+    expect((left:GetLeft() + left:GetRight()) / 2).toBeCloseTo(f:GetLeft() - 8, 3)
+    f:SetHeight(120)
+    mock.advanceFrames(1)
+    _, motes = dress.wornBy(f)
+    expect(#motes).toBe(2)
+    expectNoErrors()
+end
+
+@test("(0.52) RegisterTheme checks a shell and a garland and says what's wrong")
+@cases({
+    { { window = { shell = { file = "x", size = 64, corner = 40, edge = 4 } } }, "shell is { file, size" },
+    { { window = { shell = { file = "x", size = 64, corner = 20, edge = 30 } } }, "shell is { file, size" },
+    { { window = { shell = { size = 64, corner = 20, edge = 4 } } }, "shell is { file, size" },
+    { { window = { garland = { bulbs = { "x" } } } }, "garland is { wire, bulbs" },
+    { { window = { garland = { wire = "x", bulbs = {} } } }, "garland is { wire, bulbs" },
+    { { window = { garland = { wire = "x", bulbs = { 5 } } } }, "garland.bulbs are file paths" },
+    { { window = { garland = { wire = "x", bulbs = { "x" }, span = 0 } } }, "garland.span is a number" },
+    { { window = { garland = { wire = "x", bulbs = { "x" }, pin = 5 } } }, "garland.pin needs a file path" },
+    { { window = { garland = { wire = "x", bulbs = { "x" }, pinColor = "puce" } } }, "pinColor is a colour token" },
+    { { window = { garland = { wire = "x", bulbs = { "x" }, rider = { file = "x" } } } }, "garland.rider is" },
+    {
+        {
+            window = {
+                garland = { wire = "x", bulbs = { "x" }, rider = { file = "x", w = 1, h = 1, x = 0, y = 0, puff = {} } },
+            },
+        },
+        "rider.puff is",
+    },
+})
+local function checksNight(given: unknown, says: string)
+    local ok, err = pcall(themes.register, { id = "test-dress-bad-night", dress = given })
+    expect(ok).toBe(false)
+    expect(tostring(err):find(says, 1, true) ~= nil).toBe(true)
+end
+
+@test("(0.52) a panel without a title is a \"panel\": its own small frame hides the ground, the edges and both corners")
+local function smallFrames()
+    night()
+    local tip = panel(newParent(), { width = 200, height = 60, ornament = true })
+    local dock = panel(newParent(), { width = 300, height = 40, anchor = true })
+    useTheme(NIGHT)
+    local shell = assert((dress.partsOf(tip)))
+    expect(shell:IsWorn()).toBe(true)
+    expect(shell.parts[1]:GetTextureFilePath()).toBe(CAT .. "PanelShell.tga")
+    expect(tip.bg:GetAlpha()).toBe(0)
+    expect(assert(tip.ornTL):GetAlpha()).toBe(0)
+    -- the dock: its inner rings and its second corner too
+    expect(assert((dress.partsOf(dock))):IsWorn()).toBe(true)
+    expect(assert(dock.ring).top:IsShown()).toBe(false)
+    expect(assert(dock.ring2).top:IsShown()).toBe(false)
+    expect(assert(dock.ornBR):GetAlpha()).toBe(0)
+    -- (nothing hangs over it: no lights, no motes)
+    local _, garland = dress.partsOf(tip)
+    expect(garland).toBeNil()
+    useTheme(nil)
+    expect(tip.bg:GetAlpha()).toBe(1)
+    expect(assert(dock.ring).top:IsShown()).toBe(true)
+    expect(assert(dock.ornBR):GetAlpha()).toBe(1)
+    expectNoErrors()
+end
+
+@test("(0.52) a frame registered again as another kind takes off what it wore before")
+local function again()
+    night()
+    useTheme(NIGHT)
+    local p = panel(newParent(), { width = 320, height = 220, ornament = true })
+    local small = assert((dress.partsOf(p)))
+    expect(small:IsWorn()).toBe(true)
+    -- (the settings window: an untitled panel dressed as a window)
+    dress.register(p, "window", nil, nil, nil, { ground = p.bg, border = p.border, corner = p.ornTL })
+    local big = assert((dress.partsOf(p)))
+    expect(big ~= small).toBe(true)
+    expect(small.parts[1]:IsShown()).toBe(false)
+    expect(big.parts[1]:IsShown()).toBe(true)
+    expect(big.parts[1]:GetTextureFilePath()).toBe(CAT .. "Shell.tga")
+    -- the panel's own art still hidden under the new shell
+    expect(p.bg:GetAlpha()).toBe(0)
+    useTheme(nil)
+    expect(p.bg:GetAlpha()).toBe(1)
+    expectNoErrors()
+end
+
+@test("(0.52) a \"button\" takes the theme's round corners and gives them back")
+local function rounds()
+    night()
+    local b = CreateFrame("Frame", nil, newParent())
+    b:SetSize(36, 36)
+    local art = b:CreateTexture()
+    art:SetAllPoints()
+    local edge = draw.border(b, "gilt-hairline")
+    dress.register(b, "button", nil, nil, nil, { round = { border = edge, masked = { art } } })
+    expect(dress.roundOf(b)).toBeNil()
+    useTheme(NIGHT)
+    local r = assert(dress.roundOf(b))
+    expect(r:IsWorn()).toBe(true)
+    expect(art:GetNumMaskTextures()).toBe(1)
+    expect(edge.top:IsShown()).toBe(false)
+    useTheme(nil)
+    expect(r:IsWorn()).toBe(false)
+    expect(art:GetNumMaskTextures()).toBe(0)
+    expect(edge.top:IsShown()).toBe(true)
+    expectNoErrors()
+end
+
+@test("(0.52) RegisterTheme takes the kinds panel, field and button, and checks round corners")
+@cases({
+    { { button = { round = { edge = "x" } } }, "round is { mask, edge }" },
+    { { button = { round = { mask = "x", edge = 5 } } }, "round is { mask, edge }" },
+    { { button = { round = 5 } }, "round is { mask, edge }" },
+    { { tooltip = { shell = { file = "x", size = 40, corner = 18, edge = 8 } } }, "panel, field, button" },
+})
+local function checksRound(given: unknown, says: string)
+    local ok, err = pcall(themes.register, { id = "test-dress-bad-round", dress = given })
+    expect(ok).toBe(false)
+    expect(tostring(err):find(says, 1, true) ~= nil).toBe(true)
+end
+
+@test("(0.52) a frame scaled up, told its art's scale: its frame, stars, lights and sparkles at their usual size")
+local function scaled()
+    local f = CreateFrame("Frame", nil, newParent(1600, 1000))
+    f:SetSize(400, 300)
+    f:SetPoint("CENTER")
+    f:SetScale(2)
+    -- (the box in the frame's units, as the enlarged map's edge)
+    local box = CreateFrame("Frame", nil, f)
+    box:SetAllPoints(f)
+    dress.register(f, "window", nil, nil, box)
+    useTheme("pinkcat")
+    local unit = assert(f:GetParent()):GetEffectiveScale()
+    local function wide(r: Region): number
+        return r:GetWidth() * r:GetEffectiveScale() / unit
+    end
+    local function high(r: Region): number
+        return r:GetHeight() * r:GetEffectiveScale() / unit
+    end
+    local function x(r: Region, right: boolean?): number
+        return (right and r:GetRight() or r:GetLeft()) * r:GetEffectiveScale() / unit
+    end
+    local shell, garland = dress.partsOf(f)
+    local corner = assert(shell).parts[1]
+    -- not told: twice its size
+    expect(wide(corner)).toBeCloseTo(60, 2)
+    dress.scaleArt(f, 0.5)
+    expect(wide(corner)).toBeCloseTo(30, 2)
+    -- 16 px past the box
+    expect(x(corner)).toBeCloseTo(x(box) - 16, 2)
+    local _, bulbs = assert(garland):Shown()
+    expect(wide(bulbs[1])).toBeCloseTo(16, 2)
+    -- the lights corner to corner of its 800 px: six swags of about 140
+    expect(#bulbs).toBe(6 * 4)
+    expect(x(box, true) - x(bulbs[#bulbs], true) < 140 * 0.25).toBe(true)
+    local pieces, motes = dress.wornBy(f)
+    expect(wide(motes[1])).toBeCloseTo(10, 2)
+    -- the stars 80 px high, repeated every 512 px along the 800 px top
+    local stars = pieces[2]
+    expect(stars:GetTextureFilePath()).toBe(CAT .. "Stars.tga")
+    expect(high(stars)).toBeCloseTo(80, 2)
+    local _, _, _, _, urx = stars:GetTexCoord()
+    expect(urx).toBeCloseTo(800 / 512, 3)
+    expect(stars:GetHorizTile()).toBe(false)
+    -- told 1 again: the frame's own units
+    dress.scaleArt(f, 1)
+    expect(wide(corner)).toBeCloseTo(60, 2)
+    expect(stars:GetHorizTile()).toBe(true)
+    useTheme(nil)
+    expectNoErrors()
+end
+
+@test("(0.52) a banner's ground at its kind's glass (no shell over it), times its own opacity; back after; a notification and a meter without a \"note\" or \"meter\" in the theme dressed as a \"panel\"")
+local function glassAndNote()
+    night()
+    if not themes.get("test-dress-glass") then
+        themes.register({
+            id = "test-dress-glass",
+            dress = {
+                panel = { shell = { file = CAT .. "PanelShell.tga", size = 40, corner = 18, edge = 8 } },
+                banner = { glass = 0.8 },
+            },
+        })
+    end
+    local banner = CreateFrame("Frame", nil, newParent(300, 100))
+    banner:SetSize(200, 60)
+    local ground = banner:CreateTexture(nil, "BACKGROUND")
+    ground:SetAllPoints()
+    dress.register(banner, "banner", nil, nil, nil, { ground = ground })
+    local note = CreateFrame("Frame", nil, newParent(300, 100))
+    note:SetSize(200, 60)
+    local noteGround = note:CreateTexture(nil, "BACKGROUND")
+    noteGround:SetAllPoints()
+    dress.register(note, "note", nil, nil, nil, { ground = noteGround })
+    local meter = CreateFrame("Frame", nil, newParent(300, 100))
+    meter:SetSize(200, 120)
+    local meterGround = meter:CreateTexture(nil, "BACKGROUND")
+    meterGround:SetAllPoints()
+    dress.register(meter, "meter", nil, nil, nil, { ground = meterGround })
+    useTheme("test-dress-glass")
+    expect(ground:GetAlpha()).toBeCloseTo(0.8, 2)
+    -- (the window's own opacity setting: times the glass)
+    dress.groundAlpha(banner, 0.5)
+    expect(ground:GetAlpha()).toBeCloseTo(0.4, 2)
+    dress.groundAlpha(banner, 1)
+    -- the notification: the theme's "panel" frame
+    local shell = assert((dress.partsOf(note)))
+    expect(shell:IsWorn()).toBe(true)
+    expect(shell.parts[1]:GetTextureFilePath()).toBe(CAT .. "PanelShell.tga")
+    expect(noteGround:GetAlpha()).toBe(0)
+    -- the meter: the same
+    local meterShell = assert((dress.partsOf(meter)))
+    expect(meterShell:IsWorn()).toBe(true)
+    expect(meterShell.parts[1]:GetTextureFilePath()).toBe(CAT .. "PanelShell.tga")
+    expect(meterGround:GetAlpha()).toBe(0)
+    -- NIGHT has no banner, note or meter: the banner as it is, the
+    -- notification and the meter its panel
+    useTheme(NIGHT)
+    expect(ground:GetAlpha()).toBeCloseTo(1, 2)
+    expect(shell:IsWorn()).toBe(true)
+    expect(meterShell:IsWorn()).toBe(true)
+    useTheme(nil)
+    expect(ground:GetAlpha()).toBeCloseTo(1, 2)
+    expect(shell:IsWorn()).toBe(false)
+    expect(noteGround:GetAlpha()).toBe(1)
+    expect(meterShell:IsWorn()).toBe(false)
+    expect(meterGround:GetAlpha()).toBe(1)
+    expectNoErrors()
+end
+
+@test("(0.52) RegisterTheme checks a garland's snug string")
+@cases({
+    { { window = { garland = { wire = "x", bulbs = { "x" }, snug = { wire = "x" } } } }, "garland.snug is { wire, sag }" },
+    { { window = { garland = { wire = "x", bulbs = { "x" }, snug = { sag = 3 } } } }, "garland.snug is { wire, sag }" },
+    { { banner = { glass = 2 } }, "dress.banner.glass is an opacity from 0 to 1" },
+    {
+        { window = { garland = { wire = "x", bulbs = { "x" }, rider = { file = "x", w = 9, h = 9, x = 0, y = 0, files = { bags = 3 } } } } },
+        "rider.files is { [window] = file }",
+    },
+    {
+        { window = { garland = { wire = "x", bulbs = { "x" }, rider = { file = "x", w = 9, h = 9, x = 0, y = 0, at = { gamemenu = { scale = 3 } } } } } },
+        "rider.at is { [window] = { swag (1 to 12), scale (0.5 to 2) } }",
+    },
+    {
+        { window = { garland = { wire = "x", bulbs = { "x" }, rider = { file = "x", w = 9, h = 9, x = 0, y = 0, at = { gamemenu = { swag = 0 } } } } } },
+        "rider.at is { [window] = { swag (1 to 12), scale (0.5 to 2) } }",
+    },
+    { { button = { round = { mask = "x" } } }, "dress.button.round is { mask, edge }" },
+    { { plate = {} }, "has no frame kind \"plate\"" },
+    { { note = { glass = "x" } }, "dress.note.glass is an opacity from 0 to 1" },
+    { { minimap = { ornaments = "no" } }, "dress.minimap.ornaments is true or false" },
+})
+local function checksSnug(given: unknown, says: string)
+    local ok, err = pcall(themes.register, { id = "test-dress-bad-snug", dress = given })
+    expect(ok).toBe(false)
+    expect(tostring(err):find(says, 1, true) ~= nil).toBe(true)
+end
+
+@test("(0.52) a kind's ornaments = false: the frame's own corner and marks hidden without a shell; a shell's kind hides them as before; back after")
+local function bareOrnaments()
+    night()
+    if not themes.get("test-dress-bare") then
+        themes.register({
+            id = "test-dress-bare",
+            dress = { minimap = { ornaments = false }, panel = { ornaments = false } },
+        })
+    end
+    local function framed(kind: string): (Texture, Texture)
+        local f = CreateFrame("Frame", nil, newParent(300, 300))
+        f:SetSize(176, 176)
+        local corner, mark = f:CreateTexture(), f:CreateTexture()
+        dress.register(f, kind, nil, nil, nil, { corner = corner, marks = { mark } })
+        return corner, mark
+    end
+    local corner, mark = framed("minimap")
+    local pCorner, pMark = framed("panel")
+    useTheme("test-dress-bare")
+    expect(corner:GetAlpha()).toBe(0)
+    expect(mark:GetAlpha()).toBe(0)
+    expect(pCorner:GetAlpha()).toBe(0)
+    -- NIGHT: no minimap dress (its marks back), the panel's shell hiding them
+    useTheme(NIGHT)
+    expect(corner:GetAlpha()).toBe(1)
+    expect(mark:GetAlpha()).toBe(1)
+    expect(pCorner:GetAlpha()).toBe(0)
+    expect(pMark:GetAlpha()).toBe(0)
+    useTheme("test-dress-bare")
+    expect(pCorner:GetAlpha()).toBe(0)
+    useTheme(nil)
+    for _, t in ipairs({ corner, mark, pCorner, pMark }) do
+        expect(t:GetAlpha()).toBe(1)
+    end
+    expectNoErrors()
+end
+
+@test("(0.52) groundAlpha and inset: the frame's own ground at it without a dress, the shell's with one; inset 0 without a shell")
+local function groundAndInset()
+    night()
+    local p = panel(newParent(), { title = "Window", width = 320, height = 220 })
+    dress.groundAlpha(p, 0.4)
+    expect(p.bg:GetAlpha()).toBeCloseTo(0.4, 2)
+    expect(dress.inset(p)).toBe(0)
+    useTheme(NIGHT)
+    local shell = assert((dress.partsOf(p)))
+    expect(p.bg:GetAlpha()).toBe(0)
+    expect(shell.parts[1]:GetAlpha()).toBeCloseTo(0.4, 2)
+    -- (the window's corner 30, its glow 16: 14 px of round corner)
+    expect(dress.inset(p)).toBe(7)
+    useTheme(nil)
+    expect(p.bg:GetAlpha()).toBeCloseTo(0.4, 2)
+    expect(dress.inset(p)).toBe(0)
+    -- (not dressed: nothing)
+    dress.groundAlpha(CreateFrame("Frame"), 0.5)
+    expectNoErrors()
+end
+
+@test("(0.52) headroom: how far under the top the lights reach and 1 px (less on a snug frame); 0 without lights")
+local function headroom()
+    night()
+    local p = panel(newParent(), { title = "Window", width = 320, height = 220 })
+    local snug = CreateFrame("Frame", nil, newParent(400, 300))
+    snug:SetSize(300, 200)
+    dress.register(snug, "window", nil, nil, nil, { snug = true })
+    expect(dress.headroom(p)).toBe(0)
+    useTheme(NIGHT)
+    -- (a light 16 px, 13 of it under the wire; the wire's middle 7 px under
+    -- the top, sag 8; NIGHT's garland has no snug string: the same)
+    expect(dress.headroom(p)).toBe(21)
+    expect(dress.headroom(snug)).toBe(21)
+    useTheme("pinkcat")
+    expect(dress.headroom(snug)).toBe(16)
+    expect(dress.headroom(CreateFrame("Frame"))).toBe(0)
+    useTheme(nil)
+    expect(dress.headroom(snug)).toBe(0)
+    expectNoErrors()
 end

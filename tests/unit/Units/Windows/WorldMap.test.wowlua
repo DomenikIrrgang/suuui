@@ -9,7 +9,8 @@ import * as frames from "wowlua:frames"
 import * as tbl from "wowlua:table"
 import SuuUI from "/Core/API"
 import internal M from "/Units/Windows"
-import expectNoErrors from "../../../helpers"
+import expectNoErrors, useTheme from "../../../helpers"
+import * as dress from "/UI/Dress"
 import loadWindows, closeWindows, win, part from "./WindowsHelpers"
 
 local field = tbl.field
@@ -205,4 +206,57 @@ local function status()
     mock.advanceTime(0.1)
     mock.advanceFrames(6)
     expect(st:GetAlpha()).toBe(0)
+end
+
+@test("(0.52) under Pink Cat the enlarged map's frame and lights at their usual size: the map's corners inside the round frame, the lights clear of the title")
+local function dressed()
+    useTheme("pinkcat")
+    local f = WorldMapFrame
+    ShowUIPanel(f)
+    mock.advanceFrames(3)
+    local chrome = assert(M.worldMap)
+    local ui = UIParent:GetEffectiveScale()
+    for _, enlarged in ipairs({ true, false }) do
+        local mm = frames.asFrame(field(f, "BorderFrame", "MaximizeMinimizeFrame"))
+        if not enlarged and mm then
+            mock.click(part(mm, "MinimizeButton"))
+            mock.advanceFrames(2)
+        end
+        expect(f:GetScale() > 1).toBe(enlarged)
+        local shell, lights = dress.partsOf(f)
+        local corner = assert(shell).parts[7]
+        -- the frame's corners at their usual size (30 px), however big the map
+        expect(corner:GetWidth() * corner:GetEffectiveScale()).toBeCloseTo(30 * ui, 2)
+        -- the map's bottom left corner inside the round one: the line's
+        -- round (radius 12) ends 12 px in, the map's corner past 5 px in
+        local sc = part(f, "ScrollContainer")
+        local box = chrome.dressBox
+        local left = (sc:GetLeft() * sc:GetEffectiveScale() - box:GetLeft() * box:GetEffectiveScale()) / ui
+        local bottom = (sc:GetBottom() * sc:GetEffectiveScale() - box:GetBottom() * box:GetEffectiveScale()) / ui
+        expect(left >= 6 and left < 10).toBe(true)
+        expect(bottom >= 6 and bottom < 10).toBe(true)
+        -- the lights at their size, on the tighter string, above the title
+        local wires, bulbs = assert(lights):Shown()
+        expect(#bulbs > 0).toBe(true)
+        expect(bulbs[1]:GetWidth() * bulbs[1]:GetEffectiveScale()).toBeCloseTo(16 * ui, 2)
+        -- corner to corner: the last light within a fifth of a swag (140
+        -- px) of the right end (enlarged they stopped halfway, found in game)
+        local last = bulbs[#bulbs]
+        local short = box:GetRight() * box:GetEffectiveScale() - last:GetRight() * last:GetEffectiveScale()
+        expect(short / ui < 0.25 * 140).toBe(true)
+        expect((wires[1]:GetTextureFilePath() or ""):find("WireSnug", 1, true) ~= nil).toBe(true)
+        local title = chrome.title
+        local top = title:GetTop() * title:GetEffectiveScale()
+        for _, b in ipairs(bulbs) do
+            expect(b:GetBottom() * b:GetEffectiveScale() > top).toBe(true)
+        end
+        if not enlarged and mm then
+            mock.click(part(mm, "MaximizeButton"))
+            mock.advanceFrames(2)
+        end
+    end
+    useTheme(nil)
+    HideUIPanel(f)
+    mock.advanceFrames(1)
+    expectNoErrors()
 end
